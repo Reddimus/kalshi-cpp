@@ -47,9 +47,19 @@ struct PartialEnvelope {
 	return inner != std::string_view::npos && raw[inner] != '}';
 }
 
+[[nodiscard]] inline bool has_non_null_msg_object(std::string_view raw) {
+	if (!is_non_empty_json_object(raw)) {
+		return false;
+	}
+	if (raw.find("null") == std::string_view::npos) {
+		return true;
+	}
+	return is_non_empty_json_object(strip_null_members(raw));
+}
+
 /// Checks that a data frame carries a positive `sid`, a non-empty JSON object
-/// `msg`, and (when `RequireSeq` is true) a positive `seq` before lenient body
-/// parsing or null-member stripping runs.
+/// `msg` with at least one non-null member, and (when `RequireSeq` is true) a
+/// positive `seq` before lenient body parsing runs.
 template <bool RequireSeq = false>
 [[nodiscard]] inline bool has_valid_data_envelope(const std::string& json) {
 	if constexpr (RequireSeq) {
@@ -58,13 +68,13 @@ template <bool RequireSeq = false>
 			envelope.seq < 1) {
 			return false;
 		}
-		return is_non_empty_json_object(envelope.msg.str);
+		return has_non_null_msg_object(envelope.msg.str);
 	} else {
 		DataEnvelope envelope;
 		if (glz::read<kWsEnvelopeReadOptions>(envelope, json) || envelope.sid < 1) {
 			return false;
 		}
-		return is_non_empty_json_object(envelope.msg.str);
+		return has_non_null_msg_object(envelope.msg.str);
 	}
 }
 
@@ -97,9 +107,6 @@ template <typename T, bool RequireSeq = false>
 		return std::nullopt;
 	}
 	const std::string stripped = strip_null_members(json);
-	if (!has_valid_data_envelope<RequireSeq>(stripped)) {
-		return std::nullopt;
-	}
 	update = ws::Update<T>{};
 	if (!glz::read<kWsReadOptions>(update, stripped)) {
 		return WsMessage{std::move(update)};

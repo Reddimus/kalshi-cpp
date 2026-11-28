@@ -839,4 +839,20 @@ TEST_F(WsClient, EmptyMsgDataFrameIsNotDeliveredAndResyncsOrderbook) {
 	ASSERT_TRUE(resync.has_value());
 	EXPECT_TRUE(has(*resync, R"("action":"get_snapshot")")) << *resync;
 	EXPECT_FALSE(server.next_command(200ms).has_value());
+
+	server.send(R"({"type":"orderbook_snapshot","sid":3,"seq":3,"msg":{"yes_dollars_fp":null}})");
+	const std::optional<kalshi::WsError> snapshot_error = recorder.next_error();
+	ASSERT_TRUE(snapshot_error.has_value());
+	EXPECT_EQ(snapshot_error->subscription, book);
+	EXPECT_EQ(snapshot_error->sid, 3);
+	EXPECT_EQ(snapshot_error->seq, 3);
+	EXPECT_TRUE(has(snapshot_error->message, "Could not parse a orderbook_snapshot frame"))
+		<< snapshot_error->message;
+	EXPECT_FALSE(
+		recorder.next<kalshi::ws::Update<kalshi::ws::OrderbookSnapshot>>(100ms).has_value());
+
+	const std::optional<std::string> snapshot_resync = server.next_command();
+	ASSERT_TRUE(snapshot_resync.has_value());
+	EXPECT_TRUE(has(*snapshot_resync, R"("action":"get_snapshot")")) << *snapshot_resync;
+	EXPECT_FALSE(server.next_command(200ms).has_value());
 }

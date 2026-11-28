@@ -315,18 +315,24 @@ TEST(WsFrames, MalformedDataFramesPreserveEnvelopeSidAndSeq) {
 }
 
 TEST(WsFrames, DataFramesRequireNonEmptyMsgObject) {
-	for (const std::string_view json : {
-			 std::string_view{R"({"type":"ticker","sid":5,"msg":{}})"},
-			 std::string_view{R"({"type":"ticker","sid":5,"msg":{   }})"},
-			 std::string_view{R"({"type":"ticker","sid":5,"msg":{"market_ticker":null}})"},
-			 std::string_view{R"({"type":"trade","sid":11,"seq":2,"msg":{}})"},
-			 std::string_view{R"({"type":"trade","sid":11,"seq":2,"msg":{"trade_id":null}})"},
-			 std::string_view{R"({"type":"orderbook_snapshot","sid":2,"seq":1,"msg":{}})"},
-			 std::string_view{R"({"type":"fill","sid":13,"msg":{}})"},
-			 std::string_view{R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{}})"},
-			 std::string_view{
-				 R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{"market_ticker":null}})"},
-		 }) {
+	for (
+		const std::string_view json : {
+			std::string_view{R"({"type":"ticker","sid":5,"msg":{}})"},
+			std::string_view{R"({"type":"ticker","sid":5,"msg":{   }})"},
+			std::string_view{R"({"type":"ticker","sid":5,"msg":{"market_ticker":null}})"},
+			std::string_view{R"({"type":"ticker","sid":5,"msg":{"unknown":null}})"},
+			std::string_view{R"({"type":"trade","sid":11,"seq":2,"msg":{}})"},
+			std::string_view{R"({"type":"trade","sid":11,"seq":2,"msg":{"trade_id":null}})"},
+			std::string_view{R"({"type":"orderbook_snapshot","sid":2,"seq":1,"msg":{}})"},
+			std::string_view{
+				R"({"type":"orderbook_snapshot","sid":3,"seq":2,"msg":{"yes_dollars_fp":null}})"},
+			std::string_view{
+				R"({"type":"orderbook_snapshot","sid":3,"seq":2,"msg":{"yes_dollars_fp":null,"no_dollars_fp":null}})"},
+			std::string_view{R"({"type":"fill","sid":13,"msg":{}})"},
+			std::string_view{R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{"market_ticker":null}})"},
+		}) {
 		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
 		EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(frame)) << json;
 	}
@@ -339,6 +345,15 @@ TEST(WsFrames, DataFramesRequireNonEmptyMsgObject) {
 	EXPECT_EQ(malformed->type, "orderbook_delta");
 	EXPECT_EQ(malformed->sid, 3);
 	EXPECT_EQ(malformed->seq, 4);
+
+	const kalshi::detail::Frame null_optional_snapshot = kalshi::detail::parse_frame(
+		R"({"type":"orderbook_snapshot","sid":3,"seq":2,"msg":{"yes_dollars_fp":null}})");
+	const kalshi::detail::MalformedFrame* snapshot_malformed =
+		std::get_if<kalshi::detail::MalformedFrame>(&null_optional_snapshot);
+	ASSERT_NE(snapshot_malformed, nullptr);
+	EXPECT_EQ(snapshot_malformed->type, "orderbook_snapshot");
+	EXPECT_EQ(snapshot_malformed->sid, 3);
+	EXPECT_EQ(snapshot_malformed->seq, 2);
 }
 
 TEST(WsFrames, SequencedDataFramesRequirePositiveSeq) {
