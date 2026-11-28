@@ -58,6 +58,7 @@ class DataMessage:
     summary: str
     channels: list[str] = field(default_factory=list)
     discriminator: tuple[str, str] | None = None  # (msg property, const value)
+    requires_seq: bool = False
     examples: list[dict] = field(default_factory=list)
 
 
@@ -145,9 +146,11 @@ class WsGenerator:
                 if schema.get("type") != "integer":
                     raise SystemExit(f"{key}.{field} must be an integer")
         type_value = payload["properties"]["type"]["const"]
+        requires_seq = "seq" in payload.get("required", [])
         name = pascal(key)
         self.struct_for(name, self.message_body(key, payload), doc=spec.get("summary") or spec.get("title"))
         self.messages.append(DataMessage(key, type_value, name, first_sentence(spec.get("summary")), [channel],
+                                         requires_seq=requires_seq,
                                          examples=[e["payload"] for e in spec.get("examples", [])]))
 
     def discriminate(self) -> None:
@@ -389,17 +392,19 @@ class WsGenerator:
             emitted.add(message.type)
             out.append(f'\tif (type == "{message.type}") {{\n')
             if len(group) == 1:
-                out.append(f"\t\treturn read_update<ws::{message.struct}>(json);\n\t}}\n")
+                req_seq = "true" if message.requires_seq else "false"
+                out.append(f"\t\treturn read_update<ws::{message.struct}, {req_seq}>(json);\n\t}}\n")
                 continue
             for m in group:
+                req_seq = "true" if m.requires_seq else "false"
                 if m.discriminator:
                     prop, value = m.discriminator
                     if prop != "event_type":
                         raise SystemExit(f"add a reader for msg.{prop} to src/ws/frame_support.hpp")
                     out.append(f'\t\tif (msg_event_type(json) == "{value}") {{\n'
-                               f"\t\t\treturn read_update<ws::{m.struct}>(json);\n\t\t}}\n")
+                               f"\t\t\treturn read_update<ws::{m.struct}, {req_seq}>(json);\n\t\t}}\n")
                 else:
-                    out.append(f"\t\treturn read_update<ws::{m.struct}>(json);\n")
+                    out.append(f"\t\treturn read_update<ws::{m.struct}, {req_seq}>(json);\n")
             out.append("\t}\n")
         out.append("\treturn std::nullopt;\n}\n\n")
         types = sorted({m.type for m in self.messages})

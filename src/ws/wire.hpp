@@ -417,103 +417,103 @@ inline UpdateSubscriptionWire to_wire(std::int64_t sid,
 /// Parses a data frame whose envelope `type` is `type`.
 inline std::optional<WsMessage> parse_data_frame(std::string_view type, const std::string& json) {
 	if (type == "orderbook_snapshot") {
-		return read_update<ws::OrderbookSnapshot>(json);
+		return read_update<ws::OrderbookSnapshot, true>(json);
 	}
 	if (type == "orderbook_delta") {
-		return read_update<ws::OrderbookDelta>(json);
+		return read_update<ws::OrderbookDelta, true>(json);
 	}
 	if (type == "ticker") {
-		return read_update<ws::Ticker>(json);
+		return read_update<ws::Ticker, false>(json);
 	}
 	if (type == "trade") {
-		return read_update<ws::Trade>(json);
+		return read_update<ws::Trade, true>(json);
 	}
 	if (type == "fill") {
-		return read_update<ws::Fill>(json);
+		return read_update<ws::Fill, false>(json);
 	}
 	if (type == "market_position") {
-		return read_update<ws::MarketPosition>(json);
+		return read_update<ws::MarketPosition, false>(json);
 	}
 	if (type == "event_lifecycle") {
-		return read_update<ws::EventLifecycle>(json);
+		return read_update<ws::EventLifecycle, true>(json);
 	}
 	if (type == "event_fee_update") {
-		return read_update<ws::EventFeeUpdate>(json);
+		return read_update<ws::EventFeeUpdate, true>(json);
 	}
 	if (type == "multivariate_market_lifecycle") {
-		return read_update<ws::MultivariateMarketLifecycle>(json);
+		return read_update<ws::MultivariateMarketLifecycle, true>(json);
 	}
 	if (type == "rfq_created") {
-		return read_update<ws::RfqCreated>(json);
+		return read_update<ws::RfqCreated, true>(json);
 	}
 	if (type == "rfq_deleted") {
-		return read_update<ws::RfqDeleted>(json);
+		return read_update<ws::RfqDeleted, true>(json);
 	}
 	if (type == "quote_created") {
-		return read_update<ws::QuoteCreated>(json);
+		return read_update<ws::QuoteCreated, true>(json);
 	}
 	if (type == "quote_accepted") {
-		return read_update<ws::QuoteAccepted>(json);
+		return read_update<ws::QuoteAccepted, true>(json);
 	}
 	if (type == "quote_executed") {
-		return read_update<ws::QuoteExecuted>(json);
+		return read_update<ws::QuoteExecuted, true>(json);
 	}
 	if (type == "rfq_batch_created") {
-		return read_update<ws::RfqBatchCreated>(json);
+		return read_update<ws::RfqBatchCreated, true>(json);
 	}
 	if (type == "rfq_batch_deleted") {
-		return read_update<ws::RfqBatchDeleted>(json);
+		return read_update<ws::RfqBatchDeleted, true>(json);
 	}
 	if (type == "batch_quote_created") {
-		return read_update<ws::BatchQuoteCreated>(json);
+		return read_update<ws::BatchQuoteCreated, true>(json);
 	}
 	if (type == "rfq_batch_best_quotes") {
-		return read_update<ws::RfqBatchBestQuotes>(json);
+		return read_update<ws::RfqBatchBestQuotes, true>(json);
 	}
 	if (type == "batch_quote_accepted") {
-		return read_update<ws::BatchQuoteAccepted>(json);
+		return read_update<ws::BatchQuoteAccepted, true>(json);
 	}
 	if (type == "rfq_batch_executed") {
-		return read_update<ws::RfqBatchExecuted>(json);
+		return read_update<ws::RfqBatchExecuted, true>(json);
 	}
 	if (type == "batch_quote_executed") {
-		return read_update<ws::BatchQuoteExecuted>(json);
+		return read_update<ws::BatchQuoteExecuted, true>(json);
 	}
 	if (type == "order_group_updates") {
-		return read_update<ws::OrderGroupUpdates>(json);
+		return read_update<ws::OrderGroupUpdates, true>(json);
 	}
 	if (type == "user_order") {
-		return read_update<ws::UserOrder>(json);
+		return read_update<ws::UserOrder, false>(json);
 	}
 	if (type == "ebattle_scores") {
-		return read_update<ws::EbattleScores>(json);
+		return read_update<ws::EbattleScores, true>(json);
 	}
 	if (type == "ebattle_scores_matchlist") {
-		return read_update<ws::EbattleScoresMatchlist>(json);
+		return read_update<ws::EbattleScoresMatchlist, true>(json);
 	}
 	if (type == "cfbenchmarks_value") {
-		return read_update<ws::CfbenchmarksValue>(json);
+		return read_update<ws::CfbenchmarksValue, true>(json);
 	}
 	if (type == "cfbenchmarks_value_indexlist") {
-		return read_update<ws::CfbenchmarksIndexList>(json);
+		return read_update<ws::CfbenchmarksIndexList, true>(json);
 	}
 	if (type == "cfbenchmarks_value_5hz") {
-		return read_update<ws::CfbenchmarksValue5Hz>(json);
+		return read_update<ws::CfbenchmarksValue5Hz, true>(json);
 	}
 	if (type == "cfbenchmarks_value_5hz_indexlist") {
-		return read_update<ws::Cfbenchmarks5HzIndexList>(json);
+		return read_update<ws::Cfbenchmarks5HzIndexList, true>(json);
 	}
 	if (type == "pyth_value") {
-		return read_update<ws::PythValue>(json);
+		return read_update<ws::PythValue, true>(json);
 	}
 	if (type == "pyth_value_underlying_list") {
-		return read_update<ws::PythUnderlyingList>(json);
+		return read_update<ws::PythUnderlyingList, true>(json);
 	}
 	if (type == "market_lifecycle_v2") {
 		if (msg_event_type(json) == "metadata_updated") {
-			return read_update<ws::MarketMetadataUpdated>(json);
+			return read_update<ws::MarketMetadataUpdated, true>(json);
 		}
-		return read_update<ws::MarketLifecycleV2>(json);
+		return read_update<ws::MarketLifecycleV2, true>(json);
 	}
 	return std::nullopt;
 }

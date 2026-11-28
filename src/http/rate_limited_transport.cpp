@@ -45,6 +45,8 @@ std::string_view until(std::string_view text, char delimiter) noexcept {
 /// The operation `path` names, without its query, a `trade-api/v2` prefix, or
 /// its leading slash. HttpClient adds a missing leading slash, so
 /// `portfolio/balance` and `/portfolio/balance` are the same operation.
+/// Only a single leading slash is stripped because Kalshi rejects double
+/// slashes with 404 instead of normalizing them to the same operation.
 std::string_view route_of(std::string_view path) noexcept {
 	path = until(path, '?');
 	if (path.starts_with('/')) {
@@ -68,8 +70,9 @@ bool route_matches(std::string_view rule, std::string_view route) noexcept {
 	while (true) {
 		const std::string_view rule_segment = until(rule, '/');
 		const std::string_view route_segment = until(route, '/');
-		const bool wildcard = rule_segment.starts_with('{') && rule_segment.ends_with('}');
-		if (!wildcard && rule_segment != route_segment) {
+		const bool wildcard =
+			rule_segment.size() > 2 && rule_segment.starts_with('{') && rule_segment.ends_with('}');
+		if (wildcard ? route_segment.empty() : rule_segment != route_segment) {
 			return false;
 		}
 		rule.remove_prefix(rule_segment.size());

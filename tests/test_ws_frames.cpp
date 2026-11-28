@@ -122,10 +122,11 @@ TEST(WsFrames, NullsForNonNullableFieldsReadAsEmpty) {
 }
 
 TEST(WsFrames, MalformedJsonIsNotRepairedByNullFallback) {
-	for (const std::string& body :
-		 {std::string{R"({"type":"trade","sid":1,"msg":{}} trailing)"},
-		  std::string{
-			  R"({"type":"trade","sid":1,"msg":{"trade_id":null,,"market_ticker":"A"}})"}}) {
+	for (
+		const std::string& body :
+		{std::string{R"({"type":"trade","sid":1,"seq":1,"msg":{"market_ticker":"A"}} trailing)"},
+		 std::string{
+			 R"({"type":"trade","sid":1,"seq":1,"msg":{"trade_id":null,,"market_ticker":"A"}})"}}) {
 		EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(
 			kalshi::detail::parse_frame(body)))
 			<< body;
@@ -311,4 +312,66 @@ TEST(WsFrames, MalformedDataFramesPreserveEnvelopeSidAndSeq) {
 		std::get_if<kalshi::detail::MalformedFrame>(&bad_sid);
 	ASSERT_NE(zero_sid, nullptr);
 	EXPECT_FALSE(zero_sid->sid.has_value());
+}
+
+TEST(WsFrames, DataFramesRequireNonEmptyMsgObject) {
+	for (const std::string_view json : {
+			 std::string_view{R"({"type":"ticker","sid":5,"msg":{}})"},
+			 std::string_view{R"({"type":"ticker","sid":5,"msg":{   }})"},
+			 std::string_view{R"({"type":"ticker","sid":5,"msg":{"market_ticker":null}})"},
+			 std::string_view{R"({"type":"trade","sid":11,"seq":2,"msg":{}})"},
+			 std::string_view{R"({"type":"trade","sid":11,"seq":2,"msg":{"trade_id":null}})"},
+			 std::string_view{R"({"type":"orderbook_snapshot","sid":2,"seq":1,"msg":{}})"},
+			 std::string_view{R"({"type":"fill","sid":13,"msg":{}})"},
+			 std::string_view{R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{}})"},
+			 std::string_view{
+				 R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{"market_ticker":null}})"},
+		 }) {
+		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
+		EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(frame)) << json;
+	}
+
+	const kalshi::detail::Frame delta =
+		kalshi::detail::parse_frame(R"({"type":"orderbook_delta","sid":3,"seq":4,"msg":{}})");
+	const kalshi::detail::MalformedFrame* malformed =
+		std::get_if<kalshi::detail::MalformedFrame>(&delta);
+	ASSERT_NE(malformed, nullptr);
+	EXPECT_EQ(malformed->type, "orderbook_delta");
+	EXPECT_EQ(malformed->sid, 3);
+	EXPECT_EQ(malformed->seq, 4);
+}
+
+TEST(WsFrames, SequencedDataFramesRequirePositiveSeq) {
+	for (const std::string_view json : {
+			 std::string_view{R"({"type":"trade","sid":11,"msg":{"market_ticker":"KXA"}})"},
+			 std::string_view{
+				 R"({"type":"trade","sid":11,"seq":null,"msg":{"market_ticker":"KXA"}})"},
+			 std::string_view{R"({"type":"trade","sid":11,"seq":0,"msg":{"market_ticker":"KXA"}})"},
+			 std::string_view{
+				 R"({"type":"trade","sid":11,"seq":-1,"msg":{"market_ticker":"KXA"}})"},
+			 std::string_view{
+				 R"({"type":"orderbook_snapshot","sid":2,"msg":{"market_ticker":"KXA"}})"},
+			 std::string_view{
+				 R"({"type":"orderbook_delta","sid":3,"seq":0,"msg":{"market_ticker":"KXA"}})"},
+			 std::string_view{
+				 R"({"type":"market_lifecycle_v2","sid":1,"msg":{"market_ticker":"KXA"}})"},
+		 }) {
+		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
+		EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(frame)) << json;
+	}
+
+	// Non-positive seq on a malformed frame must not be forwarded to check_seq.
+	const kalshi::detail::Frame zero_seq = kalshi::detail::parse_frame(
+		R"({"type":"trade","sid":11,"seq":0,"msg":{"market_ticker":"KXA"}})");
+	const kalshi::detail::MalformedFrame* malformed =
+		std::get_if<kalshi::detail::MalformedFrame>(&zero_seq);
+	ASSERT_NE(malformed, nullptr);
+	EXPECT_EQ(malformed->sid, 11);
+	EXPECT_FALSE(malformed->seq.has_value());
+
+	// Channels without `seq` in their envelope contract remain accepted without it.
+	EXPECT_TRUE(as<kalshi::ws::Update<kalshi::ws::Ticker>>(
+		kalshi::detail::parse_frame(R"({"type":"ticker","sid":5,"msg":{"market_ticker":"KXA"}})")));
+	EXPECT_TRUE(as<kalshi::ws::Update<kalshi::ws::Fill>>(
+		kalshi::detail::parse_frame(R"({"type":"fill","sid":13,"msg":{"trade_id":"t"}})")));
 }
