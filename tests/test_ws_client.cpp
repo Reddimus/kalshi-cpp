@@ -802,3 +802,57 @@ TEST_F(WsClient, MalformedListReplyReportsGapBeforeParseError) {
 	EXPECT_TRUE(has(*resync, R"("action":"get_snapshot")")) << *resync;
 	EXPECT_FALSE(server.next_command(200ms).has_value());
 }
+
+TEST_F(WsClient, EmptyMsgDataFrameIsNotDeliveredAndResyncsOrderbook) {
+	Recorder recorder;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
+	recorder.attach(ws);
+	ASSERT_TRUE(ws.connect().has_value());
+
+	const kalshi::ws::Subscription ticker = subscribe_acked(
+		ws, server, recorder, kalshi::ws::Channel::Ticker, {.market_ticker = "KXA"}, 5);
+	server.send(R"({"type":"ticker","sid":5,"msg":{}})");
+	const std::optional<kalshi::WsError> ticker_error = recorder.next_error();
+	ASSERT_TRUE(ticker_error.has_value());
+	EXPECT_EQ(ticker_error->subscription, ticker);
+	EXPECT_EQ(ticker_error->sid, 5);
+	EXPECT_TRUE(has(ticker_error->message, "Could not parse a ticker frame"))
+		<< ticker_error->message;
+	EXPECT_FALSE(recorder.next<kalshi::ws::Update<kalshi::ws::Ticker>>(100ms).has_value());
+
+	const kalshi::ws::Subscription book = subscribe_acked(
+		ws, server, recorder, kalshi::ws::Channel::OrderbookDelta, {.market_tickers = {"KXA"}}, 3);
+	server.send(delta(3, 1));
+	ASSERT_TRUE(recorder.next<kalshi::ws::Update<kalshi::ws::OrderbookDelta>>().has_value());
+
+	server.send(R"({"type":"orderbook_delta","sid":3,"seq":2,"msg":{}})");
+	const std::optional<kalshi::WsError> delta_error = recorder.next_error();
+	ASSERT_TRUE(delta_error.has_value());
+	EXPECT_EQ(delta_error->subscription, book);
+	EXPECT_EQ(delta_error->sid, 3);
+	EXPECT_EQ(delta_error->seq, 2);
+	EXPECT_TRUE(has(delta_error->message, "Could not parse a orderbook_delta frame"))
+		<< delta_error->message;
+	EXPECT_FALSE(recorder.next<kalshi::ws::Update<kalshi::ws::OrderbookDelta>>(100ms).has_value());
+
+	const std::optional<std::string> resync = server.next_command();
+	ASSERT_TRUE(resync.has_value());
+	EXPECT_TRUE(has(*resync, R"("action":"get_snapshot")")) << *resync;
+	EXPECT_FALSE(server.next_command(200ms).has_value());
+
+	server.send(R"({"type":"orderbook_snapshot","sid":3,"seq":3,"msg":{"yes_dollars_fp":null}})");
+	const std::optional<kalshi::WsError> snapshot_error = recorder.next_error();
+	ASSERT_TRUE(snapshot_error.has_value());
+	EXPECT_EQ(snapshot_error->subscription, book);
+	EXPECT_EQ(snapshot_error->sid, 3);
+	EXPECT_EQ(snapshot_error->seq, 3);
+	EXPECT_TRUE(has(snapshot_error->message, "Could not parse a orderbook_snapshot frame"))
+		<< snapshot_error->message;
+	EXPECT_FALSE(
+		recorder.next<kalshi::ws::Update<kalshi::ws::OrderbookSnapshot>>(100ms).has_value());
+
+	const std::optional<std::string> snapshot_resync = server.next_command();
+	ASSERT_TRUE(snapshot_resync.has_value());
+	EXPECT_TRUE(has(*snapshot_resync, R"("action":"get_snapshot")")) << *snapshot_resync;
+	EXPECT_FALSE(server.next_command(200ms).has_value());
+}

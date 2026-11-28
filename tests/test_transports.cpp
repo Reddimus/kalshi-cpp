@@ -616,3 +616,41 @@ TEST(Retry, CappedBackoffStillHasJitter) {
 	}
 	EXPECT_TRUE(saw_shorter);
 }
+
+TEST(RateLimitedTransport, WildcardsRejectEmptyPathSegmentsAndDoubleSlashesDoNotAlias) {
+	using kalshi::HttpMethod;
+	using kalshi::RateLimitedTransport;
+
+	EXPECT_FALSE(
+		RateLimitedTransport::is_write(HttpMethod::POST, "/portfolio/positions//exit_trigger"));
+	EXPECT_FALSE(RateLimitedTransport::is_write(HttpMethod::POST,
+												"/communications/block-trade-proposals//accept"));
+	EXPECT_FALSE(RateLimitedTransport::is_write(HttpMethod::POST, "//portfolio/orders"));
+	EXPECT_FALSE(
+		RateLimitedTransport::is_write(HttpMethod::POST, "/trade-api/v2//portfolio/orders"));
+
+	kalshi::RateLimitConfig config;
+	config.costs = {
+		{.method = HttpMethod::DEL, .path = "/portfolio/orders/{order_id}", .cost = 2.0},
+		{.method = HttpMethod::GET, .path = "/empty/{}/rule", .cost = 3.0}};
+	config.read = {.capacity = 10.0, .refill_per_second = 0.001, .initial_tokens = 10.0};
+	config.write = {.capacity = 10.0, .refill_per_second = 0.001, .initial_tokens = 10.0};
+	config.max_wait = 0ms;
+	const std::shared_ptr<ScriptedTransport> inner = std::make_shared<ScriptedTransport>();
+	const RateLimitedTransport transport(inner, config);
+
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::DEL, "/portfolio/orders/abc", ""), 2.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::DEL, "/portfolio/orders/", ""), 10.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/empty/x/rule", ""), 10.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "//portfolio/balance", ""), 10.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/trade-api/v2//portfolio/balance", ""), 10.0);
+
+	// Double-slash balance paths are rejected with 404 by Kalshi rather than routed
+	// to Balance, so they drain Read at default_cost rather than the balance bucket.
+	EXPECT_TRUE(transport.get("//portfolio/balance").has_value());
+	const kalshi::Result<kalshi::HttpResponse> next_read = transport.get("/markets");
+	ASSERT_FALSE(next_read.has_value());
+	EXPECT_EQ(next_read.error().code, kalshi::ErrorCode::RateLimited);
+	EXPECT_TRUE(transport.get("/portfolio/balance").has_value());
+	EXPECT_EQ(inner->calls, 2);
+}

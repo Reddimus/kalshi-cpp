@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
 	}
 
 	const std::string kTradeFrame =
-		R"({"type":"trade","sid":7,"msg":{"trade_id":"trade-1","market_ticker":"KXTEST-YES","yes_price_dollars":"0.4200","no_price_dollars":"0.5800","count_fp":"12.00","is_block_trade":false,"taker_side":"yes","taker_outcome_side":"yes","taker_book_side":"bid","ts":1788000000,"ts_ms":1788000000123}})";
+		R"({"type":"trade","sid":7,"seq":1,"msg":{"trade_id":"trade-1","market_ticker":"KXTEST-YES","yes_price_dollars":"0.4200","no_price_dollars":"0.5800","count_fp":"12.00","is_block_trade":false,"taker_side":"yes","taker_outcome_side":"yes","taker_book_side":"bid","ts":1788000000,"ts_ms":1788000000123}})";
 	const int kParseIterations = check_timing ? 10000 : 100;
 	std::chrono::nanoseconds parse_total{0};
 	std::int64_t parse_checksum = 0;

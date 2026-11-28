@@ -1167,6 +1167,12 @@ class WebSocketSpec(unittest.TestCase):
         params["market-ticker"] = {"type": "string"}
         self.stops("SubscribeParams.market-ticker needs a rename")
 
+    def test_data_frames_require_seq_when_in_payload_required(self) -> None:
+        self.assertIn("return read_update<ws::Ticker, false>(json);", generate_ws(self.spec).wire_header())
+        self.schemas["tickerPayload"]["properties"]["seq"] = {"type": "integer"}
+        self.schemas["tickerPayload"]["required"] = ["type", "sid", "seq", "msg"]
+        self.assertIn("return read_update<ws::Ticker, true>(json);", generate_ws(self.spec).wire_header())
+
 
 if __name__ == "__main__":
     unittest.main()

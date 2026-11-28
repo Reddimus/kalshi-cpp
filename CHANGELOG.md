@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Reject WebSocket data frames whose `msg` object is empty (including all-null objects) or that
+  omit a positive `seq` on sequenced channels
+  ([#146](https://github.com/Reddimus/kalshi-cpp/issues/146)).
+- Require non-empty path segments when matching `{param}` route rules in
+  `RateLimitedTransport`
+  ([#147](https://github.com/Reddimus/kalshi-cpp/issues/147)).
+
 ## [0.9.9] - 2026-11-27
 
 ### Fixed
