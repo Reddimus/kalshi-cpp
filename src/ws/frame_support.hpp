@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -54,7 +55,18 @@ struct PartialEnvelope {
 	if (raw.find("null") == std::string_view::npos) {
 		return true;
 	}
-	return is_non_empty_json_object(strip_null_members(raw));
+	std::unordered_map<std::string, glz::raw_json_view> members;
+	constexpr JsonReadOptions options{{.null_terminated = false, .error_on_unknown_keys = false}};
+	if (glz::read<options>(members, raw)) {
+		return false;
+	}
+	for (const std::pair<const std::string, glz::raw_json_view>& entry : members) {
+		const std::size_t first = entry.second.str.find_first_not_of(" \t\n\r");
+		if (first != std::string_view::npos && entry.second.str[first] != 'n') {
+			return true;
+		}
+	}
+	return false;
 }
 
 /// Checks that a data frame carries a positive `sid`, a non-empty JSON object
