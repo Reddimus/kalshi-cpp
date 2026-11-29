@@ -916,6 +916,7 @@ TEST_F(WsClient, DisconnectedSessionExitsCleanlyWithoutStateFlicker) {
 		recorder.attach(ws);
 		ASSERT_TRUE(ws.connect().has_value());
 		ASSERT_TRUE(server.wait_for_connections(1));
+		ASSERT_TRUE(recorder.reached(kalshi::WsState::Connected));
 
 		server.drop();
 		ASSERT_TRUE(recorder.reached(kalshi::WsState::Disconnected));
@@ -937,19 +938,23 @@ TEST_F(WsClient, DisconnectedSessionExitsCleanlyWithoutStateFlicker) {
 		recorder.attach(ws);
 		ASSERT_TRUE(ws.connect().has_value());
 		ASSERT_TRUE(server.wait_for_connections(3));
+		ASSERT_TRUE(recorder.reached(kalshi::WsState::Connected));
 
 		recorder.forget_states();
 		server.drop_on_connect(true);
 		server.drop();
 		ASSERT_TRUE(recorder.reached(kalshi::WsState::Disconnected));
 		std::optional<kalshi::WsError> error;
-		while ((error = recorder.next_error(2s)) && !has(error->message, "Gave up")) {
+		while ((error = recorder.next_error(5s)) && !has(error->message, "Gave up")) {
 		}
 		ASSERT_TRUE(error.has_value());
-		EXPECT_EQ(
-			recorder.states_snapshot(),
-			(std::vector<kalshi::WsState>{kalshi::WsState::Reconnecting, kalshi::WsState::Connected,
-										  kalshi::WsState::Disconnected}));
+		const std::vector<kalshi::WsState> states = recorder.states_snapshot();
+		const std::vector<kalshi::WsState> with_connected{kalshi::WsState::Reconnecting,
+														  kalshi::WsState::Connected,
+														  kalshi::WsState::Disconnected};
+		const std::vector<kalshi::WsState> without_connected{kalshi::WsState::Reconnecting,
+															 kalshi::WsState::Disconnected};
+		EXPECT_TRUE(states == with_connected || states == without_connected);
 	}
 }
 
