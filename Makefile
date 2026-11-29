@@ -19,11 +19,7 @@ CPP_SOURCES = git ls-files -z --cached --others --exclude-standard \
 .PHONY: all configure build debug test sanitize tsan tidy bench consumers codegen docs lint lint-docs \
 	format pre-commit install-hooks coverage clean help check-clang-format
 
-check-clang-format:
-	@test -n "$(CLANG_FORMAT)" || { echo "clang-format $(CLANG_FORMAT_MAJOR) is required"; exit 1; }
-	@major=$$($(CLANG_FORMAT) --version | sed -E 's/.*version ([0-9]+).*/\1/'); \
-		test "$$major" = "$(CLANG_FORMAT_MAJOR)" || \
-		{ echo "clang-format $(CLANG_FORMAT_MAJOR) is required; found $$major"; exit 1; }
+.DEFAULT_GOAL := all
 
 all: build
 
@@ -77,6 +73,12 @@ docs:
 # Needs PyYAML and clang-format 18.
 codegen:
 	CLANG_FORMAT="$(CLANG_FORMAT)" $(PYTHON) tools/codegen/generate.py
+
+check-clang-format:
+	@test -n "$(CLANG_FORMAT)" || { echo "clang-format $(CLANG_FORMAT_MAJOR) is required"; exit 1; }
+	@major=$$($(CLANG_FORMAT) --version | sed -E 's/.*version ([0-9]+).*/\1/'); \
+		test "$$major" = "$(CLANG_FORMAT_MAJOR)" || \
+		{ echo "clang-format $(CLANG_FORMAT_MAJOR) is required; found $$major"; exit 1; }
 
 lint: check-clang-format
 	$(CPP_SOURCES) | xargs -0 $(CLANG_FORMAT) --dry-run --Werror

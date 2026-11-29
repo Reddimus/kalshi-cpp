@@ -13,7 +13,7 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Support `match_ids` on `kalshi::ws::Updated` replies for `ebattle_scores` subscription updates.
-- Support optional item containers (such as `GetStructuredTargetsResponse::structured_targets`) in `kalshi::collect_pages`, moving single-page results directly and reserving multi-page appends.
+- Support optional item containers (such as `GetStructuredTargetsResponse::structured_targets`) in `kalshi::collect_pages`, moving single-page results directly without copying.
 
 ### Changed
 

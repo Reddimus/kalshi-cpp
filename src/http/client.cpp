@@ -23,8 +23,9 @@ namespace {
 /// every HttpClient instance is destroyed (including static ones).
 struct CurlGlobal {
 	CURLcode init_result{CURLE_OK};
+	std::string user_agent{std::string("User-Agent: kalshi-cpp/") + VERSION};
 
-	CurlGlobal() noexcept : init_result(curl_global_init(CURL_GLOBAL_DEFAULT)) {}
+	CurlGlobal() : init_result(curl_global_init(CURL_GLOBAL_DEFAULT)) {}
 	~CurlGlobal() {
 		if (init_result == CURLE_OK) {
 			curl_global_cleanup();
@@ -83,11 +84,6 @@ constinit std::atomic<const ClientConfig*> moved_from_slot{nullptr};
 [[nodiscard]] const ClientConfig& default_moved_from_config() {
 	static const ClientConfig config{};
 	return config;
-}
-
-[[nodiscard]] const std::string& user_agent() {
-	static const std::string header = std::string("User-Agent: kalshi-cpp/") + VERSION;
-	return header;
 }
 
 [[nodiscard]] constexpr char ascii_lower(char ch) noexcept {
@@ -290,7 +286,7 @@ Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view pat
 	if (sends_body) {
 		append_header("Content-Type: application/json");
 	}
-	append_header(user_agent().c_str());
+	append_header(impl_->global->user_agent.c_str());
 	if (!headers_ok) {
 		return std::unexpected(Error::network("Failed to allocate HTTP headers"));
 	}

@@ -92,6 +92,26 @@ TEST(SignerKeyFileMemory, RunningOutOfMemoryIsAnErrorNotAnException) {
 	EXPECT_FALSE(threw);
 	EXPECT_EQ(code, kalshi::ErrorCode::InvalidKey);
 	EXPECT_GT(kalshi::test::allocation_failures(), failures_before);
+
+	for (const std::string_view invalid_path : {std::string_view{}, std::string_view{"a\0b", 3}}) {
+		bool invalid_threw = false;
+		std::optional<kalshi::ErrorCode> invalid_code;
+		const std::uint64_t invalid_failures_before = kalshi::test::allocation_failures();
+		kalshi::test::set_allocation_failure(true);
+		try {
+			const kalshi::Result<kalshi::Signer> signer =
+				kalshi::Signer::from_pem_file("key", invalid_path);
+			if (!signer) {
+				invalid_code = signer.error().code;
+			}
+		} catch (...) {
+			invalid_threw = true;
+		}
+		kalshi::test::set_allocation_failure(false);
+		EXPECT_FALSE(invalid_threw);
+		EXPECT_EQ(invalid_code, kalshi::ErrorCode::InvalidKey);
+		EXPECT_GT(kalshi::test::allocation_failures(), invalid_failures_before);
+	}
 }
 
 } // namespace

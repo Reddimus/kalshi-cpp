@@ -530,7 +530,8 @@ def _matching_closer(tokens: list, opener_index: int) -> int | None:
 def _case_colon_index(tokens: list, start_index: int) -> int | None:
     paren_depth = 0
     ternary_depth = 0
-    for idx in range(start_index, len(tokens)):
+    idx = start_index
+    while idx < len(tokens):
         text = tokens[idx][0]
         if text in STATEMENT_BOUNDARIES or text == "auto":
             return None
@@ -541,10 +542,18 @@ def _case_colon_index(tokens: list, start_index: int) -> int | None:
         elif text == "?" and paren_depth == 0:
             ternary_depth += 1
         elif text == ":" and paren_depth == 0:
+            if (
+                idx + 1 < len(tokens)
+                and tokens[idx + 1][0] == ":"
+                and tokens[idx].end() == tokens[idx + 1].start()
+            ):
+                idx += 2
+                continue
             if ternary_depth > 0:
                 ternary_depth -= 1
             else:
                 return idx
+        idx += 1
     return None
 
 

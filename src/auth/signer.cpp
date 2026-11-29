@@ -278,13 +278,13 @@ Result<Signer> Signer::from_pem(std::string_view api_key_id, std::string_view pe
 }
 
 Result<Signer> Signer::from_pem_file(std::string_view api_key_id, std::string_view file_path) {
-	if (file_path.empty() || file_path.find('\0') != std::string_view::npos) {
-		return std::unexpected(Error{ErrorCode::InvalidKey,
-									 "Key file path must be non-empty and contain no NUL bytes"});
-	}
 	// The path string, the buffer, and from_pem() allocate; the catch blocks
 	// turn std::bad_alloc into an error. See the innermost one for its limit.
 	try {
+		if (file_path.empty() || file_path.find('\0') != std::string_view::npos) {
+			return std::unexpected(Error{
+				ErrorCode::InvalidKey, "Key file path must be non-empty and contain no NUL bytes"});
+		}
 		const std::string path{file_path};
 		const KeyFile file{path.c_str()};
 		if (!file.is_open()) {

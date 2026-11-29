@@ -8,6 +8,7 @@
 // resubscribes, and the server sends snapshots again.
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -17,16 +18,18 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 
 #include "common.hpp"
 #include "orderbook.hpp"
 
 namespace {
 
-volatile std::sig_atomic_t running = 1;
+static_assert(std::atomic<bool>::is_always_lock_free);
+std::atomic<bool> running{true};
 
 extern "C" void stop(int /*signal*/) noexcept {
-	running = 0;
+	running.store(false, std::memory_order_relaxed);
 }
 
 constexpr int kMaxResyncRetries = 3;
@@ -68,6 +71,13 @@ int main(int argc, char** argv) {
 	kalshi::WebSocketClient ws(std::move(*signer),
 							   kalshi::WsConfig::for_environment(example::environment()));
 	ws.on_message([&books, &resync_retries, &ws, &subscription](const kalshi::WsMessage& message) {
+		if (const kalshi::ws::Subscribed* subscribed =
+				std::get_if<kalshi::ws::Subscribed>(&message);
+			subscribed != nullptr && subscribed->subscription == subscription) {
+			books.clear();
+			resync_retries.clear();
+			return;
+		}
 		const example::Orderbooks::Change change = books.consume(message);
 		if (change.needs_snapshot) {
 			const int attempt = ++resync_retries[change.ticker];
@@ -89,7 +99,8 @@ int main(int argc, char** argv) {
 	});
 	ws.on_error([&books, &resync_retries, &subscription](const kalshi::WsError& error) {
 		std::cerr << "error: " << error.message << '\n';
-		if (error.subscription && *error.subscription == subscription) {
+		if (error.subscription && *error.subscription == subscription && error.code == 0 &&
+			!error.id && error.seq) {
 			books.clear();
 			resync_retries.clear();
 		}
@@ -111,7 +122,7 @@ int main(int argc, char** argv) {
 	}
 
 	std::signal(SIGINT, stop);
-	while (running) {
+	while (running.load(std::memory_order_relaxed)) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	}
 	ws.disconnect();

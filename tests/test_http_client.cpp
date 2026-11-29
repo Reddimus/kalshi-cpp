@@ -104,6 +104,10 @@ public:
 		if (listener_ == kInvalidSocket ||
 			::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
 			::listen(listener_, 8) != 0) {
+			if (listener_ != kInvalidSocket) {
+				close_socket(listener_);
+				listener_ = kInvalidSocket;
+			}
 			return;
 		}
 		AddressLength length = sizeof(address);
@@ -116,6 +120,10 @@ public:
 		stopping_ = true;
 		if (thread_.joinable()) {
 			thread_.join();
+		}
+		if (listener_ != kInvalidSocket) {
+			close_socket(listener_);
+			listener_ = kInvalidSocket;
 		}
 	}
 

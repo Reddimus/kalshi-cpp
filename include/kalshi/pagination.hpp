@@ -36,7 +36,6 @@ struct PageItems {
 				return;
 			}
 		}
-		all.reserve(all.size() + batch.size());
 		all.insert(all.end(), std::make_move_iterator(batch.begin()),
 				   std::make_move_iterator(batch.end()));
 	}

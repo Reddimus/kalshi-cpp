@@ -579,6 +579,25 @@ class AutoAuditTests(unittest.TestCase):
         self.assertIsNotNone(command)
         self.assertEqual(set(re.findall(r"'\*(\.\w+)'", command[0])), cpp_auto_audit.CPP_SUFFIXES)
 
+    def test_scoped_case_labels_are_audited(self):
+        disallowed = [
+            "case Mode::Ready: auto value = compute();",
+            "case ::Global::Ready: auto value = compute();",
+            "case flag ? Mode::A : Mode::B: auto value = compute();",
+        ]
+        for line in disallowed:
+            with self.subTest(line=line):
+                (self.root / "switch.cpp").write_text(f"switch (m) {{\n{line}\n}}\n")
+                result = self.audit()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("switch.cpp:2", result.stderr)
+
+        (self.root / "switch.cpp").write_text(
+            "switch (m) {\ncase Mode::Ready: auto fn = []() {};\n}\n"
+        )
+        result = self.audit()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
