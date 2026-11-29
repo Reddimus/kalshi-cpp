@@ -84,7 +84,7 @@ flowchart LR
 
 - Name branches `feat/`, `fix/`, `perf/`, `docs/`, `ci/`, `refactor/`, `test/`, or `chore/`.
 - Title PRs using [Conventional Commits](https://www.conventionalcommits.org/), e.g. `fix(ws): keep subscriptions across reconnects` (PRs are squash-merged).
-- Write PR descriptions, commit titles, and documentation for public readers: keep them short, clear, and concrete, and add diagrams or screenshots when visual context helps.
+- Write PRs, comments, commit titles, and documentation for a first-time contributor, reviewer, or user: keep them clear, easy to follow, and as short as reasonably possible without sacrificing quality, omit local-only context unless it is relevant, and include Mermaid diagrams, images, GIFs, or videos when they serve as helpful visual aids.
 - Record user-visible changes in `CHANGELOG.md` under `[Unreleased]`.
 
 ## Releases
