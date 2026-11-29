@@ -48,7 +48,9 @@ SPEC = ROOT / "spec" / "openapi.yaml"
 
 # Prose-only requirements in the captured contract; keep vendor YAML unchanged.
 REQUIRED_ALTERNATIVES = {
+    "CreateOrderGroupRequest": ("contracts_limit", "contracts_limit_fp"),
     "SetEventContractExitTriggerRequest": ("stop_loss_price", "take_profit_price"),
+    "UpdateOrderGroupLimitRequest": ("contracts_limit", "contracts_limit_fp"),
 }
 
 # Schemas where prose requires exactly one of two optional fields to be set.
@@ -58,8 +60,12 @@ EXACTLY_ONE_ALTERNATIVES = {
 
 # Schemas where prose allows at most one of each optional field pair to be set.
 AT_MOST_ONE_ALTERNATIVES = {
+    "AcceptBlockTradeProposalRequest": (("subtrader_id", "subaccount"),),
+    "CreateApiKeyRequest": (("subaccount", "fcm_subtrader_id"),),
     "CreateRFQBatchChild": (("contracts_fp", "target_cost_dollars"),),
     "CreateRFQBatchRequest": (("contracts_fp", "target_cost_dollars"),),
+    "GenerateApiKeyRequest": (("subaccount", "fcm_subtrader_id"),),
+    "GetMultivariateEventsParams": (("series_ticker", "collection_ticker"),),
     "ProposeBlockTradeRequest": (
         ("buyer_subtrader_id", "buyer_subaccount"),
         ("seller_subtrader_id", "seller_subaccount"),
@@ -76,11 +82,14 @@ MATCHING_COUNTS = {
 
 # Schemas with custom prose-only cross-field or charset rules in validate_header().
 CUSTOM_PROSE_VALIDATORS = {
+    "CreateApiKeyRequest",
     "CreateRFQRequest",
     "CreateRFQBatchChild",
     "CreateRFQBatchRequest",
     "CreateOrderV2Request",
     "CreateOrderWithExitTriggerRequest",
+    "GenerateApiKeyRequest",
+    "GetEventParams",
     "GetMarketsParams",
     "GetWeatherIndexParams",
     "GetHistoricalMarketsParams",
@@ -235,7 +244,10 @@ class Generator:
                         if TYPE_KEYWORDS & set(inline):
                             raise SystemExit(f"{name}.{field}: incompatible allOf fields")
                     for key, entry in value.items():
-                        metadata = key.startswith("x-") or key in {"description", "example", "examples", "title", "deprecated", "externalDocs"}
+                        metadata = (
+                            (key.startswith("x-") and key not in {GO_TAG, "x-go-type-skip-optional-pointer"})
+                            or key in {"description", "example", "examples", "title", "deprecated", "externalDocs"}
+                        )
                         if key in merged and merged[key] != entry and not metadata:
                             raise SystemExit(f"{name}.{field}: incompatible allOf fields")
                         merged[key] = entry
@@ -672,10 +684,13 @@ class Generator:
                 continue
             elif name == "required":
                 # Go's `required` on an optional pointer means "must be set", which validate() does not
-                # check. Required strings are already non-empty. For numbers Go's `required` also
-                # rejects 0, which would rule out valid values such as shard 0, so it is not copied.
+                # check. Required strings are already non-empty. For required vectors it requires at
+                # least one element. For numbers Go's `required` also rejects 0, which would rule out
+                # valid values such as shard 0, so it is not copied.
                 if not m.required:
                     raise SystemExit(f"{where}: `required` in {GO_TAG} on an optional member is not supported")
+                if m.base_kind == "vector":
+                    m.min_items = lower(m.min_items, 1)
                 continue
             if index > dive:
                 if name in ("min", "len"):
@@ -828,10 +843,17 @@ class Generator:
             # Path parameters are plain std::string_view values; expand_path() checks only that
             # they are not empty, so any other rule on one would be dropped.
             schema = p.get("schema", {})
-            rules = (["`enum`"] if "enum" in schema else []) + self.unread_rules(schema)
-            if p["in"] == "path" and rules:
-                raise SystemExit(f"{op_id} parameter {p['name']}: validate() cannot check {rules[0]} "
-                                 "on a path parameter; extend tools/codegen first")
+            if p["in"] == "path":
+                check_identifier(op_id, p["name"])
+                if p["name"] in ("body", "params"):
+                    raise SystemExit(f"{op_id} parameter {p['name']}: collides with method parameter `{p['name']}`")
+                self.check(schema, f"{op_id} parameter {p['name']}")
+                if GO_TAG in p or GO_TAG in schema:
+                    raise SystemExit(f"{op_id} parameter {p['name']}: {GO_TAG} on a path parameter is not supported")
+                rules = (["`enum`"] if "enum" in schema else []) + self.unread_rules(schema)
+                if rules:
+                    raise SystemExit(f"{op_id} parameter {p['name']}: validate() cannot check {rules[0]} "
+                                     "on a path parameter; extend tools/codegen first")
         in_path = re.findall(r"{([^}]+)}", path)
         if sorted(path_params) != sorted(in_path):
             raise SystemExit(f"{op_id}: path parameters {path_params} do not match {path}")
@@ -860,6 +882,8 @@ class Generator:
                     raise SystemExit(f"{op_id} parameter {p['name']}: only style: form with explode: true "
                                      "is supported for arrays")
                 if m.base_kind == "vector":
+                    if m.required:
+                        m.min_items = max(m.min_items or 0, 1)
                     m.cpp_type = m.cpp_type.removeprefix("std::optional<").removesuffix(">") if not m.required else m.cpp_type
                 params_struct.members.append(m)
                 query.append((p["name"], m))
@@ -993,15 +1017,15 @@ class Generator:
                 values = ", ".join(op.path_params)
                 out.append(f'\tResult<std::string> target = detail::expand_path("{op.path}", {{{values}}});\n'
                            "\tif (!target) {\n\t\treturn std::unexpected(std::move(target.error()));\n\t}\n")
-                target = "*target"
+                target = "std::move(*target)" if op.query else "*target"
             else:
-                target = f'std::string{{"{op.path}"}}'
+                target = f'std::string{{"{op.path}"}}' if op.query else f'"{op.path}"'
             if op.query:
                 out.append(f"\tdetail::Query query({target});\n")
                 for name, m in op.query:
                     out.append(f'\tquery.add("{name}", params.{name});\n')
                 target = "std::move(query).str()"
-            body = "detail::encode(body)" if op.body_type else ('std::string{"{}"}' if op.empty_body else "{}")
+            body = "detail::encode(body)" if op.body_type else ('"{}"' if op.empty_body else "{}")
             call = f'Impl::send(impl_.get(), HttpMethod::{"DEL" if op.http_method == "DELETE" else op.http_method}, {target}, {body}, "{op.method_name}")'
             if op.response_type is None:
                 out.append(f"\treturn detail::expect_success({call});\n")
@@ -1023,7 +1047,7 @@ class Generator:
 
     def structs_for_unwrap(self, op: Operation) -> str:
         path_item = self.spec["paths"][op.path][op.http_method.lower()]
-        responses = path_item["responses"]
+        responses = {str(code): response for code, response in path_item["responses"].items()}
         ok = next(code for code in ("200", "201") if code in responses)
         return ref_name(responses[ok]["content"]["application/json"]["schema"]["$ref"])
 
@@ -1182,6 +1206,26 @@ class Generator:
                 "static_cast<int>(value.mve_filter.has_value());\n"
                 "\tif (filters > 1) {\n"
                 '\t\treturn invalid("GetHistoricalMarketsParams", "fields", "filters are mutually exclusive");\n'
+                "\t}\n"
+            )
+        if name in ("CreateApiKeyRequest", "GenerateApiKeyRequest"):
+            return (
+                "\tif (value.scopes) {\n"
+                "\t\tbool has_read = false;\n"
+                "\t\tbool has_write = false;\n"
+                "\t\tfor (const ApiKeyScope scope : *value.scopes) {\n"
+                "\t\t\thas_read = has_read || scope == ApiKeyScope::Read;\n"
+                "\t\t\thas_write = has_write || scope == ApiKeyScope::Write;\n"
+                "\t\t}\n"
+                "\t\tif (has_write && !has_read) {\n"
+                f'\t\t\treturn invalid("{name}", "scopes", "requires read when write is included");\n'
+                "\t\t}\n"
+                "\t}\n"
+            )
+        if name == "GetEventParams":
+            return (
+                "\tif (value.exclude_markets.value_or(false) && value.with_nested_markets.value_or(false)) {\n"
+                '\t\treturn invalid("GetEventParams", "exclude_markets", "cannot be combined with with_nested_markets");\n'
                 "\t}\n"
             )
         return ""
@@ -1505,7 +1549,10 @@ def outputs(gen: Generator, ws: WsGenerator) -> dict[Path, str]:
     for tag, ops in gen.tags().items():
         if not re.fullmatch(r"[a-z0-9_-]+", tag):
             raise SystemExit(f"tag {tag!r} cannot name a source file")
-        files[ROOT / "src" / "api" / "operations" / f"{tag.replace('-', '_')}.cpp"] = gen.operations_source(tag, ops)
+        out_path = ROOT / "src" / "api" / "operations" / f"{tag.replace('-', '_')}.cpp"
+        if out_path in files:
+            raise SystemExit(f"tag {tag!r} collides with another tag for {out_path.name}")
+        files[out_path] = gen.operations_source(tag, ops)
     return files
 
 

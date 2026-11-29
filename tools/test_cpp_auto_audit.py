@@ -505,12 +505,36 @@ class AutoAuditTests(unittest.TestCase):
             "if (auto it = table.find(key); it != table.end()) {}",
             "auto it = std::find(values.begin(),\n    values.end(), 3);",
             "auto it = std::find(values.begin(), // first\n    values.end(), 3);",
+            "auto it = ptr->begin();",
+            "auto it = ptr->find(key);",
+            "if (a == b) auto fn = [] { return 42; };",
+            "auto fn = [ok = a == b] { return ok; };",
+            "case 1: auto it = ptr->begin();",
+            "default: auto fn = [] { return 42; };",
+            "else auto it = values.end();",
         ]
         for declaration in declarations:
             with self.subTest(declaration=declaration):
                 (self.root / "iterator.cpp").write_text(declaration + "\n")
                 result = self.audit()
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_control_prefix_scalar_declarations_need_types(self):
+        declarations = [
+            "case 1: auto value = compute();",
+            "default: auto value = 42;",
+            "else auto value = compute();",
+            "if (ready) auto value = compute();",
+            "if constexpr (ready) auto value = compute();",
+            "} else if (a == b) auto value = compute();",
+            "auto value = ptr->find(key);",
+        ]
+        for declaration in declarations:
+            with self.subTest(declaration=declaration):
+                (self.root / "prefix.cpp").write_text(declaration + "\n")
+                result = self.audit()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("prefix.cpp:1", result.stderr)
 
     def test_decltype_auto_declarations_need_types(self):
         declarations = [

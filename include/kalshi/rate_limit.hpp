@@ -28,15 +28,18 @@ public:
 
 	explicit TokenBucket(Config config);
 
-	/// Takes `cost` tokens if the bucket holds them.
+	/// Takes `cost` tokens if the bucket holds them. Negative or non-finite
+	/// costs return false.
 	[[nodiscard]] bool try_acquire(double cost = 1.0) noexcept;
 
 	/// Waits up to `max_wait` for `cost` tokens. Returns false without taking
-	/// tokens if they would not arrive in time or `cost` exceeds the capacity.
+	/// tokens if they would not arrive in time, `cost` exceeds the capacity,
+	/// or `cost` is negative or non-finite.
 	[[nodiscard]] bool acquire_for(double cost, std::chrono::nanoseconds max_wait);
 
 	/// How long until `cost` tokens are available: zero if they are available
-	/// now, `nanoseconds::max()` if they never will be (cost above capacity).
+	/// now, `nanoseconds::max()` if they never will be (cost above capacity,
+	/// negative, or non-finite).
 	[[nodiscard]] std::chrono::nanoseconds wait_time(double cost) const noexcept;
 
 	/// Tokens available now. Zero while earlier waiters hold reservations.

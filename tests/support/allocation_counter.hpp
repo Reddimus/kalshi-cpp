@@ -65,9 +65,12 @@ public:
 	[[nodiscard]] std::uint64_t peak_live_bytes() const noexcept;
 
 private:
+	friend void* allocate_with_probes(std::size_t size) noexcept;
+
 	AllocationCount start_;
 	std::int64_t start_live_{0};
-	std::int64_t outer_peak_{0};
+	std::int64_t peak_{0};
+	AllocationProbe* prev_{nullptr};
 };
 
 } // namespace kalshi::test

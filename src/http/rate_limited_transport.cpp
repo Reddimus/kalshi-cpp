@@ -42,13 +42,15 @@ std::string_view until(std::string_view text, char delimiter) noexcept {
 	return end == std::string_view::npos ? text : std::string_view{text.data(), end};
 }
 
-/// The operation `path` names, without its query, a `trade-api/v2` prefix, or
-/// its leading slash. HttpClient adds a missing leading slash, so
+/// The operation `path` names, without its query or fragment, a `trade-api/v2`
+/// prefix, or its leading slash. HttpClient adds a missing leading slash, so
 /// `portfolio/balance` and `/portfolio/balance` are the same operation.
 /// Only a single leading slash is stripped because Kalshi rejects double
 /// slashes with 404 instead of normalizing them to the same operation.
 std::string_view route_of(std::string_view path) noexcept {
-	path = until(path, '?');
+	if (const std::size_t end = path.find_first_of("?#"); end != std::string_view::npos) {
+		path = std::string_view{path.data(), end};
+	}
 	if (path.starts_with('/')) {
 		path.remove_prefix(1);
 	}
@@ -86,19 +88,10 @@ bool route_matches(std::string_view rule, std::string_view route) noexcept {
 	}
 }
 
-} // namespace
-
-RateLimitedTransport::RateLimitedTransport(std::shared_ptr<const HttpTransport> inner,
-										   RateLimitConfig config)
-	: inner_(std::move(inner)), config_(std::move(config)), read_(config_.read),
-	  write_(config_.write), balance_(config_.balance), transfer_(config_.transfer),
-	  fcm_transfer_(config_.fcm_transfer) {}
-
-bool RateLimitedTransport::is_write(HttpMethod method, std::string_view path) noexcept {
+bool is_write_route(HttpMethod method, std::string_view route) noexcept {
 	if (method == HttpMethod::GET) {
 		return false;
 	}
-	const std::string_view route = route_of(path);
 	// Kalshi assigns buckets per operation; see its rate limits guide. Proposing,
 	// rejecting, and canceling a block trade use Read.
 	constexpr std::array<std::string_view, 6> write_prefixes{
@@ -112,31 +105,47 @@ bool RateLimitedTransport::is_write(HttpMethod method, std::string_view path) no
 		}
 	}
 	constexpr std::array<std::string_view, 6> write_routes{
-		"/portfolio/positions/{ticker}/exit_trigger",
-		"/communications/block-trade-proposals/{block_trade_proposal_id}/accept",
-		"/weather_point_markets",
-		"/concert_cancellation_markets",
-		"/portfolio/target_balance_allocation",
-		"/account/api_usage_level/upgrade",
+		"portfolio/positions/{ticker}/exit_trigger",
+		"communications/block-trade-proposals/{block_trade_proposal_id}/accept",
+		"weather_point_markets",
+		"concert_cancellation_markets",
+		"portfolio/target_balance_allocation",
+		"account/api_usage_level/upgrade",
 	};
 	return std::any_of(write_routes.begin(), write_routes.end(),
 					   [route](std::string_view rule) { return route_matches(rule, route); });
 }
 
-double RateLimitedTransport::cost(HttpMethod method, std::string_view path,
-								  std::string_view body) const {
-	const std::string_view route = route_of(path);
+double cost_for_route(const RateLimitConfig& config, HttpMethod method, std::string_view route,
+					  std::string_view body) {
 	if (method == HttpMethod::GET && route == "portfolio/balance") {
 		return 1.0;
 	}
-	double unit_cost = config_.default_cost;
-	for (const EndpointCostRule& rule : config_.costs) {
+	double unit_cost = config.default_cost;
+	for (const EndpointCostRule& rule : config.costs) {
 		if (rule.method == method && route_matches(rule.path, route)) {
 			unit_cost = rule.cost;
 			break;
 		}
 	}
 	return unit_cost * static_cast<double>(batch_items(route, body));
+}
+
+} // namespace
+
+RateLimitedTransport::RateLimitedTransport(std::shared_ptr<const HttpTransport> inner,
+										   RateLimitConfig config)
+	: inner_(std::move(inner)), config_(std::move(config)), read_(config_.read),
+	  write_(config_.write), balance_(config_.balance), transfer_(config_.transfer),
+	  fcm_transfer_(config_.fcm_transfer) {}
+
+bool RateLimitedTransport::is_write(HttpMethod method, std::string_view path) noexcept {
+	return is_write_route(method, route_of(path));
+}
+
+double RateLimitedTransport::cost(HttpMethod method, std::string_view path,
+								  std::string_view body) const {
+	return cost_for_route(config_, method, route_of(path), body);
 }
 
 Result<HttpResponse> RateLimitedTransport::request(HttpMethod method, std::string_view path,
@@ -152,8 +161,8 @@ Result<HttpResponse> RateLimitedTransport::request(HttpMethod method, std::strin
 			? transfer_
 		: method == HttpMethod::POST && route == "fcm/positions/transfers"
 			? fcm_transfer_
-			: (is_write(method, path) ? write_ : read_);
-	const double tokens = cost(method, path, body);
+			: (is_write_route(method, route) ? write_ : read_);
+	const double tokens = cost_for_route(config_, method, route, body);
 	if (!std::isfinite(tokens) || tokens < 0.0) {
 		return std::unexpected(
 			Error{ErrorCode::InvalidRequest, "Token costs must be finite and non-negative"});

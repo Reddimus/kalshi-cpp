@@ -12,14 +12,14 @@ KalshiClient::create_weather_point_market(const CreateWeatherPointMarketRequest&
 		return std::unexpected(std::move(valid.error()));
 	}
 	return detail::decode<CreateWeatherPointMarketResponse>(
-		Impl::send(impl_.get(), HttpMethod::POST, std::string{"/weather_point_markets"},
-				   detail::encode(body), "create_weather_point_market"));
+		Impl::send(impl_.get(), HttpMethod::POST, "/weather_point_markets", detail::encode(body),
+				   "create_weather_point_market"));
 }
 
 Result<GetWeatherPointAvailabilityResponse> KalshiClient::get_weather_point_availability() {
 	return detail::decode<GetWeatherPointAvailabilityResponse>(
-		Impl::send(impl_.get(), HttpMethod::GET, std::string{"/weather_point_markets/availability"},
-				   {}, "get_weather_point_availability"));
+		Impl::send(impl_.get(), HttpMethod::GET, "/weather_point_markets/availability", {},
+				   "get_weather_point_availability"));
 }
 
 Result<CreateConcertCancellationMarketResponse> KalshiClient::create_concert_cancellation_market(
@@ -28,7 +28,7 @@ Result<CreateConcertCancellationMarketResponse> KalshiClient::create_concert_can
 		return std::unexpected(std::move(valid.error()));
 	}
 	return detail::decode<CreateConcertCancellationMarketResponse>(
-		Impl::send(impl_.get(), HttpMethod::POST, std::string{"/concert_cancellation_markets"},
+		Impl::send(impl_.get(), HttpMethod::POST, "/concert_cancellation_markets",
 				   detail::encode(body), "create_concert_cancellation_market"));
 }
 
@@ -79,14 +79,14 @@ KalshiClient::create_flight_disruption_market(const CreateFlightDisruptionMarket
 		return std::unexpected(std::move(valid.error()));
 	}
 	return detail::decode<CreateFlightDisruptionMarketResponse>(
-		Impl::send(impl_.get(), HttpMethod::POST, std::string{"/flight_disruption_markets"},
+		Impl::send(impl_.get(), HttpMethod::POST, "/flight_disruption_markets",
 				   detail::encode(body), "create_flight_disruption_market"));
 }
 
 Result<GetFlightDisruptionAvailabilityResponse> KalshiClient::get_flight_disruption_availability() {
-	return detail::decode<GetFlightDisruptionAvailabilityResponse>(Impl::send(
-		impl_.get(), HttpMethod::GET, std::string{"/flight_disruption_markets/availability"}, {},
-		"get_flight_disruption_availability"));
+	return detail::decode<GetFlightDisruptionAvailabilityResponse>(
+		Impl::send(impl_.get(), HttpMethod::GET, "/flight_disruption_markets/availability", {},
+				   "get_flight_disruption_availability"));
 }
 
 Result<std::vector<Flight>> KalshiClient::get_flights(const GetFlightsParams& params) {

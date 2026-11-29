@@ -25,7 +25,8 @@ inline constexpr JsonReadOptions kJsonReadOptions{{.error_on_unknown_keys = fals
 
 template <>
 struct glz::meta<kalshi::RawJson> {
-	static constexpr auto read = [](kalshi::RawJson& value, const glz::raw_json& raw) { // auto-ok
+	static constexpr auto read = [](kalshi::RawJson& value,
+									const glz::raw_json_view& raw) { // auto-ok
 		value.text = raw.str;
 	};
 	static constexpr auto write = [](const kalshi::RawJson& value) { // auto-ok

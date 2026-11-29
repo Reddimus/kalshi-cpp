@@ -15,22 +15,28 @@ function exhausted(comment) {
 function reviewedCommit(comment, owner, repo) {
   const body = comment?.body || '';
   if (!trusted(comment) || !body.includes('<!-- greptile_summary -->')) return;
-  const label = /Last reviewed commit:\s*/.exec(body);
-  if (!label) return;
-  let cursor = label.index + label[0].length;
-  if (body[cursor] !== '[') return;
-  // Markdown link captions can contain balanced brackets, e.g. `fix a[0]`.
-  let depth = 0;
-  for (; cursor < body.length; cursor++) {
-    const char = body[cursor];
-    if (char === '\n') return;
-    if (char === '\\') { cursor++; continue; }
-    if (char === '[') depth++;
-    if (char === ']' && --depth === 0) break;
-  }
   const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const target = new RegExp(String.raw`^\(https://github\.com/${escape(owner)}/${escape(repo)}/commit/([a-f0-9]{40})\)`, 'i');
-  return body.slice(cursor + 1).match(target)?.[1].toLowerCase();
+  const labels = /Last reviewed commit:\s*/g;
+  let matched;
+  let label;
+  while ((label = labels.exec(body)) !== null) {
+    let cursor = label.index + label[0].length;
+    if (body[cursor] !== '[') continue;
+    // Markdown link captions can contain balanced brackets, e.g. `fix a[0]`.
+    let depth = 0;
+    for (; cursor < body.length; cursor++) {
+      const char = body[cursor];
+      if (char === '\n') break;
+      if (char === '\\') { cursor++; continue; }
+      if (char === '[') depth++;
+      if (char === ']' && --depth === 0) break;
+    }
+    if (depth !== 0 || body[cursor] !== ']') continue;
+    const sha = body.slice(cursor + 1).match(target)?.[1];
+    if (sha) matched = sha.toLowerCase();
+  }
+  return matched;
 }
 function reviewed(comment, sha, owner, repo) {
   return reviewedCommit(comment, owner, repo) === sha;
@@ -78,7 +84,7 @@ async function run(github, context, core) {
   const own = c => c.user?.login === 'github-actions[bot]' && c.user?.type === 'Bot';
   if (!manual && comments.some(c => own(c) && c.body?.includes(`<!-- greptile-fallback:${sha}:`))) return;
   const {data: current} = await api.pulls.get({owner, repo, pull_number: number});
-  if (current.head.sha !== sha || current.state !== 'open' || current.draft) return;
+  if (current.head.sha !== sha || current.state !== 'open' || current.draft || current.base.ref !== context.payload.repository.default_branch) return;
   // Reserve before triggering the external App. Failed delivery needs an
   // explicit retry, rather than an automatic request that may duplicate it.
   await api.issues.createComment({...args,

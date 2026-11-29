@@ -2,11 +2,11 @@
 
 ## Required gates
 
-Run `make test`, `make lint`, and `./tools/test_consumers.sh` before review.
-`make lint` needs clang-format 18 and PyYAML.
-User-visible changes also require a `CHANGELOG.md` entry. The CI workflow is
-the source of truth for Linux, macOS, Windows, sanitizer, clang-tidy, Markdown,
-and consumer gates.
+Run `make test`, `make lint`, `make lint-docs`, and `./tools/test_consumers.sh`
+before review. `make lint` needs clang-format 18 and PyYAML; `make lint-docs`
+needs `markdownlint-cli2`. User-visible changes also require a `CHANGELOG.md`
+entry. The CI workflow is the source of truth for Linux, macOS, Windows,
+sanitizer, clang-tidy, Markdown, and consumer gates.
 
 Examples call the live API, and most need a key. Keep automated tests offline
 by injecting an `HttpTransport` or using the local servers in `tests/`.
@@ -15,9 +15,10 @@ by injecting an `HttpTransport` or using the local servers in `tests/`.
 
 - Targets are layered as core, auth, HTTP, models, WebSocket, API, then the
   `kalshi` interface target. WebSocket and API both build on models.
-- WebSocketClient callbacks run on its network thread and may call any
-  method, including the destructor. Keep that working when changing
-  `src/ws/websocket.cpp`; `tests/test_ws_client.cpp` covers it.
+- `WebSocketClient` callbacks run on its network thread and may call client
+  methods such as `subscribe`, `unsubscribe`, `disconnect`, and the destructor
+  (`connect()` rejects calls from inside callbacks). Keep that working when
+  changing `src/ws/websocket.cpp`; `tests/test_ws_client.cpp` covers it.
 - libwebsockets 4.4+ calls `OPENSSL_cleanup()` when its last TLS context is
   destroyed, which breaks all later TLS in the process. The context that
   `keep_openssl_initialized()` never destroys is deliberate; keep it.

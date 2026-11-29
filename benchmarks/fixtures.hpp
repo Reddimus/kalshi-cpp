@@ -72,13 +72,12 @@ inline std::string market_json(int index, bool null_expiration_value = false) {
 	json += R"("},"early_close_condition":)"
 			R"("This market will close and expire after a winner is declared.",)"
 			R"("event_ticker":"KXNCAAFSPREAD-26SEP26NORHIL","exchange_index":0,)"
-			R"("expected_expiration_time":"2026-09-27T02:30:00Z",)"
-			R"("expiration_time":"2026-10-11T02:30:00Z","expiration_value":)";
+			R"("expected_expiration_time":"2026-09-27T02:30:00Z","expiration_value":)";
 	json += null_expiration_value ? "null" : R"("")";
 	json += R"(,"floor_strike":)";
 	json += spread;
 	json += R"(,"last_price_dollars":"0.4300","latest_expiration_time":"2026-10-11T02:30:00Z",)"
-			R"("liquidity_dollars":"0.0000","market_type":"binary","no_ask_dollars":"0.5800",)"
+			R"("market_type":"binary","no_ask_dollars":"0.5800",)"
 			R"("no_bid_dollars":"0.5600","no_sub_title":"Northfield by )";
 	json += spread;
 	json += R"(+","notional_value_dollars":"1.0000","occurrence_datetime":"2026-09-27T02:30:00Z",)"
@@ -88,16 +87,17 @@ inline std::string market_json(int index, bool null_expiration_value = false) {
 			R"("price_ranges":[{"end":"1.0000","start":"0.0000","step":"0.0100"}],"result":"",)"
 			R"("rules_primary":"If Northfield wins by more than )";
 	json += spread;
-	json += R"( points in the Northfield vs Hillcrest college football game )"
-			R"(originally scheduled for Sep 26, 2026, then the market resolves to Yes. )"
-			R"(Overtime counts toward the final score.",)"
-			R"("rules_secondary":"The outcome is determined by the final score reported by )"
-			R"(the league's official statistics provider. If the game is postponed and not )"
-			R"(completed within 14 days of its original date, the market resolves to No. )"
-			R"(Kalshi is not affiliated with, endorsed by, or connected to either school, )"
-			R"(their conference, or the league. All trademarks belong to their owners.",)"
-			R"("settlement_timer_seconds":300,"status":"active","strike_type":"greater",)"
-			R"("ticker":"KXNCAAFSPREAD-26SEP26NORHIL-NOR)";
+	json +=
+		R"( points in the Northfield vs Hillcrest college football game )"
+		R"(originally scheduled for Sep 26, 2026, then the market resolves to Yes. )"
+		R"(Overtime counts toward the final score.",)"
+		R"("rules_secondary":"The outcome is determined by the final score reported by )"
+		R"(the league's official statistics provider. If the game is postponed and not )"
+		R"(completed within 14 days of its original date, the market resolves to No. )"
+		R"(Kalshi is not affiliated with, endorsed by, or connected to either school, )"
+		R"(their conference, or the league. All trademarks belong to their owners.",)"
+		R"("settlement_bounds_type":"default","settlement_timer_seconds":300,"status":"active",)"
+		R"("strike_type":"greater","ticker":"KXNCAAFSPREAD-26SEP26NORHIL-NOR)";
 	json += std::to_string(index);
 	json += R"(","title":"Northfield wins by more than )";
 	json += spread;
@@ -261,21 +261,21 @@ inline kalshi::RateLimitConfig rate_limits() {
 // lengths.
 
 inline constexpr std::string_view kTradeFrame =
-	R"({"type":"trade","sid":11,"seq":2,"msg":{"trade_id":"5f0c2a91-7d3e-4b8a-a6f2-1c9e0b7d4a63",)"
+	R"({"type":"trade","sending_ts_ms":1790363780925,"sid":11,"seq":2,"msg":{"trade_id":"5f0c2a91-7d3e-4b8a-a6f2-1c9e0b7d4a63",)"
 	R"("market_ticker":"KXNCAAFGAME-26SEP26NORHIL-NOR","yes_price_dollars":"0.4400",)"
 	R"("no_price_dollars":"0.5600","count_fp":"43.98","taker_side":"yes",)"
 	R"("taker_outcome_side":"yes","taker_book_side":"bid","is_block_trade":false,)"
 	R"("ts":1790363780,"ts_ms":1790363780921}})";
 
 inline constexpr std::string_view kDeltaFrame =
-	R"({"type":"orderbook_delta","sid":2,"seq":501,"msg":{)"
+	R"({"type":"orderbook_delta","sending_ts_ms":1790363780925,"sid":2,"seq":501,"msg":{)"
 	R"("market_ticker":"KXBTCD-26SEP2517-T114999.99",)"
-	R"("market_id":"9b0f6b43-5b68-4f9f-9f02-9a2d1b8ac1a1","price_dollars":"0.4200",)"
+	R"("market_id":"9b0f6b43-5b68-4f9f-9f02-9a2d1b8ac1a1","clock":501,"price_dollars":"0.4200",)"
 	R"("delta_fp":"-30.00","side":"yes","ts":"2026-09-25T19:16:20.921884Z",)"
 	R"("ts_ms":1790363780921}})";
 
 inline constexpr std::string_view kFillFrame =
-	R"({"type":"fill","sid":13,"msg":{"trade_id":"d91bc706-ee49-470d-82d8-11418bda6fed",)"
+	R"({"type":"fill","sending_ts_ms":1790363780925,"sid":13,"msg":{"trade_id":"d91bc706-ee49-470d-82d8-11418bda6fed",)"
 	R"("order_id":"ee587a1c-8b87-4dcf-b721-9f6f790619fa",)"
 	R"("client_order_id":"3c1f9a52-6d0e-4b7a-9c85-0e2d4f6a7b18",)"
 	R"("market_ticker":"KXHIGHNY-26OCT02-T64","exchange_index":0,"is_taker":true,)"
@@ -284,7 +284,7 @@ inline constexpr std::string_view kFillFrame =
 	R"("purchased_side":"yes","outcome_side":"yes","book_side":"bid","subaccount":0}})";
 
 inline constexpr std::string_view kTickerFrame =
-	R"({"type":"ticker","sid":11,"msg":{"market_id":"9b0f6b43-5b68-4f9f-9f02-9a2d1b8ac1a1",)"
+	R"({"type":"ticker","sending_ts_ms":1790363780925,"sid":11,"msg":{"market_id":"9b0f6b43-5b68-4f9f-9f02-9a2d1b8ac1a1",)"
 	R"("market_ticker":"KXBTCD-26SEP2517-T114999.99","price_dollars":"0.4800",)"
 	R"("yes_bid_dollars":"0.4500","yes_ask_dollars":"0.5300","volume_fp":"33896.00",)"
 	R"("open_interest_fp":"20422.00","dollar_volume":16948,"dollar_open_interest":10211,)"

@@ -26,8 +26,7 @@ struct KalshiClient::Impl {
 	/// into Errors, so callers only see successful responses. A moved-from
 	/// client has no Impl and fails with NetworkError, as HttpClient does.
 	[[nodiscard]] static Result<HttpResponse> send(const Impl* impl, HttpMethod method,
-												   const std::string& target,
-												   const std::string& body,
+												   std::string_view target, std::string_view body,
 												   std::string_view operation);
 };
 
@@ -48,7 +47,7 @@ public:
 	explicit Query(std::string path) : text_(std::move(path)) {}
 
 	void add(std::string_view key, std::string_view value) { append(key, percent_encode(value)); }
-	void add(std::string_view key, std::int64_t value) { append(key, std::to_string(value)); }
+	void add(std::string_view key, std::int64_t value);
 	/// Takes only a real bool. A plain bool parameter would also take any
 	/// pointer, and a string literal would pick it over std::string_view.
 	template <class Bool>
@@ -81,6 +80,8 @@ public:
 	[[nodiscard]] std::string str() && { return std::move(text_); }
 
 private:
+	template <typename Number>
+	void append_number(std::string_view key, Number value);
 	void append(std::string_view key, std::string_view encoded) {
 		text_ += has_query_ ? '&' : '?';
 		has_query_ = true;

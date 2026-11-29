@@ -18,7 +18,7 @@ KalshiClient::get_market_candlesticks_by_event(std::string_view series_ticker,
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("start_ts", params.start_ts);
 	query.add("end_ts", params.end_ts);
 	query.add("period_interval", params.period_interval);
@@ -76,11 +76,14 @@ KalshiClient::get_event_fee_changes(const GetEventFeeChangesParams& params) {
 
 Result<GetEventResponse> KalshiClient::get_event(std::string_view event_ticker,
 												 const GetEventParams& params) {
+	if (Result<void> valid = detail::validate(params); !valid) {
+		return std::unexpected(std::move(valid.error()));
+	}
 	Result<std::string> target = detail::expand_path("/events/{event_ticker}", {event_ticker});
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("exclude_markets", params.exclude_markets);
 	query.add("with_nested_markets", params.with_nested_markets);
 	return detail::decode<GetEventResponse>(
@@ -109,7 +112,7 @@ Result<std::vector<ForecastPercentilesPoint>> KalshiClient::get_event_forecast_p
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("percentiles", params.percentiles);
 	query.add("start_ts", params.start_ts);
 	query.add("end_ts", params.end_ts);

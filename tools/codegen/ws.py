@@ -197,43 +197,56 @@ class WsGenerator:
 
     def type_of(self, schema: dict, context: str, prop: str) -> tuple[str, str, str, bool]:
         """Returns (cpp type, kind, element name, nullable)."""
+        cpp, kind, element, nullable, _ = self._type_of(schema, context, prop)
+        return cpp, kind, element, nullable
+
+    def _type_of(self, schema: dict, context: str, prop: str) -> tuple[str, str, str, bool, str]:
+        """Returns (cpp type, kind, element name, nullable, nested element name)."""
         name, schema = self.resolve(schema, context)
         check_schema(schema, context, max_all_of=0)
         kind = schema.get("type")
         nullable = False
         if isinstance(kind, list):
             nullable = "null" in kind
-            kind = next((k for k in kind if k != "null"), None)
+            non_null = [k for k in kind if k != "null"]
+            if len(non_null) > 1:
+                raise SystemExit(f"{context}: multi-type unions {non_null!r} are not supported")
+            kind = non_null[0] if non_null else None
         if "enum" in schema:
             values = [v for v in schema["enum"] if v is not None]
             nullable = nullable or None in schema["enum"]
             enum = self.enum_for(values, name, context, prop, schema.get("description", ""))
-            return enum, "enum", enum.rsplit("::", 1)[-1], nullable
+            return enum, "enum", enum.rsplit("::", 1)[-1], nullable, ""
         if kind == "array":
             if "items" not in schema:
                 raise SystemExit(f"{context}: an array without `items` is not supported")
-            inner, inner_kind, element, _ = self.type_of(schema["items"], context + "Item", prop)
+            inner, inner_kind, element, item_nullable, inner_nested = self._type_of(
+                schema["items"], context + "Item", prop)
+            if item_nullable:
+                raise SystemExit(f"{context}Item: nullable array items are not supported")
+            elem = element if inner_kind in ("struct", "enum") else ""
+            nested = inner_nested or (element if inner_kind in ("vector", "container") else "")
             size = schema.get("minItems")
             if size is not None and size > 1 and size == schema.get("maxItems"):
-                return f"std::array<{inner}, {size}>", "container", "", nullable
-            return f"std::vector<{inner}>", "vector", element if inner_kind in ("struct", "enum") else "", nullable
+                return f"std::array<{inner}, {size}>", "container", elem, nullable, nested
+            return f"std::vector<{inner}>", "vector", elem, nullable, nested
         if kind == "object" or "properties" in schema:
             if schema.get("properties"):
                 struct = pascal(name) if name else context
                 self.struct_for(struct, schema)
-                return struct, "struct", struct, nullable
-            return "RawJson", "raw", "", nullable
+                return struct, "struct", struct, nullable, ""
+            return "RawJson", "raw", "", nullable, ""
         if kind == "integer":
-            return "std::int64_t", "scalar", "", nullable
+            return "std::int64_t", "scalar", "", nullable, ""
         if kind == "number":
-            return "double", "scalar", "", nullable
+            return "double", "scalar", "", nullable, ""
         if kind == "boolean":
-            return "bool", "scalar", "", nullable
+            return "bool", "scalar", "", nullable, ""
         if kind is None:
             raise SystemExit(f"{context}: a schema with no type is not supported; it would become std::string")
         if kind != "string":
             raise SystemExit(f"{context}: type {kind!r} is not supported")
-        return "std::string", "string", "", nullable
+        return "std::string", "string", "", nullable, ""
 
     def enum_for(self, values: list[str | int], schema_name: str | None, context: str, prop: str, doc: str) -> str:
         if not (all(isinstance(v, str) for v in values) or all(type(v) is int and 0 <= v <= 9223372036854775807 for v in values)):
@@ -258,7 +271,7 @@ class WsGenerator:
         if choice:
             return f"kalshi::{choice}"
         for enum in self.enums.values():
-            if frozenset(enum.known) == known and set(enum.values) == set(values):
+            if frozenset(enum.known) == known:
                 return enum.name
         name = preferred
         while name in self.enums:
@@ -267,13 +280,13 @@ class WsGenerator:
         return name
 
     def member(self, owner: str, json_name: str, schema: dict, required: bool) -> Member:
-        cpp, kind, element, nullable = self.type_of(schema, owner + pascal(json_name), json_name)
+        cpp, kind, element, nullable, nested = self._type_of(schema, owner + pascal(json_name), json_name)
         check_identifier(owner, json_name)
         plain = required and not nullable
         _, resolved = self.resolve(schema)
         return Member(json_name=json_name, cpp_type=cpp if plain else f"std::optional<{cpp}>",
                       doc=schema.get("description") or resolved.get("description", ""),
-                      required=plain, base_kind=kind, element=element)
+                      required=plain, base_kind=kind, element=element, nested_element=nested)
 
     def struct_for(self, name: str, schema: dict, doc: str | None = None) -> StructType:
         _, schema = self.resolve(schema, name)
@@ -328,13 +341,13 @@ class WsGenerator:
         for key, prop in props.items():
             check_identifier(name, key)
             context = "UpdateAction" if name == "UpdateSubscriptionParams" and key == "action" else name + pascal(key)
-            cpp, kind, element, _ = self.type_of(prop, context, "" if key == "action" else key)
+            cpp, kind, element, _, nested = self._type_of(prop, context, "" if key == "action" else key)
             plain = key in required
             if kind == "vector":
                 plain = True  # an empty list means "not set" and is left out
             struct.members.append(Member(json_name=key, cpp_type=cpp if plain else f"std::optional<{cpp}>",
                                          doc=prop.get("description", ""), required=plain, base_kind=kind,
-                                         element=element))
+                                         element=element, nested_element=nested))
         return struct
 
     # ----- emission --------------------------------------------------------

@@ -76,6 +76,7 @@ TEST(SignerKeyFileMemory, RunningOutOfMemoryIsAnErrorNotAnException) {
 	const std::string path = scratch.write("kalshi.pem", kalshi::test::private_key_pem());
 	bool threw = false;
 	std::optional<kalshi::ErrorCode> code;
+	const std::uint64_t failures_before = kalshi::test::allocation_failures();
 
 	kalshi::test::set_allocation_failure(true);
 	try {
@@ -90,6 +91,7 @@ TEST(SignerKeyFileMemory, RunningOutOfMemoryIsAnErrorNotAnException) {
 
 	EXPECT_FALSE(threw);
 	EXPECT_EQ(code, kalshi::ErrorCode::InvalidKey);
+	EXPECT_GT(kalshi::test::allocation_failures(), failures_before);
 }
 
 } // namespace

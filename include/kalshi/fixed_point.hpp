@@ -2,16 +2,32 @@
 
 #include "kalshi/error.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace kalshi {
 
 /// Lossless fixed-point decimal received from or sent to Kalshi.
 class FixedPoint {
 public:
+	FixedPoint(const FixedPoint&) = default;
+	FixedPoint& operator=(const FixedPoint&) = default;
+	~FixedPoint() = default;
+
+	FixedPoint(FixedPoint&& other) noexcept : wire_(std::move(other.wire_)) { other.wire_.clear(); }
+
+	FixedPoint& operator=(FixedPoint&& other) noexcept {
+		if (this != &other) {
+			wire_ = std::move(other.wire_);
+			other.wire_.clear();
+		}
+		return *this;
+	}
+
 	[[nodiscard]] static Result<FixedPoint> parse(std::string_view value) {
 		if (value.empty()) {
 			return std::unexpected(

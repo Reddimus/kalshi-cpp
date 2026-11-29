@@ -17,9 +17,8 @@ Result<CreateApiKeyResponse> KalshiClient::create_api_key(const CreateApiKeyRequ
 	if (Result<void> valid = detail::validate(body); !valid) {
 		return std::unexpected(std::move(valid.error()));
 	}
-	return detail::decode<CreateApiKeyResponse>(Impl::send(impl_.get(), HttpMethod::POST,
-														   std::string{"/api_keys"},
-														   detail::encode(body), "create_api_key"));
+	return detail::decode<CreateApiKeyResponse>(Impl::send(
+		impl_.get(), HttpMethod::POST, "/api_keys", detail::encode(body), "create_api_key"));
 }
 
 Result<GenerateApiKeyResponse> KalshiClient::generate_api_key(const GenerateApiKeyRequest& body) {
@@ -27,8 +26,8 @@ Result<GenerateApiKeyResponse> KalshiClient::generate_api_key(const GenerateApiK
 		return std::unexpected(std::move(valid.error()));
 	}
 	return detail::decode<GenerateApiKeyResponse>(
-		Impl::send(impl_.get(), HttpMethod::POST, std::string{"/api_keys/generate"},
-				   detail::encode(body), "generate_api_key"));
+		Impl::send(impl_.get(), HttpMethod::POST, "/api_keys/generate", detail::encode(body),
+				   "generate_api_key"));
 }
 
 Result<void> KalshiClient::delete_api_key(std::string_view api_key) {

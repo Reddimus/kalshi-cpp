@@ -7,9 +7,9 @@
 namespace kalshi {
 
 Result<std::string> KalshiClient::get_communications_id() {
-	Result<GetCommunicationsIDResponse> response = detail::decode<GetCommunicationsIDResponse>(
-		Impl::send(impl_.get(), HttpMethod::GET, std::string{"/communications/id"}, {},
-				   "get_communications_id"));
+	Result<GetCommunicationsIDResponse> response =
+		detail::decode<GetCommunicationsIDResponse>(Impl::send(
+			impl_.get(), HttpMethod::GET, "/communications/id", {}, "get_communications_id"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
 	}
@@ -34,10 +34,9 @@ Result<std::string> KalshiClient::propose_block_trade(const ProposeBlockTradeReq
 	if (Result<void> valid = detail::validate(body); !valid) {
 		return std::unexpected(std::move(valid.error()));
 	}
-	Result<ProposeBlockTradeResponse> response =
-		detail::decode<ProposeBlockTradeResponse>(Impl::send(
-			impl_.get(), HttpMethod::POST, std::string{"/communications/block-trade-proposals"},
-			detail::encode(body), "propose_block_trade"));
+	Result<ProposeBlockTradeResponse> response = detail::decode<ProposeBlockTradeResponse>(
+		Impl::send(impl_.get(), HttpMethod::POST, "/communications/block-trade-proposals",
+				   detail::encode(body), "propose_block_trade"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
 	}
@@ -103,9 +102,8 @@ Result<std::string> KalshiClient::create_rfq(const CreateRFQRequest& body) {
 	if (Result<void> valid = detail::validate(body); !valid) {
 		return std::unexpected(std::move(valid.error()));
 	}
-	Result<CreateRFQResponse> response = detail::decode<CreateRFQResponse>(
-		Impl::send(impl_.get(), HttpMethod::POST, std::string{"/communications/rfqs"},
-				   detail::encode(body), "create_rfq"));
+	Result<CreateRFQResponse> response = detail::decode<CreateRFQResponse>(Impl::send(
+		impl_.get(), HttpMethod::POST, "/communications/rfqs", detail::encode(body), "create_rfq"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
 	}
@@ -179,7 +177,7 @@ Result<void> KalshiClient::confirm_rfq_quote(std::string_view rfq_id, std::strin
 		return std::unexpected(std::move(target.error()));
 	}
 	return detail::expect_success(
-		Impl::send(impl_.get(), HttpMethod::PUT, *target, std::string{"{}"}, "confirm_rfq_quote"));
+		Impl::send(impl_.get(), HttpMethod::PUT, *target, "{}", "confirm_rfq_quote"));
 }
 
 Result<GetRFQBatchesResponse> KalshiClient::get_rfq_batches(const GetRfqBatchesParams& params) {
@@ -201,7 +199,7 @@ Result<RFQBatch> KalshiClient::create_rfq_batch(const CreateRFQBatchRequest& bod
 		return std::unexpected(std::move(valid.error()));
 	}
 	Result<CreateRFQBatchResponse> response = detail::decode<CreateRFQBatchResponse>(
-		Impl::send(impl_.get(), HttpMethod::POST, std::string{"/communications/rfq_batches"},
+		Impl::send(impl_.get(), HttpMethod::POST, "/communications/rfq_batches",
 				   detail::encode(body), "create_rfq_batch"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
@@ -315,8 +313,8 @@ Result<void> KalshiClient::confirm_rfq_batch_quote(std::string_view rfq_batch_id
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	return detail::expect_success(Impl::send(impl_.get(), HttpMethod::PUT, *target,
-											 std::string{"{}"}, "confirm_rfq_batch_quote"));
+	return detail::expect_success(
+		Impl::send(impl_.get(), HttpMethod::PUT, *target, "{}", "confirm_rfq_batch_quote"));
 }
 
 Result<GetQuotesResponse> KalshiClient::get_quotes(const GetQuotesParams& params) {
@@ -344,8 +342,8 @@ Result<std::string> KalshiClient::create_quote(const CreateQuoteRequest& body) {
 		return std::unexpected(std::move(valid.error()));
 	}
 	Result<CreateQuoteResponse> response = detail::decode<CreateQuoteResponse>(
-		Impl::send(impl_.get(), HttpMethod::POST, std::string{"/communications/quotes"},
-				   detail::encode(body), "create_quote"));
+		Impl::send(impl_.get(), HttpMethod::POST, "/communications/quotes", detail::encode(body),
+				   "create_quote"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
 	}
@@ -396,7 +394,7 @@ Result<void> KalshiClient::confirm_quote(std::string_view quote_id) {
 		return std::unexpected(std::move(target.error()));
 	}
 	return detail::expect_success(
-		Impl::send(impl_.get(), HttpMethod::PUT, *target, std::string{"{}"}, "confirm_quote"));
+		Impl::send(impl_.get(), HttpMethod::PUT, *target, "{}", "confirm_quote"));
 }
 
 } // namespace kalshi

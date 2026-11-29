@@ -288,6 +288,10 @@ void BM_Sign(benchmark::State& state, int key_type) {
 	for (auto _ : state) { // auto-ok: Google Benchmark loop idiom
 		kalshi::Result<kalshi::AuthHeaders> headers =
 			signer->sign_with_timestamp("GET", "/trade-api/v2/portfolio/orders", 1788000000123);
+		if (!headers) {
+			state.SkipWithError(headers.error().message.c_str());
+			break;
+		}
 		benchmark::DoNotOptimize(headers);
 	}
 	loop.report(state);

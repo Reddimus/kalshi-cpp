@@ -7,9 +7,8 @@
 namespace kalshi {
 
 Result<GetHistoricalCutoffResponse> KalshiClient::get_historical_cutoff() {
-	return detail::decode<GetHistoricalCutoffResponse>(Impl::send(impl_.get(), HttpMethod::GET,
-																  std::string{"/historical/cutoff"},
-																  {}, "get_historical_cutoff"));
+	return detail::decode<GetHistoricalCutoffResponse>(Impl::send(
+		impl_.get(), HttpMethod::GET, "/historical/cutoff", {}, "get_historical_cutoff"));
 }
 
 Result<GetMarketCandlesticksHistoricalResponse> KalshiClient::get_market_candlesticks_historical(
@@ -22,7 +21,7 @@ Result<GetMarketCandlesticksHistoricalResponse> KalshiClient::get_market_candles
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("start_ts", params.start_ts);
 	query.add("end_ts", params.end_ts);
 	query.add("period_interval", params.period_interval);

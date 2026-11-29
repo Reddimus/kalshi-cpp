@@ -27,7 +27,7 @@ KalshiClient::create_order_group(const CreateOrderGroupRequest& body) {
 		return std::unexpected(std::move(valid.error()));
 	}
 	return detail::decode<CreateOrderGroupResponse>(
-		Impl::send(impl_.get(), HttpMethod::POST, std::string{"/portfolio/order_groups/create"},
+		Impl::send(impl_.get(), HttpMethod::POST, "/portfolio/order_groups/create",
 				   detail::encode(body), "create_order_group"));
 }
 
@@ -41,7 +41,7 @@ Result<GetOrderGroupResponse> KalshiClient::get_order_group(std::string_view ord
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("subaccount", params.subaccount);
 	return detail::decode<GetOrderGroupResponse>(
 		Impl::send(impl_.get(), HttpMethod::GET, std::move(query).str(), {}, "get_order_group"));
@@ -57,7 +57,7 @@ Result<void> KalshiClient::delete_order_group(std::string_view order_group_id,
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("subaccount", params.subaccount);
 	query.add("exchange_index", params.exchange_index);
 	return detail::expect_success(
@@ -74,11 +74,11 @@ Result<void> KalshiClient::reset_order_group(std::string_view order_group_id,
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("subaccount", params.subaccount);
 	query.add("exchange_index", params.exchange_index);
 	return detail::expect_success(Impl::send(impl_.get(), HttpMethod::PUT, std::move(query).str(),
-											 std::string{"{}"}, "reset_order_group"));
+											 "{}", "reset_order_group"));
 }
 
 Result<void> KalshiClient::trigger_order_group(std::string_view order_group_id,
@@ -91,11 +91,11 @@ Result<void> KalshiClient::trigger_order_group(std::string_view order_group_id,
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("subaccount", params.subaccount);
 	query.add("exchange_index", params.exchange_index);
 	return detail::expect_success(Impl::send(impl_.get(), HttpMethod::PUT, std::move(query).str(),
-											 std::string{"{}"}, "trigger_order_group"));
+											 "{}", "trigger_order_group"));
 }
 
 Result<void> KalshiClient::update_order_group_limit(std::string_view order_group_id,
@@ -112,7 +112,7 @@ Result<void> KalshiClient::update_order_group_limit(std::string_view order_group
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("subaccount", params.subaccount);
 	query.add("exchange_index", params.exchange_index);
 	return detail::expect_success(Impl::send(impl_.get(), HttpMethod::PUT, std::move(query).str(),

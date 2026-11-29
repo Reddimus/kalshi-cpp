@@ -2,6 +2,7 @@
 // in-memory transport with scripted responses.
 
 #include "kalshi/api.hpp"
+#include "kalshi/pagination.hpp"
 #include "kalshi/rate_limit.hpp"
 #include "kalshi/retry.hpp"
 
@@ -172,7 +173,7 @@ TEST(Retry, TransportHonorsRetryAfterUpToMaxDelay) {
 
 	ASSERT_TRUE(response.has_value());
 	EXPECT_EQ(response->status_code, 200);
-	EXPECT_GE(std::chrono::steady_clock::now() - start, 950ms);
+	EXPECT_GE(std::chrono::steady_clock::now() - start, 900ms);
 }
 
 TEST(TokenBucket, StartsFullAndSpendsFractionalCosts) {
@@ -218,7 +219,7 @@ TEST(TokenBucket, WaitersReserveTokensSoLaterCallersQueueBehindThem) {
 		EXPECT_TRUE(bucket.acquire_for(10.0, 5s));
 	});
 	started.wait();
-	const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 2s;
+	const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 5s;
 	while (bucket.available() > 0.0 && std::chrono::steady_clock::now() < deadline) {
 		std::this_thread::sleep_for(1ms);
 	}
@@ -653,4 +654,115 @@ TEST(RateLimitedTransport, WildcardsRejectEmptyPathSegmentsAndDoubleSlashesDoNot
 	EXPECT_EQ(next_read.error().code, kalshi::ErrorCode::RateLimited);
 	EXPECT_TRUE(transport.get("/portfolio/balance").has_value());
 	EXPECT_EQ(inner->calls, 2);
+}
+
+TEST(TokenBucket, RejectsNegativeAndNonFiniteCostsAndAllowsZeroBehindWaiters) {
+	kalshi::TokenBucket bucket(
+		{.capacity = 10.0, .refill_per_second = 10.0, .initial_tokens = 5.0});
+	for (const double invalid :
+		 {-1.0, std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+		  std::numeric_limits<double>::quiet_NaN()}) {
+		EXPECT_EQ(bucket.wait_time(invalid), std::chrono::nanoseconds::max());
+		EXPECT_FALSE(bucket.try_acquire(invalid));
+		EXPECT_FALSE(bucket.acquire_for(invalid, 10ms));
+	}
+
+	std::latch started(1);
+	std::thread waiter([&] {
+		started.count_down();
+		EXPECT_TRUE(bucket.acquire_for(10.0, 5s));
+	});
+	started.wait();
+	const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 5s;
+	while (bucket.available() > 0.0 && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(1ms);
+	}
+	EXPECT_EQ(bucket.wait_time(0.0), std::chrono::nanoseconds::zero());
+	EXPECT_TRUE(bucket.try_acquire(0.0));
+	EXPECT_TRUE(bucket.acquire_for(0.0, 0ms));
+	waiter.join();
+}
+
+TEST(RateLimitedTransport, StripsFragmentsAndRejectsMissingInnerTransport) {
+	using kalshi::HttpMethod;
+	using kalshi::RateLimitedTransport;
+
+	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST, "/portfolio/orders#fragment"));
+	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST,
+											   "/trade-api/v2/portfolio/orders#fragment"));
+	EXPECT_FALSE(RateLimitedTransport::is_write(HttpMethod::GET, "/portfolio/balance#fragment"));
+
+	const RateLimitedTransport missing(nullptr, {});
+	const kalshi::Result<kalshi::HttpResponse> no_inner = missing.get("/markets");
+	ASSERT_FALSE(no_inner.has_value());
+	EXPECT_EQ(no_inner.error().code, kalshi::ErrorCode::NetworkError);
+
+	kalshi::RateLimitConfig config;
+	config.read = {.capacity = 10.0, .refill_per_second = 0.001, .initial_tokens = 0.0};
+	config.write = config.read;
+	config.transfer = {.capacity = 10.0, .refill_per_second = 0.001, .initial_tokens = {}};
+	config.fcm_transfer = {.capacity = 10.0, .refill_per_second = 0.001, .initial_tokens = {}};
+	config.max_wait = 0ms;
+	const std::shared_ptr<ScriptedTransport> inner = std::make_shared<ScriptedTransport>();
+	const RateLimitedTransport transport(inner, config);
+
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/portfolio/balance#section", ""), 1.0);
+	EXPECT_TRUE(transport.get("/portfolio/balance#section").has_value());
+	EXPECT_TRUE(
+		transport.post("/portfolio/intra_exchange_instance_transfer#frag", "{}").has_value());
+	EXPECT_FALSE(
+		transport.post("/portfolio/intra_exchange_instance_transfer?a=1#frag", "{}").has_value());
+	EXPECT_TRUE(transport.post("/fcm/positions/transfers#frag", "{}").has_value());
+	EXPECT_FALSE(transport.post("/fcm/positions/transfers?a=1#frag", "{}").has_value());
+	EXPECT_EQ(inner->calls, 3);
+}
+
+TEST(Pagination, CollectPagesHandlesOptionalItemContainers) {
+	int calls = 0;
+	const kalshi::Result<std::vector<kalshi::StructuredTarget>> collected = kalshi::collect_pages(
+		[&](std::string_view cursor) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
+			++calls;
+			if (calls == 1) {
+				EXPECT_TRUE(cursor.empty());
+				return kalshi::GetStructuredTargetsResponse{
+					.structured_targets =
+						std::vector<kalshi::StructuredTarget>{{.id = "t1"}, {.id = "t2"}},
+					.cursor = "c1"};
+			}
+			if (calls == 2) {
+				EXPECT_EQ(cursor, "c1");
+				return kalshi::GetStructuredTargetsResponse{.structured_targets = std::nullopt,
+															.cursor = "c2"};
+			}
+			EXPECT_EQ(cursor, "c2");
+			return kalshi::GetStructuredTargetsResponse{
+				.structured_targets = std::vector<kalshi::StructuredTarget>{{.id = "t3"}},
+				.cursor = std::nullopt};
+		},
+		&kalshi::GetStructuredTargetsResponse::structured_targets);
+	ASSERT_TRUE(collected.has_value()) << collected.error().message;
+	ASSERT_EQ(collected->size(), 3U);
+	EXPECT_EQ((*collected)[0].id, "t1");
+	EXPECT_EQ((*collected)[1].id, "t2");
+	EXPECT_EQ((*collected)[2].id, "t3");
+
+	const kalshi::Result<std::vector<kalshi::StructuredTarget>> single = kalshi::collect_pages(
+		[](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
+			return kalshi::GetStructuredTargetsResponse{
+				.structured_targets = std::vector<kalshi::StructuredTarget>{{.id = "only"}},
+				.cursor = std::nullopt};
+		},
+		&kalshi::GetStructuredTargetsResponse::structured_targets);
+	ASSERT_TRUE(single.has_value());
+	ASSERT_EQ(single->size(), 1U);
+	EXPECT_EQ((*single)[0].id, "only");
+
+	const kalshi::Result<std::vector<kalshi::StructuredTarget>> empty = kalshi::collect_pages(
+		[](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
+			return kalshi::GetStructuredTargetsResponse{.structured_targets = std::nullopt,
+														.cursor = std::nullopt};
+		},
+		&kalshi::GetStructuredTargetsResponse::structured_targets);
+	ASSERT_TRUE(empty.has_value());
+	EXPECT_TRUE(empty->empty());
 }

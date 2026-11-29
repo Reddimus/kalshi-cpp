@@ -24,7 +24,7 @@ struct Counters {
 	int probes{0};
 	// Signed, because freeing a block from before the probe opened lowers it.
 	std::int64_t live{0};
-	std::int64_t peak{0};
+	AllocationProbe* top{nullptr};
 	FreeObserver observer{nullptr};
 };
 
@@ -42,7 +42,9 @@ std::int64_t block_size(void* block) noexcept {
 #endif
 }
 
-void* allocate(std::size_t size) noexcept {
+} // namespace
+
+void* allocate_with_probes(std::size_t size) noexcept {
 	if (counters.fail) {
 		++counters.failures;
 		return nullptr;
@@ -54,11 +56,15 @@ void* allocate(std::size_t size) noexcept {
 		c.bytes += size;
 		if (c.probes > 0) {
 			c.live += block_size(block);
-			c.peak = std::max(c.peak, c.live);
+			for (AllocationProbe* probe = c.top; probe != nullptr; probe = probe->prev_) {
+				probe->peak_ = std::max(probe->peak_, c.live);
+			}
 		}
 	}
 	return block;
 }
+
+namespace {
 
 void release(void* block) noexcept {
 	if (block != nullptr) {
@@ -92,14 +98,19 @@ AllocationCount allocations() noexcept {
 }
 
 AllocationProbe::AllocationProbe() noexcept
-	: start_(allocations()), start_live_(counters.live), outer_peak_(counters.peak) {
+	: start_(allocations()), start_live_(counters.live), peak_(counters.live), prev_(counters.top) {
+	counters.top = this;
 	++counters.probes;
-	counters.peak = counters.live;
 }
 
-// Hands an enclosing probe the larger of the two peaks.
 AllocationProbe::~AllocationProbe() {
-	counters.peak = std::max(counters.peak, outer_peak_);
+	for (AllocationProbe** cursor = &counters.top; *cursor != nullptr; cursor = &(*cursor)->prev_) {
+		if (*cursor == this) {
+			*cursor = prev_;
+			break;
+		}
+	}
+	prev_ = nullptr;
 	--counters.probes;
 }
 
@@ -108,7 +119,7 @@ AllocationCount AllocationProbe::count() const noexcept {
 }
 
 std::uint64_t AllocationProbe::peak_live_bytes() const noexcept {
-	return static_cast<std::uint64_t>(std::max<std::int64_t>(counters.peak - start_live_, 0));
+	return static_cast<std::uint64_t>(std::max<std::int64_t>(peak_ - start_live_, 0));
 }
 
 } // namespace kalshi::test
@@ -119,7 +130,7 @@ std::uint64_t AllocationProbe::peak_live_bytes() const noexcept {
 void* operator new(std::size_t size) {
 	// A standard operator new retries through the new-handler, then throws.
 	for (;;) {
-		if (void* block = kalshi::test::allocate(size)) {
+		if (void* block = kalshi::test::allocate_with_probes(size)) {
 			return block;
 		}
 		const std::new_handler handler = std::get_new_handler();

@@ -10,7 +10,7 @@ Result<std::map<std::string, std::vector<std::string>>>
 KalshiClient::get_tags_for_series_categories() {
 	Result<GetTagsForSeriesCategoriesResponse> response =
 		detail::decode<GetTagsForSeriesCategoriesResponse>(
-			Impl::send(impl_.get(), HttpMethod::GET, std::string{"/search/tags_by_categories"}, {},
+			Impl::send(impl_.get(), HttpMethod::GET, "/search/tags_by_categories", {},
 					   "get_tags_for_series_categories"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
@@ -19,9 +19,8 @@ KalshiClient::get_tags_for_series_categories() {
 }
 
 Result<GetFiltersBySportsResponse> KalshiClient::get_filters_for_sports() {
-	return detail::decode<GetFiltersBySportsResponse>(
-		Impl::send(impl_.get(), HttpMethod::GET, std::string{"/search/filters_by_sport"}, {},
-				   "get_filters_for_sports"));
+	return detail::decode<GetFiltersBySportsResponse>(Impl::send(
+		impl_.get(), HttpMethod::GET, "/search/filters_by_sport", {}, "get_filters_for_sports"));
 }
 
 } // namespace kalshi

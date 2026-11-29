@@ -20,3 +20,4 @@ if(NOT TARGET @KALSHI_WEBSOCKETS_TARGET@)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/kalshiTargets.cmake")
+check_required_components(kalshi)

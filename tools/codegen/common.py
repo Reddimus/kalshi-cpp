@@ -195,8 +195,9 @@ def ordered_structs(structs: dict[str, StructType]) -> list[StructType]:
             raise SystemExit(f"cycle through {name}")
         state[name] = 1
         for m in structs[name].members:
-            if m.element in structs:
-                visit(m.element)
+            for dep in (m.element, m.nested_element):
+                if dep in structs:
+                    visit(dep)
         state[name] = 2
         order.append(structs[name])
 
@@ -258,7 +259,7 @@ def emit_struct(struct: StructType) -> str:
     out.append(f"struct {struct.name} {{\n")
     for m in struct.members:
         out.extend(line + "\n" for line in doc_lines(m.doc, "\t"))
-        init = "{}" if m.required and m.base_kind in ("scalar", "enum") else ""
+        init = "{}" if m.required and m.base_kind in ("scalar", "enum", "container") else ""
         out.append(f"\t{m.cpp_type} {m.json_name}{init};\n")
     out.append("};\n\n")
     return "".join(out)

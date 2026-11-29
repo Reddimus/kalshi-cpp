@@ -25,15 +25,18 @@ class DependencyPinTests(unittest.TestCase):
         # follow it: the download fails instead of building something else.
         for path, name, arguments in declarations():
             with self.subTest(dependency=name, file=path):
-                options = dict(zip(arguments[::2], arguments[1::2]))
+                self.assertEqual(len(arguments) % 2, 0, f"expected key-value pairs, got {arguments!r}")
+                pairs = list(zip(arguments[::2], arguments[1::2]))
+                self.assertEqual(len({key for key, _ in pairs}), len(pairs), "duplicate option keys")
+                options = dict(pairs)
                 self.assertEqual(sorted(options), ["URL", "URL_HASH"], "expected only URL and URL_HASH")
                 self.assertRegex(options["URL"], r"^https://github\.com/[\w.-]+/[\w.-]+/archive/refs/tags/v[\d.]+\.tar\.gz$")
                 self.assertRegex(options["URL_HASH"], r"^SHA256=[0-9a-f]{64}$")
 
     def test_each_pin_says_which_version_and_commit_it_is(self):
-        text = (ROOT / "CMakeLists.txt").read_text()
-        for _, name, arguments in declarations():
-            with self.subTest(dependency=name):
+        for path, name, arguments in declarations():
+            text = (ROOT / path).read_text()
+            with self.subTest(dependency=name, file=path):
                 version = re.search(r"/(v[\d.]+)\.tar\.gz$", dict(zip(arguments[::2], arguments[1::2])).get("URL", "")).group(1)
                 before = text[: text.index("FetchContent_Declare(" + name)].splitlines()[-6:]
                 comment = " ".join(line.strip().lstrip("# ") for line in before if line.strip().startswith("#"))

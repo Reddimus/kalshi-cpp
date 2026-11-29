@@ -3,12 +3,11 @@
 #include "kalshi/version.hpp"
 
 #include <algorithm>
-#include <cctype>
-#include <cstdlib>
+#include <atomic>
 #include <curl/curl.h>
 #include <limits>
+#include <memory>
 #include <mutex>
-#include <new>
 #include <string>
 
 // CURLOPT_CURLU, and a libcurl that copies the URL handle it is given.
@@ -20,16 +19,24 @@ namespace kalshi {
 
 namespace {
 
-/// curl_global_init() must run once before any easy handle exists.
-CURLcode curl_global_result() {
-	static const CURLcode result = [] {
-		const CURLcode code = curl_global_init(CURL_GLOBAL_DEFAULT);
-		if (code == CURLE_OK) {
-			std::atexit(curl_global_cleanup);
+/// Ref-counted owner for curl_global_init/cleanup so global cleanup runs after
+/// every HttpClient instance is destroyed (including static ones).
+struct CurlGlobal {
+	CURLcode init_result{CURLE_OK};
+
+	CurlGlobal() noexcept : init_result(curl_global_init(CURL_GLOBAL_DEFAULT)) {}
+	~CurlGlobal() {
+		if (init_result == CURLE_OK) {
+			curl_global_cleanup();
 		}
-		return code;
-	}();
-	return result;
+	}
+	CurlGlobal(const CurlGlobal&) = delete;
+	CurlGlobal& operator=(const CurlGlobal&) = delete;
+};
+
+[[nodiscard]] std::shared_ptr<CurlGlobal> curl_global() {
+	static const std::shared_ptr<CurlGlobal> global = std::make_shared<CurlGlobal>();
+	return global;
 }
 
 struct CurlDeleter {
@@ -69,10 +76,23 @@ unsigned int sent_path_flags() noexcept {
 	return flags;
 }
 
-// Built at load time so config() stays noexcept on a moved-from client.
-const ClientConfig kMovedFromConfig{};
+// Populated once by Impl::Impl (non-noexcept) so moved-from config() stays noexcept
+// without emitting a dynamic global initializer.
+constinit std::atomic<const ClientConfig*> moved_from_slot{nullptr};
 
-const std::string kUserAgent = std::string("User-Agent: kalshi-cpp/") + VERSION;
+[[nodiscard]] const ClientConfig& default_moved_from_config() {
+	static const ClientConfig config{};
+	return config;
+}
+
+[[nodiscard]] const std::string& user_agent() {
+	static const std::string header = std::string("User-Agent: kalshi-cpp/") + VERSION;
+	return header;
+}
+
+[[nodiscard]] constexpr char ascii_lower(char ch) noexcept {
+	return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch;
+}
 
 struct ResponseSink {
 	HttpResponse response;
@@ -135,10 +155,8 @@ long to_curl_millis(std::chrono::milliseconds duration) {
 
 std::optional<std::string_view> HttpResponse::header(std::string_view name) const noexcept {
 	const auto equals_ignore_case = [](std::string_view a, std::string_view b) {
-		return std::ranges::equal(a, b, [](char x, char y) {
-			return std::tolower(static_cast<unsigned char>(x)) ==
-				   std::tolower(static_cast<unsigned char>(y));
-		});
+		return std::ranges::equal(
+			a, b, [](char x, char y) noexcept { return ascii_lower(x) == ascii_lower(y); });
 	};
 	for (const std::pair<std::string, std::string>& entry : headers) {
 		if (equals_ignore_case(entry.first, name)) {
@@ -151,13 +169,14 @@ std::optional<std::string_view> HttpResponse::header(std::string_view name) cons
 struct HttpClient::Impl {
 	std::optional<Signer> signer;
 	ClientConfig config;
+	std::shared_ptr<CurlGlobal> global; // must outlive `curl`
 	std::unique_ptr<CURL, CurlDeleter> curl;
-	CURLcode init_result{CURLE_OK};
 	std::mutex mutex;
 
 	Impl(std::optional<Signer> s, ClientConfig c)
-		: signer(std::move(s)), config(std::move(c)), init_result(curl_global_result()) {
-		if (init_result == CURLE_OK) {
+		: signer(std::move(s)), config(std::move(c)), global(curl_global()) {
+		moved_from_slot.store(&default_moved_from_config(), std::memory_order_release);
+		if (global && global->init_result == CURLE_OK) {
 			curl.reset(curl_easy_init());
 		}
 	}
@@ -174,7 +193,15 @@ HttpClient::HttpClient(HttpClient&&) noexcept = default;
 HttpClient& HttpClient::operator=(HttpClient&&) noexcept = default;
 
 const ClientConfig& HttpClient::config() const noexcept {
-	return impl_ ? impl_->config : kMovedFromConfig;
+	if (impl_) {
+		return impl_->config;
+	}
+	if (const ClientConfig* cached = moved_from_slot.load(std::memory_order_acquire);
+		cached != nullptr) {
+		return *cached;
+	}
+	static const ClientConfig empty{.base_url = std::string{}};
+	return empty;
 }
 
 Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view path,
@@ -193,12 +220,11 @@ Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view pat
 			Error{ErrorCode::InvalidRequest,
 				  "ClientConfig.base_url must not contain a query string or a fragment"});
 	}
-	const std::scoped_lock lock(impl_->mutex);
 	CURL* curl = impl_->curl.get();
 	if (curl == nullptr) {
-		return std::unexpected(Error::network(impl_->init_result == CURLE_OK
-												  ? "Failed to create a libcurl handle"
-												  : curl_easy_strerror(impl_->init_result)));
+		const CURLcode init = impl_->global ? impl_->global->init_result : CURLE_FAILED_INIT;
+		return std::unexpected(Error::network(init == CURLE_OK ? "Failed to create a libcurl handle"
+															   : curl_easy_strerror(init)));
 	}
 
 	// The base must name the host itself. Checked on the base, not the joined
@@ -211,7 +237,7 @@ Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view pat
 	}
 	// libcurl would drop dot segments before sending, so the request would go
 	// to another path than the one given, under a signature that cannot verify.
-	if (detail::has_dot_segment(detail::request_signing_path(base_url, path))) {
+	if (detail::has_dot_segment(detail::base_url_path(base_url)) || detail::has_dot_segment(path)) {
 		return std::unexpected(
 			Error{ErrorCode::InvalidRequest,
 				  "Request paths must not contain a '.' or '..' segment, in the base URL or "
@@ -230,7 +256,6 @@ Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view pat
 	if (!parsed) {
 		return std::unexpected(Error::network("Failed to allocate a libcurl URL"));
 	}
-	const UrlOptionGuard clear_url_option{curl};
 	if (curl_url_set(parsed.get(), CURLUPART_URL, url.c_str(), 0) != CURLUE_OK) {
 		return std::unexpected(Error{ErrorCode::InvalidRequest,
 									 "ClientConfig.base_url and the request path do not form a "
@@ -238,9 +263,9 @@ Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view pat
 	}
 	std::unique_ptr<curl_slist, SlistDeleter> headers;
 	bool headers_ok = true;
-	const auto append_header = [&headers, &headers_ok](const std::string& header) {
+	const auto append_header = [&headers, &headers_ok](const char* header) {
 		curl_slist* previous = headers.release();
-		curl_slist* updated = curl_slist_append(previous, header.c_str());
+		curl_slist* updated = curl_slist_append(previous, header);
 		headers.reset(updated != nullptr ? updated : previous);
 		headers_ok = headers_ok && updated != nullptr;
 	};
@@ -256,21 +281,23 @@ Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view pat
 		if (!auth) {
 			return std::unexpected(auth.error());
 		}
-		append_header("KALSHI-ACCESS-KEY: " + auth->access_key);
-		append_header("KALSHI-ACCESS-SIGNATURE: " + auth->signature);
-		append_header("KALSHI-ACCESS-TIMESTAMP: " + auth->timestamp);
+		append_header(("KALSHI-ACCESS-KEY: " + auth->access_key).c_str());
+		append_header(("KALSHI-ACCESS-SIGNATURE: " + auth->signature).c_str());
+		append_header(("KALSHI-ACCESS-TIMESTAMP: " + auth->timestamp).c_str());
 	}
 	append_header("Accept: application/json");
 	const bool sends_body = method != HttpMethod::GET;
 	if (sends_body) {
 		append_header("Content-Type: application/json");
 	}
-	append_header(kUserAgent);
+	append_header(user_agent().c_str());
 	if (!headers_ok) {
 		return std::unexpected(Error::network("Failed to allocate HTTP headers"));
 	}
 	ResponseSink sink{{}, impl_->config.max_response_bytes};
 
+	const std::scoped_lock lock(impl_->mutex);
+	const UrlOptionGuard clear_url_option{curl};
 	// Reset clears per-request options but keeps pooled connections and the
 	// TLS session cache.
 	curl_easy_reset(curl);
@@ -316,11 +343,15 @@ Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view pat
 	}
 	const CURLcode result = curl_easy_perform(curl);
 	if (sink.too_large) {
+		long status = 0;
+		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
 		// Not InvalidRequest, which says nothing was sent, and not NetworkError,
 		// which retry policies repeat: the server has already acted on this.
 		return std::unexpected(Error{ErrorCode::ParseError,
 									 "Response body exceeds max_response_bytes; the request "
-									 "was sent and may have taken effect"});
+									 "was sent and may have taken effect",
+									 static_cast<int>(status),
+									 {}});
 	}
 	if (result != CURLE_OK) {
 		return std::unexpected(Error::network(curl_easy_strerror(result)));

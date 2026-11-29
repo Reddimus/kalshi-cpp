@@ -1,6 +1,5 @@
 #include "support.hpp"
 
-#include <algorithm>
 #include <array>
 #include <charconv>
 
@@ -53,6 +52,10 @@ Result<std::string> expand_path(std::string_view pattern,
 			break;
 		}
 		const std::size_t close = pattern.find('}', open);
+		if (close == std::string_view::npos) {
+			return std::unexpected(
+				Error{ErrorCode::InvalidRequest, "Malformed path template: unclosed '{'", 0, {}});
+		}
 		const std::string_view name = pattern.substr(open + 1, close - open - 1);
 		if (value == values.end() || value->empty()) {
 			return std::unexpected(Error{ErrorCode::InvalidRequest,
@@ -77,12 +80,21 @@ Result<std::string> expand_path(std::string_view pattern,
 	return path;
 }
 
-void Query::add(std::string_view key, double value) {
+template <typename Number>
+void Query::append_number(std::string_view key, Number value) {
 	std::array<char, 32> buffer{};
 	const std::to_chars_result written =
 		std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
 	append(key,
 		   std::string_view{buffer.data(), static_cast<std::size_t>(written.ptr - buffer.data())});
+}
+
+void Query::add(std::string_view key, std::int64_t value) {
+	append_number(key, value);
+}
+
+void Query::add(std::string_view key, double value) {
+	append_number(key, value);
 }
 
 Error http_error(const HttpResponse& response, std::string_view operation) {
@@ -143,7 +155,7 @@ Error http_error(const HttpResponse& response, std::string_view operation) {
 } // namespace detail
 
 Result<HttpResponse> KalshiClient::Impl::send(const Impl* impl, HttpMethod method,
-											  const std::string& target, const std::string& body,
+											  std::string_view target, std::string_view body,
 											  std::string_view operation) {
 	if (impl == nullptr) {
 		return std::unexpected(
