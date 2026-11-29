@@ -126,10 +126,13 @@ template <ReflectedWsStruct T, std::size_t I = 0>
 	if constexpr (I == glz::reflect<T>::size) {
 		return false;
 	} else {
-		using Tie = decltype(glz::to_tie(value));
-		Tie members = glz::to_tie(value);
-		if (field_has_content(glz::get<I>(members))) {
-			return true;
+		constexpr std::string_view kKey = glz::reflect<T>::keys[I];
+		if constexpr (kKey != "event_type") {
+			using Tie = decltype(glz::to_tie(value));
+			Tie members = glz::to_tie(value);
+			if (field_has_content(glz::get<I>(members))) {
+				return true;
+			}
 		}
 		return struct_members_have_non_default<T, I + 1>(value);
 	}
@@ -150,13 +153,16 @@ template <ReflectedWsStruct T, std::size_t I = 0>
 	if constexpr (I == glz::reflect<T>::size) {
 		return false;
 	} else {
-		if (key == glz::reflect<T>::keys[I]) {
-			using Field = std::remove_cvref_t<glz::field_t<T, I>>;
-			using Inner = std::remove_cvref_t<typename UnwrapOptional<Field>::type>;
-			if constexpr (ReflectedWsStruct<Inner>) {
-				return first_char == '{' && json_has_recognized_non_null<Inner>(raw_value);
-			} else {
-				return true;
+		constexpr std::string_view kFieldKey = glz::reflect<T>::keys[I];
+		if constexpr (kFieldKey != "event_type") {
+			if (key == kFieldKey) {
+				using Field = std::remove_cvref_t<glz::field_t<T, I>>;
+				using Inner = std::remove_cvref_t<typename UnwrapOptional<Field>::type>;
+				if constexpr (ReflectedWsStruct<Inner>) {
+					return first_char == '{' && json_has_recognized_non_null<Inner>(raw_value);
+				} else {
+					return true;
+				}
 			}
 		}
 		return json_member_is_recognized_non_null<T, I + 1>(key, raw_value, first_char);

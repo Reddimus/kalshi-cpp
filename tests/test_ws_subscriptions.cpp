@@ -1749,10 +1749,58 @@ TEST(WsSubscriptions, MergeRemovesAllDuplicateEntriesAndOnOkReconcilesSecondaryL
 
 	frames.clear();
 	registry.on_connected(frames);
-	EXPECT_NE(frames[1].find(R"("index_ids":["all"])"), std::string::npos) << frames[1];
+	EXPECT_NE(frames[1].find(R"("index_ids":["BRTI","all"])"), std::string::npos) << frames[1];
 	const Reaction score_ack = registry.on_subscribed({id_of(frames[2]), "ebattle_scores", 11});
 	ASSERT_EQ(score_ack.frames.size(), 1U);
-	EXPECT_NE(score_ack.frames[0].find(R"("match_ids":["all"])"), std::string::npos);
+	EXPECT_NE(score_ack.frames[0].find(R"("match_ids":["m1","all"])"), std::string::npos);
+}
+
+TEST(WsSubscriptions, PythPreservesExplicitUnderlyingsThroughAllMode) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription pyth =
+		registry
+			.subscribe(Channel::PythValue, {.underlying_tickers = {"Metal.XAU/USD"}}, true, frames)
+			.value();
+	ASSERT_EQ(frames.size(), 1U);
+	registry.on_subscribed({id_of(frames[0]), "pyth_value", 5});
+	frames.clear();
+
+	ASSERT_TRUE(
+		registry
+			.update(pyth,
+					{.action = UpdateAction::SubscribeUnderlyings, .underlying_tickers = {"all"}},
+					true, frames)
+			.has_value());
+	ASSERT_EQ(frames.size(), 1U);
+	const Reaction all_ok =
+		registry.on_ok({id_of(frames[0]), 5, std::nullopt, R"({"underlying_tickers":["all"]})"});
+	ASSERT_TRUE(all_ok.message.has_value());
+	EXPECT_EQ(std::get<kalshi::ws::Updated>(*all_ok.message).underlying_tickers,
+			  (std::vector<std::string>{"all"}));
+
+	frames.clear();
+	registry.on_connected(frames);
+	ASSERT_EQ(frames.size(), 1U);
+	EXPECT_NE(frames[0].find(R"("underlying_tickers":["Metal.XAU/USD","all"])"), std::string::npos)
+		<< frames[0];
+	registry.on_subscribed({id_of(frames[0]), "pyth_value", 6});
+	frames.clear();
+
+	ASSERT_TRUE(
+		registry
+			.update(pyth,
+					{.action = UpdateAction::UnsubscribeUnderlyings, .underlying_tickers = {"all"}},
+					true, frames)
+			.has_value());
+	ASSERT_EQ(frames.size(), 1U);
+	registry.on_ok({id_of(frames[0]), 6, std::nullopt, "{}"});
+
+	frames.clear();
+	registry.on_connected(frames);
+	ASSERT_EQ(frames.size(), 1U);
+	EXPECT_NE(frames[0].find(R"("underlying_tickers":["Metal.XAU/USD"])"), std::string::npos)
+		<< frames[0];
 }
 
 TEST(WsSubscriptions, TerminalErrorGapDoesNotRequestSnapshotAndMismatchedIdsAreIgnored) {

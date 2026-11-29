@@ -412,6 +412,14 @@ TEST(WsFrames, UnknownOnlyNestedNullAndDiscriminatorOnlyMsgsAreRejected) {
 				R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"market_ticker":null,"additional_metadata":{"name":null}}})"},
 			std::string_view{
 				R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"event_type":"metadata_updated"}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"event_type":"settled"}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"event_type":"settled","unknown":"x"}})"},
+			std::string_view{
+				R"({"type":"multivariate_market_lifecycle","sid":1,"seq":4,"msg":{"event_type":"settled"}})"},
+			std::string_view{
+				R"({"type":"order_group_updates","sid":1,"seq":4,"msg":{"event_type":"created"}})"},
 		}) {
 		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
 		EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(frame)) << json;

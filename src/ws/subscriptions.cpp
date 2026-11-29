@@ -65,6 +65,23 @@ void merge(std::vector<std::string>& list, const std::vector<std::string>& value
 				  [&remove_set](const std::string& item) { return remove_set.contains(item); });
 }
 
+bool is_all_mode_reply(const std::vector<std::string>& items) noexcept {
+	return items.size() == 1 && items.front() == "all";
+}
+
+void reconcile_list(std::vector<std::string>& stored, const std::vector<std::string>& reply,
+					const std::vector<std::string>& delta, bool add) {
+	if (reply.empty()) {
+		merge(stored, delta, std::nullopt, add);
+	} else if (is_all_mode_reply(reply)) {
+		// Servers in all-mode echo ["all"] while preserving explicit entries underneath.
+		merge(stored, delta, std::nullopt, add);
+		merge(stored, reply, std::nullopt, true);
+	} else {
+		stored = reply;
+	}
+}
+
 // Keeps the parameters a resubscribe sends in step with confirmed updates.
 void apply(ws::SubscribeParams& params, const ws::UpdateSubscriptionParams& update) {
 	switch (update.action) {
@@ -597,28 +614,21 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 				   upd.action == ws::UpdateAction::DeleteMarkets) {
 			apply(entry->params, upd);
 		}
-		if (!updated.index_ids.empty() && (upd.action == ws::UpdateAction::SubscribeIndices ||
-										   upd.action == ws::UpdateAction::UnsubscribeIndices)) {
-			entry->params.index_ids = updated.index_ids;
-		} else if (upd.action == ws::UpdateAction::SubscribeIndices ||
-				   upd.action == ws::UpdateAction::UnsubscribeIndices) {
-			apply(entry->params, upd);
+		if (upd.action == ws::UpdateAction::SubscribeIndices ||
+			upd.action == ws::UpdateAction::UnsubscribeIndices) {
+			reconcile_list(entry->params.index_ids, updated.index_ids, upd.index_ids,
+						   upd.action == ws::UpdateAction::SubscribeIndices);
 		}
-		if (!updated.underlying_tickers.empty() &&
-			(upd.action == ws::UpdateAction::SubscribeUnderlyings ||
-			 upd.action == ws::UpdateAction::UnsubscribeUnderlyings)) {
-			entry->params.underlying_tickers = updated.underlying_tickers;
-		} else if (upd.action == ws::UpdateAction::SubscribeUnderlyings ||
-				   upd.action == ws::UpdateAction::UnsubscribeUnderlyings) {
-			apply(entry->params, upd);
+		if (upd.action == ws::UpdateAction::SubscribeUnderlyings ||
+			upd.action == ws::UpdateAction::UnsubscribeUnderlyings) {
+			reconcile_list(entry->params.underlying_tickers, updated.underlying_tickers,
+						   upd.underlying_tickers,
+						   upd.action == ws::UpdateAction::SubscribeUnderlyings);
 		}
-		if (!updated.match_ids.empty() && (upd.action == ws::UpdateAction::SubscribeMatches ||
-										   upd.action == ws::UpdateAction::UnsubscribeMatches)) {
-			entry->match_ids = updated.match_ids;
-		} else if (upd.action == ws::UpdateAction::SubscribeMatches ||
-				   upd.action == ws::UpdateAction::UnsubscribeMatches) {
-			merge(entry->match_ids, upd.match_ids, std::nullopt,
-				  upd.action == ws::UpdateAction::SubscribeMatches);
+		if (upd.action == ws::UpdateAction::SubscribeMatches ||
+			upd.action == ws::UpdateAction::UnsubscribeMatches) {
+			reconcile_list(entry->match_ids, updated.match_ids, upd.match_ids,
+						   upd.action == ws::UpdateAction::SubscribeMatches);
 		}
 	}
 	entry->filtered = entry->filtered || has_markets(entry->params);
