@@ -22,8 +22,8 @@ namespace {
 /// Ref-counted owner for curl_global_init/cleanup so global cleanup runs after
 /// every HttpClient instance is destroyed (including static ones).
 struct CurlGlobal {
-	CURLcode init_result{CURLE_OK};
 	std::string user_agent{std::string("User-Agent: kalshi-cpp/") + VERSION};
+	CURLcode init_result{CURLE_OK};
 
 	CurlGlobal() : init_result(curl_global_init(CURL_GLOBAL_DEFAULT)) {}
 	~CurlGlobal() {
