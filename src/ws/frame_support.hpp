@@ -4,10 +4,14 @@
 
 #include "kalshi/websocket.hpp"
 
+#include <array>
+#include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -22,14 +26,11 @@ inline constexpr JsonReadOptions kWsEnvelopeReadOptions{
 	{.error_on_unknown_keys = false, .error_on_missing_keys = true}};
 inline constexpr glz::opts kWsPartialOptions{.error_on_unknown_keys = false, .partial_read = true};
 
-struct DataEnvelope {
+struct DataFrameEnvelope {
 	std::int64_t sid{0};
-	glz::raw_json_view msg;
-};
-
-struct SequencedDataEnvelope {
-	std::int64_t sid{0};
-	std::int64_t seq{0};
+	std::optional<std::int64_t> seq;
+	std::optional<std::int64_t> id;
+	std::optional<std::int64_t> sending_ts_ms;
 	glz::raw_json_view msg;
 };
 
@@ -37,6 +38,44 @@ struct PartialEnvelope {
 	std::optional<std::int64_t> sid;
 	std::optional<std::int64_t> seq;
 };
+
+template <typename T>
+struct UnwrapOptional {
+	using type = T;
+};
+
+template <typename T>
+struct UnwrapOptional<std::optional<T>> {
+	using type = T;
+};
+
+template <typename T>
+struct IsOptional : std::false_type {};
+
+template <typename T>
+struct IsOptional<std::optional<T>> : std::true_type {};
+
+template <typename T>
+struct IsVector : std::false_type {};
+
+template <typename T, typename Alloc>
+struct IsVector<std::vector<T, Alloc>> : std::true_type {};
+
+template <typename T>
+struct IsStdArray : std::false_type {};
+
+template <typename T, std::size_t N>
+struct IsStdArray<std::array<T, N>> : std::true_type {};
+
+template <typename T>
+concept ReflectedWsStruct =
+	std::is_aggregate_v<std::remove_cvref_t<T>> && glz::reflectable<std::remove_cvref_t<T>> &&
+	!IsStdArray<std::remove_cvref_t<T>>::value;
+
+[[nodiscard]] inline char trimmed_first_char(std::string_view raw) noexcept {
+	const std::size_t first = raw.find_first_not_of(" \t\n\r");
+	return first == std::string_view::npos ? '\0' : raw[first];
+}
 
 [[nodiscard]] inline bool is_non_empty_json_object(std::string_view raw) noexcept {
 	constexpr std::string_view kWhitespace = " \t\n\r";
@@ -48,50 +87,118 @@ struct PartialEnvelope {
 	return inner != std::string_view::npos && raw[inner] != '}';
 }
 
-[[nodiscard]] inline bool has_non_null_msg_object(std::string_view raw) {
-	if (!is_non_empty_json_object(raw)) {
+[[nodiscard]] inline bool raw_json_has_content(const RawJson& raw) noexcept {
+	const char first = trimmed_first_char(raw.text);
+	return first != '\0' && first != 'n';
+}
+
+template <ReflectedWsStruct T>
+[[nodiscard]] inline bool struct_has_non_default(T& value);
+
+template <typename Field>
+[[nodiscard]] inline bool field_has_content(Field& field) {
+	using Plain = std::remove_cvref_t<Field>;
+	if constexpr (IsOptional<Plain>::value) {
+		if (!field.has_value()) {
+			return false;
+		}
+		using Inner = std::remove_cvref_t<typename UnwrapOptional<Plain>::type>;
+		if constexpr (std::same_as<Inner, RawJson>) {
+			return raw_json_has_content(*field);
+		} else if constexpr (ReflectedWsStruct<Inner>) {
+			return struct_has_non_default(*field);
+		} else {
+			return true;
+		}
+	} else if constexpr (std::same_as<Plain, RawJson>) {
+		return raw_json_has_content(field);
+	} else if constexpr (std::same_as<Plain, std::string> || IsVector<Plain>::value) {
+		return !field.empty();
+	} else if constexpr (ReflectedWsStruct<Plain>) {
+		return struct_has_non_default(field);
+	} else {
+		return field != Plain{};
+	}
+}
+
+template <ReflectedWsStruct T, std::size_t I = 0>
+[[nodiscard]] inline bool struct_members_have_non_default(T& value) {
+	if constexpr (I == glz::reflect<T>::size) {
 		return false;
+	} else {
+		constexpr std::string_view kKey = glz::reflect<T>::keys[I];
+		if constexpr (kKey != "event_type") {
+			using Tie = decltype(glz::to_tie(value));
+			Tie members = glz::to_tie(value);
+			if (field_has_content(glz::get<I>(members))) {
+				return true;
+			}
+		}
+		return struct_members_have_non_default<T, I + 1>(value);
 	}
-	if (raw.find("null") == std::string_view::npos) {
-		return true;
+}
+
+template <ReflectedWsStruct T>
+[[nodiscard]] inline bool struct_has_non_default(T& value) {
+	return struct_members_have_non_default<T, 0>(value);
+}
+
+template <ReflectedWsStruct T>
+[[nodiscard]] inline bool json_has_recognized_non_null(std::string_view raw);
+
+template <ReflectedWsStruct T, std::size_t I = 0>
+[[nodiscard]] inline bool json_member_is_recognized_non_null(std::string_view key,
+															 std::string_view raw_value,
+															 char first_char) {
+	if constexpr (I == glz::reflect<T>::size) {
+		return false;
+	} else {
+		constexpr std::string_view kFieldKey = glz::reflect<T>::keys[I];
+		if constexpr (kFieldKey != "event_type") {
+			if (key == kFieldKey) {
+				using Field = std::remove_cvref_t<glz::field_t<T, I>>;
+				using Inner = std::remove_cvref_t<typename UnwrapOptional<Field>::type>;
+				if constexpr (ReflectedWsStruct<Inner>) {
+					return first_char == '{' && json_has_recognized_non_null<Inner>(raw_value);
+				} else {
+					return true;
+				}
+			}
+		}
+		return json_member_is_recognized_non_null<T, I + 1>(key, raw_value, first_char);
 	}
+}
+
+template <ReflectedWsStruct T>
+[[nodiscard]] inline bool json_has_recognized_non_null(std::string_view raw) {
 	std::unordered_map<std::string, glz::raw_json_view> members;
-	constexpr JsonReadOptions options{{.null_terminated = false, .error_on_unknown_keys = false}};
-	if (glz::read<options>(members, raw)) {
+	constexpr JsonReadOptions kMapOptions{
+		{.null_terminated = false, .error_on_unknown_keys = false}};
+	if (glz::read<kMapOptions>(members, raw)) {
 		return false;
 	}
 	for (const std::pair<const std::string, glz::raw_json_view>& entry : members) {
-		const std::size_t first = entry.second.str.find_first_not_of(" \t\n\r");
-		if (first != std::string_view::npos && entry.second.str[first] != 'n') {
+		const char first = trimmed_first_char(entry.second.str);
+		if (first == '\0' || first == 'n') {
+			continue;
+		}
+		if (json_member_is_recognized_non_null<T>(entry.first, entry.second.str, first)) {
 			return true;
 		}
 	}
 	return false;
 }
 
-/// Checks that a data frame carries a positive `sid`, a non-empty JSON object
-/// `msg` with at least one non-null member, and (when `RequireSeq` is true) a
-/// positive `seq` before lenient body parsing runs.
-template <bool RequireSeq = false>
-[[nodiscard]] inline bool has_valid_data_envelope(const std::string& json) {
-	if constexpr (RequireSeq) {
-		SequencedDataEnvelope envelope;
-		if (glz::read<kWsEnvelopeReadOptions>(envelope, json) || envelope.sid < 1 ||
-			envelope.seq < 1) {
-			return false;
-		}
-		return has_non_null_msg_object(envelope.msg.str);
-	} else {
-		DataEnvelope envelope;
-		if (glz::read<kWsEnvelopeReadOptions>(envelope, json) || envelope.sid < 1) {
-			return false;
-		}
-		return has_non_null_msg_object(envelope.msg.str);
+template <ReflectedWsStruct T>
+[[nodiscard]] inline bool has_recognized_content(T& msg, std::string_view msg_json) {
+	if (struct_has_non_default(msg)) {
+		return true;
 	}
+	return json_has_recognized_non_null<T>(msg_json);
 }
 
 /// Best-effort extraction of `sid` (>= 1) and `seq` (>= 1) from a malformed
-/// data frame so the registry can attach the error and self-heal sequenced streams.
+/// data or control frame so the registry can attach errors and resync streams.
 [[nodiscard]] inline PartialEnvelope partial_envelope(const std::string& json) {
 	PartialEnvelope envelope;
 	(void)glz::read<kWsPartialOptions>(envelope, json);
@@ -104,26 +211,51 @@ template <bool RequireSeq = false>
 	return envelope;
 }
 
-/// Reads a data frame into ws::Update<T>, retrying without null members when
+/// Reads a data frame into ws::Update<T>, retrying msg without null members when
 /// Kalshi sends null for a field its spec marks non-null.
 template <typename T, bool RequireSeq = false>
 [[nodiscard]] std::optional<WsMessage> read_update(const std::string& json) {
-	if (!has_valid_data_envelope<RequireSeq>(json)) {
+	DataFrameEnvelope envelope;
+	if (glz::read<kWsEnvelopeReadOptions>(envelope, json) || envelope.sid < 1) {
 		return std::nullopt;
 	}
+	if constexpr (RequireSeq) {
+		if (!envelope.seq || *envelope.seq < 1) {
+			return std::nullopt;
+		}
+	} else {
+		if (envelope.seq && *envelope.seq < 1) {
+			return std::nullopt;
+		}
+	}
+	if (!is_non_empty_json_object(envelope.msg.str)) {
+		return std::nullopt;
+	}
+
+	constexpr JsonReadOptions kWsMsgOptions{
+		{.null_terminated = false, .error_on_unknown_keys = false}};
 	ws::Update<T> update;
-	if (!glz::read<kWsReadOptions>(update, json)) {
-		return WsMessage{std::move(update)};
+	std::string_view effective_msg = envelope.msg.str;
+	std::string stripped_msg;
+	if (glz::read<kWsMsgOptions>(update.msg, envelope.msg.str)) {
+		if (glz::validate_json(json)) {
+			return std::nullopt;
+		}
+		stripped_msg = strip_null_members(envelope.msg.str);
+		update.msg = T{};
+		if (glz::read<kWsMsgOptions>(update.msg, stripped_msg)) {
+			return std::nullopt;
+		}
+		effective_msg = stripped_msg;
 	}
-	if (glz::validate_json(json)) {
+	if (!has_recognized_content(update.msg, effective_msg)) {
 		return std::nullopt;
 	}
-	const std::string stripped = strip_null_members(json);
-	update = ws::Update<T>{};
-	if (!glz::read<kWsReadOptions>(update, stripped)) {
-		return WsMessage{std::move(update)};
-	}
-	return std::nullopt;
+	update.sid = envelope.sid;
+	update.seq = envelope.seq;
+	update.id = envelope.id;
+	update.sending_ts_ms = envelope.sending_ts_ms;
+	return WsMessage{std::move(update)};
 }
 
 struct TypeField {

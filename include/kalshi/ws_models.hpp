@@ -1348,6 +1348,7 @@ struct Updated {
 	std::vector<std::string> index_ids;
 	std::vector<std::string> underlying_tickers;
 	std::optional<std::int64_t> sending_ts_ms;
+	std::vector<std::string> match_ids;
 };
 
 /// One entry of a `list_subscriptions` reply.

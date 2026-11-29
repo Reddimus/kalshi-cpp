@@ -6,6 +6,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- Disable HTTP 3xx redirect following during WebSocket handshakes so signed `KALSHI-ACCESS-*` headers are never replayed to redirect targets.
+
+### Added
+
+- Support `match_ids` on `kalshi::ws::Updated` replies for `ebattle_scores` subscription updates.
+
+### Fixed
+
+- Reject WebSocket data frames whose `msg` object carries only unrecognized members, nested all-null objects, or only an event discriminator ([#151](https://github.com/Reddimus/kalshi-cpp/issues/151)), and decode data envelopes in a single pass.
+- Reject non-positive sequence numbers (`seq <= 0`) on `ok`, `error`, `unsubscribed`, and unsequenced data frames, and attach extracted `sid`/`seq` to malformed control frames.
+- Prevent `ebattle_scores` reconnect match replays from multiplying across flapping drops, switch subscription list updates to O(N + M) deduplication, skip doomed `get_snapshot` commands on terminal subscription errors, and reconcile confirmed secondary subscription lists in `on_ok`.
+- Stop the WebSocket service thread cleanly after non-reconnecting disconnects or exhausted retries, avoid spurious `Reconnecting` flicker on final failed attempts, guard `lws_context` against startup exceptions, and reject `connect_timeout <= 0`.
+
 ## [0.9.10] - 2026-11-28
 
 ### Fixed

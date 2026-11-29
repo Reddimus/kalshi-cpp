@@ -1,9 +1,11 @@
 #include "subscriptions.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <limits>
 #include <string_view>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 
@@ -19,20 +21,64 @@ struct IsUpdate : std::false_type {};
 template <typename Msg>
 struct IsUpdate<ws::Update<Msg>> : std::true_type {};
 
-// Adds values missing from `list`, or removes `values` from it.
+// Adds missing values or removes every copy of listed values in O(N + M).
 void merge(std::vector<std::string>& list, const std::vector<std::string>& values,
 		   const std::optional<std::string>& single, bool add) {
-	std::vector<std::string> changes = values;
-	if (single) {
-		changes.push_back(*single);
-	}
-	for (const std::string& value : changes) {
-		const std::vector<std::string>::iterator found = std::find(list.begin(), list.end(), value);
-		if (add && found == list.end()) {
-			list.push_back(value);
-		} else if (!add && found != list.end()) {
-			list.erase(found);
+	if (add) {
+		const std::size_t incoming = values.size() + (single ? 1U : 0U);
+		if (incoming == 0) {
+			return;
 		}
+		// Reserve before building `seen` so short-string (SSO) buffers inside `list` never move.
+		list.reserve(list.size() + incoming);
+		std::unordered_set<std::string_view> seen;
+		seen.reserve(list.size() + incoming);
+		for (const std::string& existing : list) {
+			seen.insert(existing);
+		}
+		const auto append_unique = [&list, &seen](const std::string& value) {
+			if (seen.find(value) == seen.end()) {
+				list.push_back(value);
+				seen.insert(list.back());
+			}
+		};
+		for (const std::string& value : values) {
+			append_unique(value);
+		}
+		if (single) {
+			append_unique(*single);
+		}
+		return;
+	}
+	if (values.empty() && !single) {
+		return;
+	}
+	std::unordered_set<std::string_view> remove_set;
+	remove_set.reserve(values.size() + (single ? 1U : 0U));
+	for (const std::string& value : values) {
+		remove_set.insert(value);
+	}
+	if (single) {
+		remove_set.insert(*single);
+	}
+	std::erase_if(list,
+				  [&remove_set](const std::string& item) { return remove_set.contains(item); });
+}
+
+bool is_all_mode_reply(const std::vector<std::string>& items) noexcept {
+	return items.size() == 1 && items.front() == "all";
+}
+
+void reconcile_list(std::vector<std::string>& stored, const std::vector<std::string>& reply,
+					const std::vector<std::string>& delta, bool add) {
+	if (reply.empty()) {
+		merge(stored, delta, std::nullopt, add);
+	} else if (is_all_mode_reply(reply)) {
+		// Servers in all-mode echo ["all"] while preserving explicit entries underneath.
+		merge(stored, delta, std::nullopt, add);
+		merge(stored, reply, std::nullopt, true);
+	} else {
+		stored = reply;
 	}
 }
 
@@ -307,7 +353,7 @@ Result<void> SubscriptionRegistry::unsubscribe(ws::Subscription subscription,
 Result<void> SubscriptionRegistry::update(ws::Subscription subscription,
 										  const ws::UpdateSubscriptionParams& params,
 										  bool connected, std::vector<std::string>& frames) {
-	if (params.action == ws::UpdateAction::Unknown) {
+	if (ws::to_string(params.action).empty()) {
 		return std::unexpected(
 			Error{ErrorCode::InvalidRequest, "UpdateSubscriptionParams.action is required", 0, {}});
 	}
@@ -400,7 +446,8 @@ std::vector<ws::Subscription> SubscriptionRegistry::on_disconnected() {
 	// with the connection anyway. They go again, in the order sent.
 	std::map<std::int64_t, std::vector<ws::UpdateSubscriptionParams>> unconfirmed;
 	for (const std::pair<const std::int64_t, InFlight>& item : commands_) {
-		if (item.second.update && changes_subscription(item.second.update->action)) {
+		if (!item.second.replay && item.second.update &&
+			changes_subscription(item.second.update->action)) {
 			unconfirmed[item.second.subscription].push_back(*item.second.update);
 		}
 	}
@@ -451,9 +498,8 @@ void SubscriptionRegistry::clear() {
 
 Reaction SubscriptionRegistry::on_subscribed(const SubscribedFrame& frame) {
 	Reaction reaction;
-	const std::optional<InFlight> command = take(frame.id);
-	Entry* entry =
-		command && command->kind == Kind::Subscribe ? find(command->subscription) : nullptr;
+	const std::optional<InFlight> command = take_if(frame.id, Kind::Subscribe);
+	Entry* entry = command ? find(command->subscription) : nullptr;
 	if (entry == nullptr) {
 		// A replayed confirmation for a live subscription must not unsubscribe it.
 		if (find_by_sid(frame.sid) != nullptr) {
@@ -494,7 +540,7 @@ Reaction SubscriptionRegistry::on_subscribed(const SubscribedFrame& frame) {
 		ws::UpdateSubscriptionParams matches;
 		matches.action = ws::UpdateAction::SubscribeMatches;
 		matches.match_ids = entry->match_ids;
-		reaction.frames.push_back(update_frame(*entry, matches));
+		reaction.frames.push_back(update_frame(*entry, matches, true));
 	}
 	for (const ws::UpdateSubscriptionParams& params : entry->held) {
 		reaction.frames.push_back(update_frame(*entry, params));
@@ -506,7 +552,7 @@ Reaction SubscriptionRegistry::on_subscribed(const SubscribedFrame& frame) {
 
 Reaction SubscriptionRegistry::on_unsubscribed(const UnsubscribedFrame& frame) {
 	Reaction reaction;
-	const std::optional<InFlight> command = take(frame.id);
+	const std::optional<InFlight> command = take_if(frame.id, Kind::Unsubscribe);
 	std::int64_t subscription = command ? command->subscription : 0;
 	if (subscription == 0 && frame.sid) {
 		const std::unordered_map<std::int64_t, std::int64_t>::const_iterator found =
@@ -551,21 +597,39 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 	if (entry == nullptr) {
 		return reaction;
 	}
-	if (command->update) {
-		record_update(*entry, *command->update);
-	}
 	ws::Updated updated = parse_updated(frame.msg);
 	updated.subscription = entry->handle;
 	updated.sending_ts_ms = frame.sending_ts_ms;
-	// The reply lists every market afterwards; trust it over local bookkeeping.
-	// It may list markets both ways, so only the subscription's own selector is
-	// taken, or a resubscribe would name both.
-	if (entry->selector == MarketSelector::Tickers && !updated.market_tickers.empty()) {
-		entry->params.market_ticker.reset();
-		entry->params.market_tickers = updated.market_tickers;
-	} else if (entry->selector == MarketSelector::Ids && !updated.market_ids.empty()) {
-		entry->params.market_id.reset();
-		entry->params.market_ids = updated.market_ids;
+	if (command->update) {
+		// Reconcile confirmed lists from the reply where present; fall back to local
+		// merge only when the server omits them (e.g. skip_ticker_ack or empty lists).
+		const ws::UpdateSubscriptionParams& upd = *command->update;
+		if (entry->selector == MarketSelector::Tickers && !updated.market_tickers.empty()) {
+			entry->params.market_ticker.reset();
+			entry->params.market_tickers = updated.market_tickers;
+		} else if (entry->selector == MarketSelector::Ids && !updated.market_ids.empty()) {
+			entry->params.market_id.reset();
+			entry->params.market_ids = updated.market_ids;
+		} else if (upd.action == ws::UpdateAction::AddMarkets ||
+				   upd.action == ws::UpdateAction::DeleteMarkets) {
+			apply(entry->params, upd);
+		}
+		if (upd.action == ws::UpdateAction::SubscribeIndices ||
+			upd.action == ws::UpdateAction::UnsubscribeIndices) {
+			reconcile_list(entry->params.index_ids, updated.index_ids, upd.index_ids,
+						   upd.action == ws::UpdateAction::SubscribeIndices);
+		}
+		if (upd.action == ws::UpdateAction::SubscribeUnderlyings ||
+			upd.action == ws::UpdateAction::UnsubscribeUnderlyings) {
+			reconcile_list(entry->params.underlying_tickers, updated.underlying_tickers,
+						   upd.underlying_tickers,
+						   upd.action == ws::UpdateAction::SubscribeUnderlyings);
+		}
+		if (upd.action == ws::UpdateAction::SubscribeMatches ||
+			upd.action == ws::UpdateAction::UnsubscribeMatches) {
+			reconcile_list(entry->match_ids, updated.match_ids, upd.match_ids,
+						   upd.action == ws::UpdateAction::SubscribeMatches);
+		}
 	}
 	entry->filtered = entry->filtered || has_markets(entry->params);
 	reaction.message = std::move(updated);
@@ -574,8 +638,6 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 
 Reaction SubscriptionRegistry::on_error(const ErrorFrame& frame, bool resync) {
 	Reaction reaction;
-	// A gap the error reveals is reported before it and still requests snapshots.
-	reaction.gap = check_frame_seq(frame.sid, frame.seq, resync, reaction.frames);
 	WsError error{frame.code, frame.message, frame.id,			 frame.sid,
 				  frame.seq,  std::nullopt,	 frame.sending_ts_ms};
 	if (error.message.empty()) {
@@ -588,7 +650,15 @@ Reaction SubscriptionRegistry::on_error(const ErrorFrame& frame, bool resync) {
 			by_sid_.find(*frame.sid);
 		subscription = found == by_sid_.end() ? 0 : found->second;
 	}
-	if (Entry* entry = find(subscription)) {
+	Entry* entry = find(subscription);
+	const bool terminal =
+		entry != nullptr &&
+		(frame.code == 10 || frame.code == 25 || (command && command->kind == Kind::Subscribe) ||
+		 (command && command->kind == Kind::Unsubscribe && frame.code == 7));
+	// A gap the error reveals is reported before it, but a terminated subscription
+	// no longer exists on the server so do not ask for snapshots on its dead sid.
+	reaction.gap = check_frame_seq(frame.sid, frame.seq, resync && !terminal, reaction.frames);
+	if (entry != nullptr) {
 		error.subscription = entry->handle;
 		if (frame.code == 10 || frame.code == 25 || (command && command->kind == Kind::Subscribe)) {
 			erase(subscription);
@@ -609,19 +679,21 @@ Reaction SubscriptionRegistry::on_data(WsMessage& message, bool resync) {
 	std::visit(
 		[&]<typename T>(T& update) {
 			if constexpr (IsUpdate<T>::value) {
-				if (update.id) {
-					// Replies such as get_snapshot snapshots get no `ok`. Only an
-					// update completes this way, never a pending subscribe.
-					const std::map<std::int64_t, InFlight>::iterator command =
-						commands_.find(*update.id);
-					if (command != commands_.end() && command->second.kind == Kind::Update) {
-						commands_.erase(command);
-					}
-				}
 				Entry* entry = find_by_sid(update.sid);
 				if (entry == nullptr) {
 					reaction.drop_data = true;
 					return;
+				}
+				if (update.id) {
+					// Request actions such as get_snapshot get no `ok` and complete on the
+					// data frame; subscription-mutating updates still await their `ok` reply.
+					const std::map<std::int64_t, InFlight>::iterator command =
+						commands_.find(*update.id);
+					if (command != commands_.end() && command->second.kind == Kind::Update &&
+						(!command->second.update ||
+						 !changes_subscription(command->second.update->action))) {
+						commands_.erase(command);
+					}
 				}
 				update.subscription = entry->handle.id;
 				if (update.seq) {
@@ -798,6 +870,20 @@ SubscriptionRegistry::take(std::optional<std::int64_t> command) {
 	return in_flight;
 }
 
+std::optional<SubscriptionRegistry::InFlight>
+SubscriptionRegistry::take_if(std::optional<std::int64_t> command, Kind expected) {
+	if (!command) {
+		return std::nullopt;
+	}
+	const std::map<std::int64_t, InFlight>::iterator found = commands_.find(*command);
+	if (found == commands_.end() || found->second.kind != expected) {
+		return std::nullopt;
+	}
+	InFlight in_flight = std::move(found->second);
+	commands_.erase(found);
+	return in_flight;
+}
+
 std::string SubscriptionRegistry::subscribe_frame(Entry& entry) {
 	const std::int64_t id = next_id();
 	commands_[id] = InFlight{Kind::Subscribe, entry.handle.id};
@@ -809,9 +895,10 @@ std::string SubscriptionRegistry::subscribe_frame(Entry& entry) {
 }
 
 std::string SubscriptionRegistry::update_frame(Entry& entry,
-											   const ws::UpdateSubscriptionParams& params) {
+											   const ws::UpdateSubscriptionParams& params,
+											   bool replay) {
 	const std::int64_t id = next_id();
-	commands_[id] = InFlight{Kind::Update, entry.handle.id, params};
+	commands_[id] = InFlight{Kind::Update, entry.handle.id, params, replay};
 	return render_command(
 		Command<UpdateSubscriptionWire>{id, "update_subscription", to_wire(entry.sid, params)});
 }

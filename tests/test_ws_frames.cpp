@@ -390,3 +390,105 @@ TEST(WsFrames, SequencedDataFramesRequirePositiveSeq) {
 	EXPECT_TRUE(as<kalshi::ws::Update<kalshi::ws::Fill>>(
 		kalshi::detail::parse_frame(R"({"type":"fill","sid":13,"msg":{"trade_id":"t"}})")));
 }
+
+TEST(WsFrames, UnknownOnlyNestedNullAndDiscriminatorOnlyMsgsAreRejected) {
+	for (
+		const std::string_view json : {
+			std::string_view{R"({"type":"ticker","sid":5,"msg":{"zzz":1}})"},
+			std::string_view{R"({"type":"ticker","sid":5,"msg":{"a":{}}})"},
+			std::string_view{R"({"type":"ticker","sid":5,"msg":{"a":[]}})"},
+			std::string_view{
+				R"({"type":"ticker","sid":5,"msg":{"market_ticker":null,"unknown":1}})"},
+			std::string_view{R"({"type":"orderbook_delta","sid":3,"seq":4,"msg":{"extra":"x"}})"},
+			std::string_view{
+				R"({"type":"cfbenchmarks_value","sid":1,"seq":1,"msg":{"avg_60s_data":{"value":null}}})"},
+			std::string_view{
+				R"({"type":"cfbenchmarks_value","sid":1,"seq":1,"msg":{"avg_60s_data":{}}})"},
+			std::string_view{
+				R"({"type":"cfbenchmarks_value","sid":1,"seq":1,"msg":{"avg_60s_data":{"value":null,"zzz":1}}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"additional_metadata":{"name":null}}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"market_ticker":null,"additional_metadata":{"name":null}}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"event_type":"metadata_updated"}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"event_type":"settled"}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"event_type":"settled","unknown":"x"}})"},
+			std::string_view{
+				R"({"type":"multivariate_market_lifecycle","sid":1,"seq":4,"msg":{"event_type":"settled"}})"},
+			std::string_view{
+				R"({"type":"order_group_updates","sid":1,"seq":4,"msg":{"event_type":"created"}})"},
+		}) {
+		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
+		EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(frame)) << json;
+	}
+}
+
+TEST(WsFrames, ExplicitDefaultKnownFieldsAndIgnoredSubscriptionKeyPass) {
+	const kalshi::detail::Frame empty_book = kalshi::detail::parse_frame(
+		R"({"type":"orderbook_snapshot","sid":2,"seq":1,"msg":{"yes_dollars_fp":[]}})");
+	EXPECT_TRUE(as<kalshi::ws::Update<kalshi::ws::OrderbookSnapshot>>(empty_book) != nullptr);
+
+	const kalshi::detail::Frame zero_volume = kalshi::detail::parse_frame(
+		R"({"type":"ticker","sid":5,"subscription":"ignored","msg":{"dollar_volume":0}})");
+	const kalshi::ws::Update<kalshi::ws::Ticker>* ticker =
+		as<kalshi::ws::Update<kalshi::ws::Ticker>>(zero_volume);
+	ASSERT_NE(ticker, nullptr);
+	EXPECT_EQ(ticker->subscription, 0);
+	EXPECT_EQ(ticker->msg.dollar_volume, 0);
+
+	const kalshi::detail::Frame nested_zero = kalshi::detail::parse_frame(
+		R"({"type":"cfbenchmarks_value","sid":1,"seq":1,"msg":{"avg_60s_data":{"value":null,"window_size":0}}})");
+	EXPECT_TRUE(as<kalshi::ws::Update<kalshi::ws::CfbenchmarksValue>>(nested_zero) != nullptr);
+}
+
+TEST(WsFrames, EbattleDataFramesAndMatchIdsOkRepliesParse) {
+	const kalshi::detail::Frame score = kalshi::detail::parse_frame(
+		R"({"type":"ebattle_scores","sid":4,"seq":2,"msg":{"event_id":"ev1","match_id":"m1","received_at":1700000000000,"data":"{\"p1\":3}"}})");
+	const kalshi::ws::Update<kalshi::ws::EbattleScores>* score_msg =
+		as<kalshi::ws::Update<kalshi::ws::EbattleScores>>(score);
+	ASSERT_NE(score_msg, nullptr);
+	EXPECT_EQ(score_msg->msg.match_id, "m1");
+	EXPECT_EQ(score_msg->msg.data, R"({"p1":3})");
+
+	const kalshi::detail::Frame matchlist = kalshi::detail::parse_frame(
+		R"({"type":"ebattle_scores_matchlist","sid":4,"seq":3,"msg":{"match_ids":["m1","m2"]}})");
+	const kalshi::ws::Update<kalshi::ws::EbattleScoresMatchlist>* list_msg =
+		as<kalshi::ws::Update<kalshi::ws::EbattleScoresMatchlist>>(matchlist);
+	ASSERT_NE(list_msg, nullptr);
+	EXPECT_EQ(list_msg->msg.match_ids, (std::vector<std::string>{"m1", "m2"}));
+
+	const kalshi::ws::Updated updated = kalshi::detail::parse_updated(
+		R"({"market_tickers":["KXA"],"market_ids":null,"match_ids":["m1"]})");
+	EXPECT_EQ(updated.market_tickers, (std::vector<std::string>{"KXA"}));
+	EXPECT_TRUE(updated.market_ids.empty());
+	EXPECT_EQ(updated.match_ids, (std::vector<std::string>{"m1"}));
+}
+
+TEST(WsFrames, ControlAndUnsequencedFramesRejectNonPositiveSeqAndKeepEnvelopeOnError) {
+	for (const std::string_view json : {
+			 std::string_view{R"({"type":"ok","id":1,"sid":3,"seq":0,"msg":{}})"},
+			 std::string_view{R"({"type":"ok","id":1,"sid":3,"seq":-2,"msg":{}})"},
+			 std::string_view{
+				 R"({"type":"error","id":1,"sid":3,"seq":-1,"msg":{"code":11,"msg":"bad"}})"},
+			 std::string_view{R"({"type":"unsubscribed","id":1,"sid":3,"seq":0})"},
+			 std::string_view{
+				 R"({"type":"ticker","sid":5,"seq":-2,"msg":{"market_ticker":"KXA"}})"},
+			 std::string_view{R"({"type":"ticker","sid":5,"seq":0,"msg":{"market_ticker":"KXA"}})"},
+		 }) {
+		EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(
+			kalshi::detail::parse_frame(std::string{json})))
+			<< json;
+	}
+
+	const kalshi::detail::Frame bad_err =
+		kalshi::detail::parse_frame(R"({"type":"error","sid":3,"seq":7,"msg":{"code":10}})");
+	const kalshi::detail::MalformedFrame* malformed =
+		std::get_if<kalshi::detail::MalformedFrame>(&bad_err);
+	ASSERT_NE(malformed, nullptr);
+	EXPECT_EQ(malformed->type, "error");
+	EXPECT_EQ(malformed->sid, 3);
+	EXPECT_EQ(malformed->seq, 7);
+}

@@ -121,6 +121,8 @@ private:
 		std::int64_t subscription{0};
 		/// For Kind::Update: the change to apply when the server confirms it.
 		std::optional<ws::UpdateSubscriptionParams> update;
+		/// Replay emitted automatically after reconnect confirmation; never queued into `held`.
+		bool replay{false};
 	};
 
 	std::int64_t next_id() { return next_id_++; }
@@ -130,6 +132,7 @@ private:
 	/// False for a subscription whose market filter is now empty.
 	static bool resubscribes(const Entry& entry);
 	std::optional<InFlight> take(std::optional<std::int64_t> command);
+	std::optional<InFlight> take_if(std::optional<std::int64_t> command, Kind expected);
 	Entry* find_by_sid(std::int64_t sid);
 	/// Records `seq` for the subscription and reports a gap, appending the
 	/// snapshot request an orderbook resync needs.
@@ -141,7 +144,8 @@ private:
 										   std::optional<std::int64_t> seq, bool resync,
 										   std::vector<std::string>& frames);
 	std::string subscribe_frame(Entry& entry);
-	std::string update_frame(Entry& entry, const ws::UpdateSubscriptionParams& params);
+	std::string update_frame(Entry& entry, const ws::UpdateSubscriptionParams& params,
+							 bool replay = false);
 	std::string unsubscribe_frame(Entry& entry);
 
 	std::int64_t next_id_{1};

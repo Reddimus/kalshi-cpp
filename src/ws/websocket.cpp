@@ -12,6 +12,7 @@
 #include <cstring>
 #include <deque>
 #include <libwebsockets.h>
+#include <limits>
 #include <mutex>
 #include <openssl/opensslv.h>
 #include <openssl/ssl.h>
@@ -219,6 +220,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	std::condition_variable changed;
 	WsState state{WsState::Disconnected};
 	std::atomic<bool> stopping{false};
+	bool aborted{false};				// caller or fatal session failure ended this session
 	std::optional<Error> connect_error; // why the first attempt failed
 	bool established{false};			// this session connected at least once
 	std::deque<std::string> outbox;
@@ -288,6 +290,10 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		if (!parsed) {
 			return std::unexpected(std::move(parsed.error()));
 		}
+		if (config.connect_timeout <= std::chrono::milliseconds::zero()) {
+			return std::unexpected(Error{
+				ErrorCode::InvalidRequest, "WsConfig.connect_timeout must be positive", 0, {}});
+		}
 		// Compared as libwebsockets stores them; otherwise a healthy connection
 		// would drop every idle_timeout.
 		if (config.ping_interval <= std::chrono::seconds::zero() ||
@@ -308,16 +314,43 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		keep_openssl_initialized();
 		info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
 		// Bounds each reconnect's handshake the way connect_timeout bounds the first.
-		info.timeout_secs = static_cast<unsigned int>(std::max<std::int64_t>(
-			1, std::chrono::ceil<std::chrono::seconds>(config.connect_timeout).count()));
+		const std::int64_t timeout_secs = std::max<std::int64_t>(
+			1, std::chrono::ceil<std::chrono::seconds>(config.connect_timeout).count());
+		info.timeout_secs = static_cast<unsigned int>(std::min<std::int64_t>(
+			timeout_secs, static_cast<std::int64_t>((std::numeric_limits<unsigned int>::max)())));
 		lws_context* created = lws_create_context(&info);
 		if (created == nullptr) {
 			return std::unexpected(Error::network("Failed to create the WebSocket context"));
 		}
+		struct ContextGuard {
+			Impl* owner;
+			lws_context* ctx;
+			~ContextGuard() {
+				if (ctx != nullptr) {
+					{
+						const std::lock_guard lock(owner->mutex);
+						if (owner->context == ctx) {
+							owner->context = nullptr;
+						}
+						owner->stopping = true;
+						owner->state = WsState::Disconnected;
+					}
+					owner->changed.notify_all();
+					lws_context_destroy(ctx);
+				}
+			}
+			lws_context* release() noexcept {
+				lws_context* raw = ctx;
+				ctx = nullptr;
+				return raw;
+			}
+		};
+		ContextGuard created_guard{this, created};
 		{
 			const std::lock_guard lock(mutex);
 			context = created;
 			stopping = false;
+			aborted = false;
 			state = WsState::Connecting;
 			established = false;
 			connect_error.reset();
@@ -334,19 +367,13 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				reason = connect_error; // libwebsockets may have reported why
 			}
 			stop();
-			{
-				// Clear the shared pointer first so a concurrent stop() cannot wake
-				// a destroyed context.
-				const std::lock_guard lock(mutex);
-				context = nullptr;
-			}
-			lws_context_destroy(created);
 			return std::unexpected(reason ? std::move(*reason) : std::move(started.error()));
 		}
 		{
 			const std::lock_guard lock(mutex);
 			thread = std::thread([self = shared_from_this()] { self->run(); });
 			service_id = thread.get_id();
+			(void)created_guard.release();
 		}
 
 		std::unique_lock lock(mutex);
@@ -355,7 +382,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				   established;
 		});
 		// A connection that opened and dropped at once is reconnecting already.
-		if (state == WsState::Connected || (established && !stopping && config.auto_reconnect)) {
+		if (state == WsState::Connected ||
+			(established && state == WsState::Reconnecting && !stopping && config.auto_reconnect)) {
 			return {};
 		}
 		Error error =
@@ -363,7 +391,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 						   " ms waiting for the WebSocket handshake");
 		if (connect_error) {
 			error = *connect_error;
-		} else if (established && !stopping) {
+		} else if (established && !aborted) {
 			error = Error::network("The WebSocket connection closed right after it opened");
 		} else if (settled) {
 			error = Error::network("Disconnected while connecting");
@@ -384,6 +412,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			const std::lock_guard lock(mutex);
 			was_up = state != WsState::Disconnected;
 			stopping = true;
+			aborted = aborted || forget;
 			state = WsState::Disconnected;
 			if (forget) {
 				registry.clear();
@@ -397,6 +426,21 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 		changed.notify_all();
 		return was_up;
+	}
+
+	/// Wakes and stops the service loop after a terminal non-reconnecting disconnect,
+	/// keeping registered subscriptions intact for a future connect().
+	void halt_service() {
+		{
+			const std::lock_guard lock(mutex);
+			stopping = true;
+			state = WsState::Disconnected;
+			outbox.clear();
+			if (context != nullptr) {
+				lws_cancel_service(context);
+			}
+		}
+		changed.notify_all();
 	}
 
 	// Internal failures may be allocation failures. Discard subscriptions rather
@@ -536,7 +580,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		info.host = endpoint.host.c_str();
 		// Kalshi rejects upgrades that carry an Origin header, so leave it unset.
 		info.origin = nullptr;
-		info.ssl_connection = endpoint.use_ssl ? LCCSCF_USE_SSL : 0;
+		info.ssl_connection =
+			(endpoint.use_ssl ? LCCSCF_USE_SSL : 0) | LCCSCF_HTTP_NO_FOLLOW_REDIRECT;
 		info.retry_and_idle_policy = &retry;
 		wsi = lws_client_connect_via_info(&info);
 		if (wsi == nullptr) {
@@ -559,10 +604,12 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				const std::lock_guard lock(mutex);
 				state = WsState::Disconnected;
 			}
+			changed.notify_all();
 			report(WsState::Disconnected);
 			deliver(WsError{0,
 							"Gave up reconnecting after " + std::to_string(failures) + " attempts",
 							std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+			halt_service();
 			return;
 		}
 		const std::chrono::milliseconds delay = backoff();
@@ -637,6 +684,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 #endif
 			case LWS_CALLBACK_CLIENT_APPEND_HANDSHAKE_HEADER:
 				return append_headers(connection, in, len);
+			case LWS_CALLBACK_CLIENT_HTTP_REDIRECT:
+				on_failed(connection, "WebSocket handshake redirected; redirects are disabled");
+				return -1;
 			case LWS_CALLBACK_CLIENT_ESTABLISHED:
 				on_established(connection);
 				return 0;
@@ -758,6 +808,12 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		open = false;
 		wsi = nullptr;
 		const bool stable = std::chrono::steady_clock::now() - opened_at >= kStableConnection;
+		if (stable) {
+			failures = 0;
+		}
+		const bool reconnect = config.auto_reconnect && (config.max_reconnect_attempts == 0 ||
+														 failures < config.max_reconnect_attempts);
+		const bool gave_up = config.auto_reconnect && !reconnect;
 		WsState next = WsState::Disconnected;
 		std::vector<ws::Subscription> ended;
 		{
@@ -767,7 +823,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			if (stopping) {
 				return;
 			}
-			next = config.auto_reconnect ? WsState::Reconnecting : WsState::Disconnected;
+			next = reconnect ? WsState::Reconnecting : WsState::Disconnected;
 			state = next;
 		}
 		changed.notify_all();
@@ -777,10 +833,14 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			deliver(WsMessage{ws::Unsubscribed{handle, std::nullopt}});
 		}
 		if (next == WsState::Reconnecting) {
-			if (stable) {
-				failures = 0;
-			}
 			schedule_reconnect();
+		} else {
+			if (gave_up) {
+				deliver(WsError{
+					0, "Gave up reconnecting after " + std::to_string(failures) + " attempts",
+					std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+			}
+			halt_service();
 		}
 	}
 

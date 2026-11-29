@@ -82,6 +82,21 @@ TEST(WsLifecycle, PingIntervalAndIdleTimeoutAreValidatedBeforeConnecting) {
 	}
 }
 
+TEST(WsLifecycle, NonPositiveConnectTimeoutIsRejectedBeforeConnecting) {
+	kalshi::Signer signer = make_test_signer();
+	for (const std::chrono::milliseconds timeout :
+		 {std::chrono::milliseconds{0}, std::chrono::milliseconds{-500}}) {
+		kalshi::WsConfig cfg;
+		cfg.url = "wss://127.0.0.1:1/trade-api/ws/v2";
+		cfg.connect_timeout = timeout;
+		kalshi::WebSocketClient ws(signer, cfg);
+		const kalshi::Result<void> result = ws.connect();
+		ASSERT_FALSE(result.has_value()) << timeout.count();
+		EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+		EXPECT_NE(result.error().message.find("connect_timeout"), std::string::npos);
+	}
+}
+
 TEST(WsLifecycle, UrlParserPreservesConnectionPathAndCustomPort) {
 	const kalshi::Result<kalshi::detail::WsEndpoint> result =
 		kalshi::detail::parse_ws_endpoint("wss://example.test:8443/ws/v2?token=value");
