@@ -4,6 +4,7 @@
 #include "kalshi/websocket.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -16,16 +17,21 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <variant>
 #include <vector>
 
 #include "support/ws_test_server.hpp"
 #include "test_signer_fixture.hpp"
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
 #include <csignal>
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -99,8 +105,13 @@ public:
 		states_.clear();
 	}
 
+	std::vector<kalshi::WsState> states_snapshot() const {
+		const std::lock_guard lock(mutex_);
+		return states_;
+	}
+
 private:
-	std::mutex mutex_;
+	mutable std::mutex mutex_;
 	std::condition_variable changed_;
 	std::vector<kalshi::WsMessage> messages_;
 	std::vector<kalshi::WsError> errors_;
@@ -590,25 +601,28 @@ TEST_F(WsClient, ConnectionsThatDropAtOnceCountAsFailedAttempts) {
 }
 
 TEST_F(WsClient, DestroyingTheClientInsideItsCallbackIsSafe) {
-	std::promise<void> destroyed;
-	std::unique_ptr<kalshi::WebSocketClient> ws =
-		std::make_unique<kalshi::WebSocketClient>(kalshi::test::make_signer(), local(server));
-	ASSERT_TRUE(ws->connect().has_value());
-	ws->on_message([&](const kalshi::WsMessage&) {
-		ws.reset();
-		destroyed.set_value();
+	std::shared_ptr<std::promise<void>> destroyed = std::make_shared<std::promise<void>>();
+	std::future<void> destroyed_future = destroyed->get_future();
+	std::shared_ptr<std::unique_ptr<kalshi::WebSocketClient>> ws =
+		std::make_shared<std::unique_ptr<kalshi::WebSocketClient>>(
+			std::make_unique<kalshi::WebSocketClient>(kalshi::test::make_signer(), local(server)));
+	ASSERT_TRUE((*ws)->connect().has_value());
+	(*ws)->on_message([ws, destroyed](const kalshi::WsMessage&) {
+		ws->reset();
+		destroyed->set_value();
 	});
 	const kalshi::Result<kalshi::ws::Subscription> trades =
-		ws->subscribe(kalshi::ws::Channel::Trade);
+		(*ws)->subscribe(kalshi::ws::Channel::Trade);
 	ASSERT_TRUE(trades.has_value());
 	const std::optional<std::string> command = server.next_command();
 	ASSERT_TRUE(command.has_value());
 	server.send(subscribed(id_of(*command), "trade", 5));
-	EXPECT_EQ(destroyed.get_future().wait_for(5s), std::future_status::ready);
+	ASSERT_EQ(destroyed_future.wait_for(5s), std::future_status::ready);
 }
 
 TEST_F(WsClient, DisconnectInsideACallbackThenReconnect) {
 	std::promise<void> disconnected;
+	std::future<void> disconnected_future = disconnected.get_future();
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
 	ASSERT_TRUE(ws.connect().has_value());
 	ws.on_message([&](const kalshi::WsMessage&) {
@@ -622,7 +636,7 @@ TEST_F(WsClient, DisconnectInsideACallbackThenReconnect) {
 	const std::optional<std::string> command = server.next_command();
 	ASSERT_TRUE(command.has_value());
 	server.send(subscribed(id_of(*command), "trade", 5));
-	ASSERT_EQ(disconnected.get_future().wait_for(5s), std::future_status::ready);
+	ASSERT_EQ(disconnected_future.wait_for(5s), std::future_status::ready);
 
 	ws.on_message(nullptr);
 	EXPECT_TRUE(ws.connect().has_value());
@@ -667,6 +681,9 @@ TEST_F(WsClient, ThrowingUserCallbacksAreContainedWithoutInterruptingTheSession)
 	std::promise<void> connected;
 	std::promise<void> message;
 	std::promise<void> error;
+	std::future<void> connected_future = connected.get_future();
+	std::future<void> message_future = message.get_future();
+	std::future<void> error_future = error.get_future();
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
 	ws.on_state_change([&](kalshi::WsState state) {
 		if (state == kalshi::WsState::Connected) {
@@ -683,14 +700,14 @@ TEST_F(WsClient, ThrowingUserCallbacksAreContainedWithoutInterruptingTheSession)
 		throw std::runtime_error("error callback");
 	});
 	ASSERT_TRUE(ws.connect());
-	ASSERT_EQ(connected.get_future().wait_for(5s), std::future_status::ready);
+	ASSERT_EQ(connected_future.wait_for(5s), std::future_status::ready);
 	ASSERT_TRUE(ws.subscribe(kalshi::ws::Channel::Trade));
 	const std::optional<std::string> command = server.next_command();
 	ASSERT_TRUE(command);
 	server.send(subscribed(id_of(*command), "trade", 7));
-	ASSERT_EQ(message.get_future().wait_for(5s), std::future_status::ready);
+	ASSERT_EQ(message_future.wait_for(5s), std::future_status::ready);
 	server.send(R"({"type":"error","msg":{"code":1,"msg":"test"}})");
-	ASSERT_EQ(error.get_future().wait_for(5s), std::future_status::ready);
+	ASSERT_EQ(error_future.wait_for(5s), std::future_status::ready);
 	EXPECT_TRUE(ws.is_connected());
 	ws.disconnect();
 	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
@@ -855,4 +872,205 @@ TEST_F(WsClient, EmptyMsgDataFrameIsNotDeliveredAndResyncsOrderbook) {
 	ASSERT_TRUE(snapshot_resync.has_value());
 	EXPECT_TRUE(has(*snapshot_resync, R"("action":"get_snapshot")")) << *snapshot_resync;
 	EXPECT_FALSE(server.next_command(200ms).has_value());
+}
+
+TEST_F(WsClient, UnknownOnlyMsgDataFrameIsNotDeliveredAndResyncsOrderbook) {
+	Recorder recorder;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
+	recorder.attach(ws);
+	ASSERT_TRUE(ws.connect().has_value());
+
+	const kalshi::ws::Subscription ticker = subscribe_acked(
+		ws, server, recorder, kalshi::ws::Channel::Ticker, {.market_ticker = "KXA"}, 5);
+	server.send(R"({"type":"ticker","sid":5,"msg":{"zzz":1}})");
+	const std::optional<kalshi::WsError> ticker_error = recorder.next_error();
+	ASSERT_TRUE(ticker_error.has_value());
+	EXPECT_EQ(ticker_error->subscription, ticker);
+	EXPECT_EQ(ticker_error->sid, 5);
+	EXPECT_TRUE(has(ticker_error->message, "Could not parse a ticker frame"))
+		<< ticker_error->message;
+	EXPECT_FALSE(recorder.next<kalshi::ws::Update<kalshi::ws::Ticker>>(100ms).has_value());
+
+	const kalshi::ws::Subscription book = subscribe_acked(
+		ws, server, recorder, kalshi::ws::Channel::OrderbookDelta, {.market_tickers = {"KXA"}}, 3);
+	server.send(delta(3, 1));
+	ASSERT_TRUE(recorder.next<kalshi::ws::Update<kalshi::ws::OrderbookDelta>>().has_value());
+
+	server.send(R"({"type":"orderbook_delta","sid":3,"seq":2,"msg":{"zzz":1}})");
+	const std::optional<kalshi::WsError> delta_error = recorder.next_error();
+	ASSERT_TRUE(delta_error.has_value());
+	EXPECT_EQ(delta_error->subscription, book);
+	EXPECT_EQ(delta_error->sid, 3);
+	EXPECT_EQ(delta_error->seq, 2);
+	const std::optional<std::string> resync = server.next_command();
+	ASSERT_TRUE(resync.has_value());
+	EXPECT_TRUE(has(*resync, R"("action":"get_snapshot")")) << *resync;
+}
+
+TEST_F(WsClient, DisconnectedSessionExitsCleanlyWithoutStateFlicker) {
+	{
+		kalshi::WsConfig config = local(server);
+		config.auto_reconnect = false;
+		Recorder recorder;
+		kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+		recorder.attach(ws);
+		ASSERT_TRUE(ws.connect().has_value());
+		ASSERT_TRUE(server.wait_for_connections(1));
+
+		server.drop();
+		ASSERT_TRUE(recorder.reached(kalshi::WsState::Disconnected));
+		EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
+		const std::vector<kalshi::WsState> states = recorder.states_snapshot();
+		EXPECT_EQ(std::find(states.begin(), states.end(), kalshi::WsState::Reconnecting),
+				  states.end());
+
+		// After permanent disconnect terminates the service thread, connect() starts cleanly.
+		ASSERT_TRUE(ws.connect().has_value());
+		ASSERT_TRUE(server.wait_for_connections(2));
+	}
+
+	{
+		kalshi::WsConfig config = local(server);
+		config.max_reconnect_attempts = 1;
+		Recorder recorder;
+		kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+		recorder.attach(ws);
+		ASSERT_TRUE(ws.connect().has_value());
+		ASSERT_TRUE(server.wait_for_connections(3));
+
+		recorder.forget_states();
+		server.drop_on_connect(true);
+		server.drop();
+		ASSERT_TRUE(recorder.reached(kalshi::WsState::Disconnected));
+		std::optional<kalshi::WsError> error;
+		while ((error = recorder.next_error(2s)) && !has(error->message, "Gave up")) {
+		}
+		ASSERT_TRUE(error.has_value());
+		EXPECT_EQ(
+			recorder.states_snapshot(),
+			(std::vector<kalshi::WsState>{kalshi::WsState::Reconnecting, kalshi::WsState::Connected,
+										  kalshi::WsState::Disconnected}));
+	}
+}
+
+TEST_F(WsClient, RemoveMarketsRequestSnapshotAndMoveAssignConnectedClient) {
+	Recorder recorder;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
+	recorder.attach(ws);
+	ASSERT_TRUE(ws.connect().has_value());
+
+	const kalshi::ws::Subscription book = subscribe_acked(
+		ws, server, recorder, kalshi::ws::Channel::OrderbookDelta, {.market_tickers = {"KXA"}}, 3);
+	ASSERT_TRUE(ws.remove_markets(book, {"KXA"}).has_value());
+	const std::optional<std::string> remove_cmd = server.next_command();
+	ASSERT_TRUE(remove_cmd.has_value());
+	EXPECT_TRUE(has(*remove_cmd, R"("action":"delete_markets")")) << *remove_cmd;
+
+	ASSERT_TRUE(ws.request_snapshot(book, {"KXA"}).has_value());
+	const std::optional<std::string> snap_cmd = server.next_command();
+	ASSERT_TRUE(snap_cmd.has_value());
+	EXPECT_TRUE(has(*snap_cmd, R"("action":"get_snapshot")")) << *snap_cmd;
+
+	kalshi::WebSocketClient replacement(kalshi::test::make_signer(), local(server));
+	ws = std::move(replacement);
+	EXPECT_FALSE(ws.is_connected());
+	ASSERT_TRUE(ws.connect().has_value());
+	EXPECT_TRUE(server.wait_for_connections(2));
+}
+
+TEST_F(WsClient, RedirectedHandshakeDoesNotConnectOrReplayCredentials) {
+	struct RedirectServer {
+		explicit RedirectServer(int target_port) {
+#ifdef _WIN32
+			using Socket = SOCKET;
+			using AddrLen = int;
+			constexpr Socket kInvalid = INVALID_SOCKET;
+			auto close_fn = [](Socket s) { (void)::closesocket(s); };
+			WSADATA wsa{};
+			(void)::WSAStartup(MAKEWORD(2, 2), &wsa);
+#else
+			using Socket = int;
+			using AddrLen = socklen_t;
+			constexpr Socket kInvalid = -1;
+			auto close_fn = [](Socket s) { (void)::close(s); };
+#endif
+			Socket listener = ::socket(AF_INET, SOCK_STREAM, 0);
+			sockaddr_in addr{};
+			addr.sin_family = AF_INET;
+			addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+			addr.sin_port = 0;
+			AddrLen addr_len = sizeof(addr);
+			if (listener == kInvalid ||
+				::bind(listener, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 ||
+				::listen(listener, 4) != 0 ||
+				::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &addr_len) != 0) {
+				if (listener != kInvalid) {
+					close_fn(listener);
+				}
+				return;
+			}
+			port = ntohs(addr.sin_port);
+			worker = std::thread([this, listener, target_port, close_fn]() mutable {
+				while (!stop.load()) {
+					fd_set rfds;
+					FD_ZERO(&rfds);
+					FD_SET(listener, &rfds);
+					timeval tv{0, 50000};
+#ifdef _WIN32
+					const int ready = ::select(0, &rfds, nullptr, nullptr, &tv);
+#else
+					const int ready = ::select(listener + 1, &rfds, nullptr, nullptr, &tv);
+#endif
+					if (ready <= 0) {
+						continue;
+					}
+					const Socket client = ::accept(listener, nullptr, nullptr);
+					if (client == kInvalid) {
+						continue;
+					}
+					char buf[4096];
+					std::string req;
+					while (req.find("\r\n\r\n") == std::string::npos) {
+						const int received = static_cast<int>(::recv(client, buf, sizeof(buf), 0));
+						if (received <= 0) {
+							break;
+						}
+						req.append(buf, static_cast<std::size_t>(received));
+					}
+					const std::string reply = "HTTP/1.1 302 Found\r\nLocation: ws://127.0.0.1:" +
+											  std::to_string(target_port) +
+											  "/steal\r\nContent-Length: 0\r\nConnection: close\r\n"
+											  "\r\n";
+					(void)::send(client, reply.data(), static_cast<int>(reply.size()), 0);
+					close_fn(client);
+				}
+				close_fn(listener);
+			});
+		}
+		~RedirectServer() {
+			stop.store(true);
+			if (worker.joinable()) {
+				worker.join();
+			}
+#ifdef _WIN32
+			(void)::WSACleanup();
+#endif
+		}
+		int port{0};
+		std::atomic<bool> stop{false};
+		std::thread worker;
+	};
+
+	const RedirectServer redirector(server.port());
+	ASSERT_GT(redirector.port, 0);
+
+	kalshi::WsConfig config = local(server);
+	config.url = "ws://127.0.0.1:" + std::to_string(redirector.port) + "/trade-api/ws/v2";
+	config.connect_timeout = 2s;
+	config.auto_reconnect = false;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+	const kalshi::Result<void> result = ws.connect();
+	EXPECT_FALSE(result.has_value());
+	EXPECT_FALSE(ws.is_connected());
+	EXPECT_EQ(server.connections(), 0);
 }

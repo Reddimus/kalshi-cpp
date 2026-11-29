@@ -75,10 +75,11 @@ private:
 
 /// A TLS server whose certificate the test's own authority issued.
 struct TlsServer {
-	explicit TlsServer(const std::string& subject_alt_name)
+	TlsServer(ScratchDirectory& scratch_dir, const TestCertificateAuthority& authority,
+			  const std::string& subject_alt_name)
 		: issued(authority.issue(subject_alt_name)),
-		  server(WsTestServer::TlsFiles{scratch.write("server.pem", issued.certificate),
-										scratch.write("server.key", issued.private_key)}) {}
+		  server(WsTestServer::TlsFiles{scratch_dir.write("server.pem", issued.certificate),
+										scratch_dir.write("server.key", issued.private_key)}) {}
 
 	[[nodiscard]] kalshi::WsConfig config() const {
 		kalshi::WsConfig config;
@@ -88,8 +89,6 @@ struct TlsServer {
 		return config;
 	}
 
-	ScratchDirectory scratch;
-	TestCertificateAuthority authority;
 	TestCertificateAuthority::Issued issued;
 	WsTestServer server;
 };
@@ -108,21 +107,23 @@ TEST(WsTls, AnAuthorityInTheWorkingDirectorysShareFolderIsNotTrusted) {
 	if (compiled_in.is_absolute()) {
 		GTEST_SKIP() << "libwebsockets was built with the absolute CA path " << compiled_in;
 	}
-	TlsServer tls{kLoopbackNames};
-	if (!tls.server.running()) {
-		GTEST_SKIP() << "could not start a local TLS WebSocket server";
-	}
-	const std::filesystem::path work = std::filesystem::path{tls.scratch.path()} / "a" / "work";
+	ScratchDirectory scratch;
+	const TestCertificateAuthority authority;
+	const std::filesystem::path work = std::filesystem::path{scratch.path()} / "a" / "work";
 	std::filesystem::create_directories(work);
 	const std::filesystem::path planted =
-		(work / compiled_in).lexically_normal() / tls.authority.hashed_file_name();
+		(work / compiled_in).lexically_normal() / authority.hashed_file_name();
 	std::filesystem::create_directories(planted.parent_path());
-	(void)tls.scratch.write(std::filesystem::relative(planted, tls.scratch.path()).generic_string(),
-							tls.authority.certificate());
-	// Nothing else may vouch for the authority.
+	(void)scratch.write(std::filesystem::relative(planted, scratch.path()).generic_string(),
+						authority.certificate());
+	// Nothing else may vouch for the authority. Set env and cwd before starting the server thread.
 	const EnvironmentVariable no_file{"SSL_CERT_FILE", std::nullopt};
 	const EnvironmentVariable no_directory{"SSL_CERT_DIR", std::nullopt};
 	const WorkingDirectory elsewhere{work};
+	const TlsServer tls{scratch, authority, kLoopbackNames};
+	if (!tls.server.running()) {
+		GTEST_SKIP() << "could not start a local TLS WebSocket server";
+	}
 
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), tls.config());
 	const kalshi::Result<void> connected = ws.connect();
@@ -133,14 +134,16 @@ TEST(WsTls, AnAuthorityInTheWorkingDirectorysShareFolderIsNotTrusted) {
 }
 
 TEST(WsTls, AuthoritiesInTheSystemsDefaultVerifyPathsAreTrusted) {
-	TlsServer tls{kLoopbackNames};
-	if (!tls.server.running()) {
-		GTEST_SKIP() << "could not start a local TLS WebSocket server";
-	}
+	ScratchDirectory scratch;
+	const TestCertificateAuthority authority;
 	// OpenSSL reads its default CA file from here. libcurl does not, so this
 	// trusts the authority for WebSocket connections only.
 	const EnvironmentVariable trusted{"SSL_CERT_FILE",
-									  tls.scratch.write("ca.pem", tls.authority.certificate())};
+									  scratch.write("ca.pem", authority.certificate())};
+	const TlsServer tls{scratch, authority, kLoopbackNames};
+	if (!tls.server.running()) {
+		GTEST_SKIP() << "could not start a local TLS WebSocket server";
+	}
 
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), tls.config());
 	const kalshi::Result<void> connected = ws.connect();
@@ -151,12 +154,14 @@ TEST(WsTls, AuthoritiesInTheSystemsDefaultVerifyPathsAreTrusted) {
 }
 
 TEST(WsTls, ATrustedCertificateForAnotherHostIsRejected) {
-	TlsServer tls{"DNS:another-host.test"};
+	ScratchDirectory scratch;
+	const TestCertificateAuthority authority;
+	const EnvironmentVariable trusted{"SSL_CERT_FILE",
+									  scratch.write("ca.pem", authority.certificate())};
+	const TlsServer tls{scratch, authority, "DNS:another-host.test"};
 	if (!tls.server.running()) {
 		GTEST_SKIP() << "could not start a local TLS WebSocket server";
 	}
-	const EnvironmentVariable trusted{"SSL_CERT_FILE",
-									  tls.scratch.write("ca.pem", tls.authority.certificate())};
 
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), tls.config());
 	const kalshi::Result<void> connected = ws.connect();
@@ -166,12 +171,14 @@ TEST(WsTls, ATrustedCertificateForAnotherHostIsRejected) {
 }
 
 TEST(WsTls, AnUnknownAuthorityIsRejected) {
-	TlsServer tls{kLoopbackNames};
+	ScratchDirectory scratch;
+	const TestCertificateAuthority authority;
+	const EnvironmentVariable no_file{"SSL_CERT_FILE", std::nullopt};
+	const EnvironmentVariable no_directory{"SSL_CERT_DIR", std::nullopt};
+	const TlsServer tls{scratch, authority, kLoopbackNames};
 	if (!tls.server.running()) {
 		GTEST_SKIP() << "could not start a local TLS WebSocket server";
 	}
-	const EnvironmentVariable no_file{"SSL_CERT_FILE", std::nullopt};
-	const EnvironmentVariable no_directory{"SSL_CERT_DIR", std::nullopt};
 
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), tls.config());
 	const kalshi::Result<void> connected = ws.connect();

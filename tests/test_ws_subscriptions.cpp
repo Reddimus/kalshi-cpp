@@ -27,6 +27,14 @@ kalshi::WsMessage delta(std::int64_t sid, std::int64_t seq) {
 	return update;
 }
 
+std::int64_t id_of(std::string_view command) {
+	const std::size_t key = command.find(R"("id":)");
+	if (key == std::string_view::npos) {
+		return 0;
+	}
+	return std::stoll(std::string(command.substr(key + 5)));
+}
+
 } // namespace
 
 TEST(WsSubscriptions, CommandsKeepKalshisKeyOrderAndOmitUnsetOptions) {
@@ -1666,4 +1674,138 @@ TEST(WsSubscriptions, ReplayedFrameAtMaxSequenceDoesNotReportGap) {
 	const Reaction overflow = registry.on_data(wrapped, false);
 	ASSERT_TRUE(overflow.error.has_value());
 	EXPECT_NE(overflow.error->message.find("beyond INT64_MAX"), std::string::npos);
+}
+
+TEST(WsSubscriptions, EbattleReplayDoesNotAmplifyAcrossFlappingDrops) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription scores =
+		registry.subscribe(Channel::EbattleScores, {}, true, frames).value();
+	registry.on_subscribed({2, "ebattle_scores", 6});
+	frames.clear();
+	ASSERT_TRUE(registry
+					.update(scores, {.action = UpdateAction::SubscribeMatches, .match_ids = {"m1"}},
+							true, frames)
+					.has_value());
+	registry.on_ok({3, 6, std::nullopt, R"({"match_ids":["m1"]})"});
+
+	for (int drop = 0; drop < 3; ++drop) {
+		frames.clear();
+		registry.on_connected(frames);
+		ASSERT_EQ(frames.size(), 1U);
+		const Reaction ack =
+			registry.on_subscribed({id_of(frames[0]), "ebattle_scores", 10 + drop});
+		// Only one SubscribeMatches replay is emitted, regardless of prior drops before ack.
+		ASSERT_EQ(ack.frames.size(), 1U);
+		EXPECT_NE(ack.frames[0].find(R"("match_ids":["m1"])"), std::string::npos);
+	}
+}
+
+TEST(WsSubscriptions, MergeRemovesAllDuplicateEntriesAndOnOkReconcilesSecondaryLists) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription ticker =
+		registry.subscribe(Channel::Ticker, {.market_tickers = {"A", "A", "B"}}, false, frames)
+			.value();
+	ASSERT_TRUE(registry
+					.update(ticker,
+							{.market_tickers = {"A"}, .action = UpdateAction::DeleteMarkets}, false,
+							frames)
+					.has_value());
+	registry.on_connected(frames);
+	ASSERT_EQ(frames.size(), 1U);
+	EXPECT_NE(frames[0].find(R"("market_tickers":["B"])"), std::string::npos) << frames[0];
+
+	const kalshi::ws::Subscription indices =
+		registry.subscribe(Channel::CfbenchmarksValue, {.index_ids = {"BRTI"}}, true, frames)
+			.value();
+	ASSERT_EQ(frames.size(), 2U);
+	const kalshi::ws::Subscription scores =
+		registry.subscribe(Channel::EbattleScores, {}, true, frames).value();
+	ASSERT_EQ(frames.size(), 3U);
+	registry.on_subscribed({id_of(frames[1]), "cfbenchmarks_value", 7});
+	registry.on_subscribed({id_of(frames[2]), "ebattle_scores", 8});
+	frames.clear();
+	ASSERT_TRUE(registry
+					.update(indices,
+							{.action = UpdateAction::SubscribeIndices, .index_ids = {"all"}}, true,
+							frames)
+					.has_value());
+	ASSERT_TRUE(registry
+					.update(scores, {.action = UpdateAction::SubscribeMatches, .match_ids = {"m1"}},
+							true, frames)
+					.has_value());
+	ASSERT_EQ(frames.size(), 2U);
+	const Reaction idx_ok =
+		registry.on_ok({id_of(frames[0]), 7, std::nullopt, R"({"index_ids":["all"]})"});
+	ASSERT_TRUE(idx_ok.message.has_value());
+	EXPECT_EQ(std::get<kalshi::ws::Updated>(*idx_ok.message).index_ids,
+			  (std::vector<std::string>{"all"}));
+	const Reaction match_ok =
+		registry.on_ok({id_of(frames[1]), 8, std::nullopt, R"({"match_ids":["all"]})"});
+	ASSERT_TRUE(match_ok.message.has_value());
+	EXPECT_EQ(std::get<kalshi::ws::Updated>(*match_ok.message).match_ids,
+			  (std::vector<std::string>{"all"}));
+
+	frames.clear();
+	registry.on_connected(frames);
+	EXPECT_NE(frames[1].find(R"("index_ids":["all"])"), std::string::npos) << frames[1];
+	const Reaction score_ack = registry.on_subscribed({id_of(frames[2]), "ebattle_scores", 11});
+	ASSERT_EQ(score_ack.frames.size(), 1U);
+	EXPECT_NE(score_ack.frames[0].find(R"("match_ids":["all"])"), std::string::npos);
+}
+
+TEST(WsSubscriptions, TerminalErrorGapDoesNotRequestSnapshotAndMismatchedIdsAreIgnored) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription book =
+		registry.subscribe(Channel::OrderbookDelta, {.market_tickers = {"KXA"}}, true, frames)
+			.value();
+	registry.on_subscribed({2, "orderbook_delta", 3});
+	kalshi::WsMessage first = delta(3, 1);
+	ASSERT_FALSE(registry.on_data(first, true).error.has_value());
+
+	ASSERT_TRUE(registry
+					.update(book, {.market_tickers = {"KXB"}, .action = UpdateAction::AddMarkets},
+							true,
+							frames)
+					.has_value()); // id 3 (mutating AddMarkets)
+
+	// Stray subscribed/unsubscribed referencing Update command id 3 must not consume command 3.
+	(void)registry.on_subscribed({3, "ticker", 99});
+	(void)registry.on_unsubscribed({3, 99, std::nullopt});
+	// Data frame with unknown sid 99 carrying Update command id 3 must not erase command 3.
+	kalshi::ws::Update<kalshi::ws::OrderbookDelta> orphan;
+	orphan.sid = 99;
+	orphan.seq = 1;
+	orphan.id = 3;
+	kalshi::WsMessage orphan_msg{orphan};
+	EXPECT_TRUE(registry.on_data(orphan_msg, true).drop_data);
+	// Data frame on sid 3 echoing AddMarkets id 3 must not complete the AddMarkets command.
+	kalshi::ws::Update<kalshi::ws::OrderbookDelta> tagged;
+	tagged.sid = 3;
+	tagged.seq = 2;
+	tagged.id = 3;
+	kalshi::WsMessage tagged_msg{tagged};
+	EXPECT_FALSE(registry.on_data(tagged_msg, true).error.has_value());
+	EXPECT_TRUE(
+		registry.on_ok({3, 3, 3, R"({"market_tickers":["KXA","KXB"]})"}).message.has_value());
+
+	// Terminal buffer-overflow error (code 25) with skipped seq reports gap without get_snapshot.
+	const Reaction fatal = registry.on_error({std::nullopt, 3, 6, 25, "Slow consumer"}, true);
+	ASSERT_TRUE(fatal.gap.has_value());
+	EXPECT_EQ(fatal.gap->subscription, book);
+	ASSERT_TRUE(fatal.error.has_value());
+	EXPECT_EQ(fatal.error->code, 25);
+	EXPECT_TRUE(fatal.frames.empty());
+	EXPECT_TRUE(registry.subscriptions().empty());
+}
+
+TEST(WsSubscriptions, OutOfRangeUpdateActionIsRejected) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription ticker =
+		registry.subscribe(Channel::Ticker, {.market_ticker = "KXA"}, true, frames).value();
+	expect_invalid(
+		registry.update(ticker, {.action = static_cast<UpdateAction>(99)}, true, frames));
 }

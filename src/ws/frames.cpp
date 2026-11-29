@@ -58,6 +58,7 @@ struct UpdatedWire {
 	std::vector<std::string> market_ids;
 	std::vector<std::string> index_ids;
 	std::vector<std::string> underlying_tickers;
+	std::vector<std::string> match_ids;
 };
 
 } // namespace frame_wire
@@ -71,14 +72,19 @@ namespace {
 constexpr JsonReadOptions kControlReadOptions{
 	{.error_on_unknown_keys = false, .error_on_missing_keys = true}};
 
-/// The spec's `subscriptionId`: the server numbers subscriptions from 1. The
-/// registry keeps 0 for a subscription the server has not confirmed.
-constexpr bool is_sid(std::int64_t sid) noexcept {
-	return sid >= 1;
+/// The spec's `subscriptionId` and `sequenceNumber` start at 1. The registry
+/// keeps 0 for an unconfirmed subscription.
+constexpr bool is_positive(std::int64_t value) noexcept {
+	return value >= 1;
 }
 
-constexpr bool is_sid_or_absent(const std::optional<std::int64_t>& sid) noexcept {
-	return !sid || is_sid(*sid);
+constexpr bool is_positive_or_absent(const std::optional<std::int64_t>& value) noexcept {
+	return !value || is_positive(*value);
+}
+
+MalformedFrame malformed_with_envelope(std::string_view type, const std::string& json) {
+	const PartialEnvelope envelope = partial_envelope(json);
+	return MalformedFrame{std::string(type), envelope.sid, envelope.seq};
 }
 
 } // namespace
@@ -87,7 +93,7 @@ Frame parse_frame(const std::string& json) {
 	const std::string_view type = envelope_type(json);
 	if (type == "subscribed") {
 		SubscribedWire wire;
-		if (glz::read<kControlReadOptions>(wire, json) || !is_sid(wire.msg.sid)) {
+		if (glz::read<kControlReadOptions>(wire, json) || !is_positive(wire.msg.sid)) {
 			return MalformedFrame{std::string(type)};
 		}
 		return SubscribedFrame{wire.id, std::move(wire.msg.channel), wire.msg.sid,
@@ -95,23 +101,26 @@ Frame parse_frame(const std::string& json) {
 	}
 	if (type == "unsubscribed") {
 		UnsubscribedWire wire;
-		if (glz::read<kControlReadOptions>(wire, json) || !is_sid(wire.sid)) {
-			return MalformedFrame{std::string(type)};
+		if (glz::read<kControlReadOptions>(wire, json) || !is_positive(wire.sid) ||
+			!is_positive_or_absent(wire.seq)) {
+			return malformed_with_envelope(type, json);
 		}
 		return UnsubscribedFrame{wire.id, wire.sid, wire.seq, wire.sending_ts_ms};
 	}
 	if (type == "ok") {
 		OkWire wire;
-		if (glz::read<kControlReadOptions>(wire, json) || !is_sid_or_absent(wire.sid)) {
-			return MalformedFrame{std::string(type)};
+		if (glz::read<kControlReadOptions>(wire, json) || !is_positive_or_absent(wire.sid) ||
+			!is_positive_or_absent(wire.seq)) {
+			return malformed_with_envelope(type, json);
 		}
 		return OkFrame{wire.id, wire.sid, wire.seq,
 					   wire.msg ? std::move(wire.msg->str) : std::string{}, wire.sending_ts_ms};
 	}
 	if (type == "error") {
 		ErrorWire wire;
-		if (glz::read<kControlReadOptions>(wire, json) || !is_sid_or_absent(wire.sid)) {
-			return MalformedFrame{std::string(type)};
+		if (glz::read<kControlReadOptions>(wire, json) || !is_positive_or_absent(wire.sid) ||
+			!is_positive_or_absent(wire.seq)) {
+			return malformed_with_envelope(type, json);
 		}
 		return ErrorFrame{
 			wire.id,		   wire.sid, wire.seq, wire.msg.code, std::move(wire.msg.msg),
@@ -121,8 +130,7 @@ Frame parse_frame(const std::string& json) {
 		return std::move(*message);
 	}
 	if (is_data_type(type)) {
-		const PartialEnvelope envelope = partial_envelope(json);
-		return MalformedFrame{std::string(type), envelope.sid, envelope.seq};
+		return malformed_with_envelope(type, json);
 	}
 	return {};
 }
@@ -132,15 +140,27 @@ std::optional<WsMessage> parse_message(const std::string& json) {
 }
 
 ws::Updated parse_updated(const std::string& msg) {
+	if (msg.empty()) {
+		return {};
+	}
 	UpdatedWire wire;
 	if (glz::read<kWsReadOptions>(wire, msg)) {
-		return {};
+		if (glz::validate_json(msg)) {
+			return {};
+		}
+		const std::string stripped = strip_null_members(msg);
+		wire = UpdatedWire{};
+		if (glz::read<kWsReadOptions>(wire, stripped)) {
+			return {};
+		}
 	}
 	return ws::Updated{{},
 					   std::move(wire.market_tickers),
 					   std::move(wire.market_ids),
 					   std::move(wire.index_ids),
-					   std::move(wire.underlying_tickers)};
+					   std::move(wire.underlying_tickers),
+					   std::nullopt,
+					   std::move(wire.match_ids)};
 }
 
 std::optional<std::vector<ws::ListedSubscription>> parse_subscription_list(const std::string& msg) {
@@ -149,7 +169,7 @@ std::optional<std::vector<ws::ListedSubscription>> parse_subscription_list(const
 		return std::nullopt;
 	}
 	for (const ws::ListedSubscription& subscription : list) {
-		if (!is_sid(subscription.sid)) {
+		if (!is_positive(subscription.sid)) {
 			return std::nullopt;
 		}
 	}
