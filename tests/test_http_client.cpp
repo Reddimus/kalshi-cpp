@@ -10,6 +10,7 @@
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -42,7 +43,6 @@ using namespace std::chrono_literals;
 using Socket = SOCKET;
 using AddressLength = int;
 constexpr Socket kInvalidSocket = INVALID_SOCKET;
-constexpr int kShutdownBoth = SD_BOTH;
 void close_socket(Socket socket) {
 	(void)::closesocket(socket);
 }
@@ -62,7 +62,6 @@ void initialize_sockets() {
 using Socket = int;
 using AddressLength = socklen_t;
 constexpr Socket kInvalidSocket = -1;
-constexpr int kShutdownBoth = SHUT_RDWR;
 void close_socket(Socket socket) {
 	(void)::close(socket);
 }
@@ -105,6 +104,10 @@ public:
 		if (listener_ == kInvalidSocket ||
 			::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
 			::listen(listener_, 8) != 0) {
+			if (listener_ != kInvalidSocket) {
+				close_socket(listener_);
+				listener_ = kInvalidSocket;
+			}
 			return;
 		}
 		AddressLength length = sizeof(address);
@@ -115,12 +118,12 @@ public:
 
 	~LoopbackServer() {
 		stopping_ = true;
-		if (listener_ != kInvalidSocket) {
-			::shutdown(listener_, kShutdownBoth);
-			close_socket(listener_);
-		}
 		if (thread_.joinable()) {
 			thread_.join();
+		}
+		if (listener_ != kInvalidSocket) {
+			close_socket(listener_);
+			listener_ = kInvalidSocket;
 		}
 	}
 
@@ -138,14 +141,31 @@ public:
 
 private:
 	void serve() {
+		if (listener_ == kInvalidSocket) {
+			return;
+		}
 		while (!stopping_) {
+			fd_set rfds;
+			FD_ZERO(&rfds);
+			FD_SET(listener_, &rfds);
+			timeval tv{0, 20000};
+#ifdef _WIN32
+			const int ready = ::select(0, &rfds, nullptr, nullptr, &tv);
+#else
+			const int ready = ::select(listener_ + 1, &rfds, nullptr, nullptr, &tv);
+#endif
+			if (ready <= 0) {
+				continue;
+			}
 			const Socket connection = ::accept(listener_, nullptr, nullptr);
 			if (connection == kInvalidSocket) {
-				return;
+				continue;
 			}
 			handle(connection);
 			close_socket(connection);
 		}
+		close_socket(listener_);
+		listener_ = kInvalidSocket;
 	}
 
 	void handle(Socket connection) {
@@ -164,20 +184,28 @@ private:
 		RecordedRequest request;
 		const std::string head = data.substr(0, header_end);
 		const std::size_t line_end = head.find("\r\n");
-		const std::string request_line = head.substr(0, line_end);
-		request.method = request_line.substr(0, request_line.find(' '));
-		const std::size_t target_start = request.method.size() + 1;
-		request.target = request_line.substr(target_start, request_line.rfind(' ') - target_start);
+		const std::string request_line =
+			line_end == std::string::npos ? head : head.substr(0, line_end);
+		const std::size_t space1 = request_line.find(' ');
+		const std::size_t space2 = request_line.rfind(' ');
+		if (space1 != std::string::npos && space2 != std::string::npos && space2 > space1) {
+			request.method = request_line.substr(0, space1);
+			const std::size_t target_start = space1 + 1;
+			request.target = request_line.substr(target_start, space2 - target_start);
+		}
 		std::size_t position = line_end == std::string::npos ? head.size() : line_end + 2;
 		while (position < head.size()) {
-			const std::size_t next = std::min(head.find("\r\n", position), head.size());
+			const std::size_t crlf = head.find("\r\n", position);
+			const std::size_t next = crlf == std::string::npos ? head.size() : crlf;
 			const std::string line = head.substr(position, next - position);
 			const std::size_t colon = line.find(':');
 			if (colon != std::string::npos) {
 				std::string name = line.substr(0, colon);
 				std::transform(name.begin(), name.end(), name.begin(),
 							   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-				request.headers[name] = line.substr(line.find_first_not_of(' ', colon + 1));
+				const std::size_t value_start = line.find_first_not_of(' ', colon + 1);
+				request.headers[name] =
+					value_start == std::string::npos ? std::string{} : line.substr(value_start);
 			}
 			position = next + 2;
 		}
@@ -398,6 +426,7 @@ TEST(HttpClientLoopback, ResponseLimitAppliesToKnownAndChunkedBodies) {
 		// The server received the request and answered, so this is not a
 		// rejection before sending, which InvalidRequest would claim.
 		EXPECT_EQ(result.error().code, kalshi::ErrorCode::ParseError);
+		EXPECT_EQ(result.error().http_status, 200);
 		EXPECT_EQ(server.last().method, "GET");
 	}
 }
@@ -416,6 +445,7 @@ TEST(HttpClientLoopback, AnOversizedReplyToAWriteSaysTheRequestWasSent) {
 	ASSERT_FALSE(result);
 	EXPECT_EQ(server.last().method, "POST");
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::ParseError);
+	EXPECT_EQ(result.error().http_status, 201);
 	EXPECT_NE(result.error().message.find("was sent"), std::string::npos) << result.error().message;
 	kalshi::RetryPolicy retry_everything;
 	retry_everything.retry_writes = true;

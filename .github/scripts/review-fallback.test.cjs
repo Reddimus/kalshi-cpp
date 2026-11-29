@@ -84,3 +84,14 @@ test('balanced brackets in commit titles preserve footer recognition',()=>{
  const c={...success,body:`<!-- greptile_summary --> Last reviewed commit: ["fix: handle a[0]"](https://github.com/Reddimus/example/commit/${sha})`};
  assert.ok(reviewed(c,sha,'Reddimus','example'));
 });
+test('prose mentions before the footer do not mask the reviewed commit',()=>{
+ const c={...success,body:`<!-- greptile_summary -->\nCheck the Last reviewed commit: section below.\n<sub>Reviews (1) · Last reviewed commit: ["fix"](https://github.com/Reddimus/example/commit/${sha})</sub>`};
+ assert.ok(reviewed(c,sha,'Reddimus','example'));
+});
+test('ignores a PR retargeted away from the default branch before labeling',async()=>{
+ const f=fixture();
+ const defaultGet=f.github.rest.pulls.get;
+ let reads=0;
+ f.github.rest.pulls.get=async()=>{const res=await defaultGet();if(++reads===2){res.data={...res.data,base:{ref:'other'}};}return res;};
+ await f.go();assert.deepEqual(f.calls,[]);
+});

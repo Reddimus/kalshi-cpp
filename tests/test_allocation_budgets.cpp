@@ -27,7 +27,9 @@ std::string batch_of(int orders, std::string_view order) {
 std::uint64_t cost_allocations(const kalshi::RateLimitedTransport& transport,
 							   const std::string& body) {
 	const AllocationProbe probe;
-	(void)transport.cost(kalshi::HttpMethod::POST, "/portfolio/events/orders/batched", body);
+	const double tokens =
+		transport.cost(kalshi::HttpMethod::POST, "/portfolio/events/orders/batched", body);
+	EXPECT_DOUBLE_EQ(tokens, 200.0);
 	return probe.count().count;
 }
 

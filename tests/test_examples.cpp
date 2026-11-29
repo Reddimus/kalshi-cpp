@@ -31,6 +31,8 @@ TEST(OrderbookExample, SnapshotsReplaceAtomicallyAndZeroCountsDisappear) {
 	using Snapshot = std::vector<std::array<std::string, 2>>;
 	EXPECT_FALSE(example::load(levels, Snapshot{{"0.5000", "1.00"}, {"bad", "1.00"}}));
 	EXPECT_EQ(levels, (example::Levels{{4200, 100}}));
+	EXPECT_TRUE(example::load(levels, Snapshot{{"0.5000", "2.00"}, {"0.5000", "0.00"}}));
+	EXPECT_TRUE(levels.empty());
 	EXPECT_TRUE(example::load(levels, Snapshot{{"0.5000", "1.00"}, {"0.4000", "0.00"}}));
 	EXPECT_EQ(levels, (example::Levels{{5000, 100}}));
 	EXPECT_TRUE(example::apply_delta(levels, "0.5000", "-1.00"));
@@ -67,5 +69,14 @@ TEST(OrderbookExample, InvalidUpdatesRequestRecoveryAndDeltasWaitForASnapshot) {
 	snapshot.msg.no_dollars_fp = std::vector<std::array<std::string, 2>>{{"bad", "1.00"}};
 	change = books.consume(snapshot);
 	EXPECT_TRUE(change.needs_snapshot);
+	EXPECT_EQ(change.book, nullptr);
+
+	// Clearing drops tracked books so stale deltas are ignored until fresh snapshots arrive.
+	snapshot.msg.no_dollars_fp.reset();
+	ASSERT_NE(books.consume(snapshot).book, nullptr);
+	books.clear();
+	delta.msg.delta_fp = "1.00";
+	change = books.consume(delta);
+	EXPECT_FALSE(change.needs_snapshot);
 	EXPECT_EQ(change.book, nullptr);
 }

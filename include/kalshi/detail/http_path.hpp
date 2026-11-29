@@ -6,13 +6,15 @@
 
 namespace kalshi::detail {
 
-/// Join a configured API base URL and an endpoint with exactly one slash.
+/// Join a configured API base URL and an endpoint with a single slash where needed.
 [[nodiscard]] inline std::string request_url(std::string_view base_url, std::string_view endpoint) {
-	std::string result{base_url};
+	std::string result;
+	result.reserve(base_url.size() + endpoint.size() + 1);
+	result.append(base_url);
 	if (!result.empty() && result.back() == '/' && !endpoint.empty() && endpoint.front() == '/') {
 		result.pop_back();
 	} else if (!result.empty() && result.back() != '/' && !endpoint.empty() &&
-			   endpoint.front() != '/') {
+			   endpoint.front() != '/' && endpoint.front() != '?' && endpoint.front() != '#') {
 		result.push_back('/');
 	}
 	result.append(endpoint);
@@ -106,6 +108,28 @@ namespace kalshi::detail {
 	}
 }
 
+/// Path portion of `base_url` up to any `?` or `#`, or `/` when absent.
+[[nodiscard]] constexpr std::string_view base_url_path(std::string_view base_url) noexcept {
+	// The authority ends at the first `/`, `?`, or `#`, so a slash inside a
+	// query or fragment never starts the path. `://` marks a scheme only when
+	// it comes before all three.
+	const std::size_t scheme = base_url.find("://");
+	const bool has_scheme =
+		scheme != std::string_view::npos && base_url.find_first_of("/?#") == scheme + 1;
+	std::string_view path =
+		has_scheme ? std::string_view{base_url.data() + scheme + 3, base_url.size() - (scheme + 3)}
+				   : base_url;
+	const std::size_t path_start = path.find_first_of("/?#");
+	if (path_start == std::string_view::npos) {
+		return "/";
+	}
+	path = std::string_view{path.data() + path_start, path.size() - path_start};
+	if (const std::size_t end = path.find_first_of("?#"); end != std::string_view::npos) {
+		path.remove_suffix(path.size() - end);
+	}
+	return path.empty() ? std::string_view{"/"} : path;
+}
+
 /// Build the URL path covered by Kalshi's request signature.
 ///
 /// Kalshi signs the full path from the host root, including the base URL's
@@ -113,20 +137,11 @@ namespace kalshi::detail {
 /// sent, so it is excluded too.
 [[nodiscard]] inline std::string request_signing_path(std::string_view base_url,
 													  std::string_view endpoint) {
-	// The authority ends at the first `/`, `?`, or `#`, so a slash inside a
-	// query or fragment never starts the path. `://` marks a scheme only when
-	// it comes before all three.
-	const std::size_t scheme = base_url.find("://");
-	const bool has_scheme =
-		scheme != std::string_view::npos && base_url.find_first_of("/?#") == scheme + 1;
-	std::string_view base_path = base_url.substr(has_scheme ? scheme + 3 : 0);
-	const std::size_t path_start = base_path.find_first_of("/?#");
-	base_path =
-		path_start == std::string_view::npos ? std::string_view{} : base_path.substr(path_start);
-	base_path = base_path.substr(0, base_path.find_first_of("?#"));
-	std::string result = base_path.empty() ? std::string{"/"} : std::string{base_path};
-
+	const std::string_view base_path = base_url_path(base_url);
+	std::string result;
 	endpoint = endpoint.substr(0, endpoint.find_first_of("?#"));
+	result.reserve(base_path.size() + endpoint.size() + 1);
+	result.append(base_path);
 	if (result.back() == '/' && !endpoint.empty() && endpoint.front() == '/') {
 		result.pop_back();
 	} else if (result.back() != '/' && !endpoint.empty() && endpoint.front() != '/') {

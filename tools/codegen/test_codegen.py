@@ -362,7 +362,7 @@ class SupportedSpec(unittest.TestCase):
         self.assertIn("for (const std::int64_t item : value.percentiles) {\n\t\tif (item < 0 || item > 9999)", header)
         self.assertIn("for (const std::int64_t item : value.levels) {\n\t\tif (item < 1)", header)
         self.assertIn("has an item outside its allowed range", header)
-        self.assertFalse(gen.default_is_invalid("GetThingParams"))  # no items to check
+        self.assertTrue(gen.default_is_invalid("GetThingParams"))  # required array cannot be empty
 
     def test_wrapped_bounds_keep_the_strictest_value(self) -> None:
         spec = copy.deepcopy(BASE)  # a bound beside allOf must not weaken the one inside it
@@ -944,6 +944,96 @@ class Rejected(unittest.TestCase):
         self.schemas["Thing"]["properties"]["requires"] = {"type": "string"}
         self.stops("Thing.requires needs a rename")
 
+    def test_path_parameter_name_and_tag_guards(self) -> None:
+        from generate import outputs
+        spec_bad_name = copy.deepcopy(BASE)
+        spec_bad_name["paths"]["/things/{body}"] = copy.deepcopy(spec_bad_name["paths"]["/things/{id}"])
+        spec_bad_name["paths"]["/things/{body}"]["parameters"][0]["name"] = "body"
+        spec_bad_name["paths"]["/things/{body}"]["get"]["operationId"] = "GetThingByBody"
+        spec_bad_name["paths"]["/things/{body}"]["put"]["operationId"] = "ResetThingByBody"
+        with self.assertRaisesRegex(SystemExit, "collides with method parameter `body`"):
+            generate(spec_bad_name)
+
+        spec_bad_tag = copy.deepcopy(BASE)
+        spec_bad_tag["paths"]["/things/{id}"]["parameters"][0]["x-oapi-codegen-extra-tags"] = {"validate": "required"}
+        with self.assertRaisesRegex(SystemExit, "x-oapi-codegen-extra-tags on a path parameter is not supported"):
+            generate(spec_bad_tag)
+
+        spec_bad_allof = copy.deepcopy(BASE)
+        spec_bad_allof["components"]["schemas"]["Extended"] = {
+            "allOf": [
+                {"type": "object", "properties": {"n": {"type": "integer", "x-oapi-codegen-extra-tags": {"validate": "gte=1"}}}},
+                {"type": "object", "properties": {"n": {"type": "integer", "x-oapi-codegen-extra-tags": {"validate": "gte=2"}}}},
+            ]
+        }
+        with self.assertRaisesRegex(SystemExit, "incompatible allOf fields"):
+            generate(spec_bad_allof)
+
+        spec_tag_collision = copy.deepcopy(BASE)
+        spec_tag_collision["paths"]["/other"] = copy.deepcopy(spec_tag_collision["paths"]["/things"])
+        spec_tag_collision["paths"]["/other"]["post"]["operationId"] = "CreateOther"
+        spec_tag_collision["paths"]["/other"]["post"]["tags"] = ["my-tag"]
+        spec_tag_collision["paths"]["/things"]["post"]["tags"] = ["my_tag"]
+        gen = generate(spec_tag_collision)
+        ws_gen = WsGenerator(copy.deepcopy(WS_BASE), {})
+        ws_gen.run()
+        with self.assertRaisesRegex(SystemExit, "collides with another tag"):
+            outputs(gen, ws_gen)
+
+    def test_required_vectors_nested_order_int_response_code_and_array_init(self) -> None:
+        spec = copy.deepcopy(BASE)
+        spec["components"]["schemas"]["Pair"] = {
+            "type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2
+        }
+        spec["components"]["schemas"]["ZLeaf"] = {"type": "object", "properties": {"k": {"type": "string"}}}
+        spec["components"]["schemas"]["AOwner"] = {
+            "type": "object",
+            "required": ["pair"],
+            "properties": {
+                "grid": {"type": "array", "items": {"type": "array", "items": ref("ZLeaf")}},
+                "pair": ref("Pair"),
+            },
+        }
+        spec["paths"]["/things"]["post"]["responses"] = {201: json_content(ref("Thing"))}
+        spec["paths"]["/things/{id}"]["get"]["parameters"].append({
+            "name": "req_ids", "in": "query", "required": True, "style": "form", "explode": True,
+            "schema": {"type": "array", "items": {"type": "string"}},
+        })
+        spec["components"]["schemas"]["BatchBody"] = {
+            "type": "object",
+            "required": ["req_list", "opt_list"],
+            "properties": {
+                "req_list": {"type": "array", "items": {"type": "string"},
+                             "x-oapi-codegen-extra-tags": {"validate": "required,dive"}},
+                "opt_list": {"type": "array", "items": {"type": "string"},
+                             "x-oapi-codegen-extra-tags": {"validate": "max=10,dive"}},
+            },
+        }
+        spec["paths"]["/batch"] = {
+            "post": {"operationId": "DoBatch", "tags": ["things"],
+                     "requestBody": {"required": True, **json_content(ref("BatchBody"))},
+                     "responses": {200: json_content(ref("GetThingResponse"))}}
+        }
+        gen = generate(spec)
+        models = gen.models_header()
+        self.assertLess(models.index("struct ZLeaf"), models.index("struct AOwner"))
+        self.assertIn("Pair pair{};", models)
+        ws_gen = WsGenerator(copy.deepcopy(WS_BASE), {})
+        ws_gen.schemas["WsArr"] = {
+            "type": "object",
+            "required": ["pair"],
+            "properties": {
+                "pair": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+            },
+        }
+        ws_gen.struct_for("WsArr", ws_gen.schemas["WsArr"])
+        self.assertIn("std::array<std::int64_t, 2> pair{};", ws_gen.models_header())
+        validate = gen.validate_header()
+        self.assertIn('invalid("GetThingParams", "req_ids", "size is outside its allowed range")', validate)
+        self.assertIn('invalid("BatchBody", "req_list", "size is outside its allowed range")', validate)
+        self.assertIn("if (value.opt_list.size() > 10U)", validate)  # max=10 only, no min_items=1
+        self.assertNotIn("value.opt_list.size() < 1U", validate)
+
 
 class RejectedWebSocket(unittest.TestCase):
     def setUp(self) -> None:
@@ -1007,6 +1097,37 @@ class RejectedWebSocket(unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             self.ws.struct_for("TickerMsg", {"allOf": [ref("Tick")]})
         self.assertIn("`allOf` with 1 members is not supported", str(caught.exception.code))
+
+    def test_multi_type_union_and_nullable_array_items_are_rejected(self) -> None:
+        self.stops({"type": ["string", "integer"]}, "multi-type unions")
+        self.stops({"type": "array", "items": {"type": ["string", "null"]}},
+                   "nullable array items are not supported")
+
+    def test_nested_struct_array_ordering_and_enum_reuse(self) -> None:
+        from common import EnumType
+        spec = copy.deepcopy(WS_BASE)
+        spec["components"]["schemas"]["AOwner"] = {
+            "type": "object",
+            "properties": {"grid": {"type": "array", "items": {"type": "array", "items": {
+                "type": "object", "properties": {"v": {"type": "integer"}}}}}},
+        }
+        spec["components"]["schemas"]["tickerPayload"]["properties"]["msg"] = ref("AOwner")
+        rest_enums = {"Kind": EnumType("Kind", ["a", "unknown"])}
+        ws = WsGenerator(spec, rest_enums)
+        ws.run()
+        reused = ws.type_of({"type": "string", "enum": ["a"]}, "Msg", "kind")[0]
+        self.assertEqual(reused, "kalshi::Kind")
+        distinct = ws.type_of({"type": "string", "enum": ["a", "b"]}, "Msg", "other_kind")[0]
+        self.assertNotEqual(distinct, "kalshi::Kind")
+        ws.schemas["ATop"] = {
+            "type": "object",
+            "properties": {"nested": {"type": "array", "items": {"type": "array", "items": {
+                "$ref": "#/components/schemas/ZInner"}}}},
+        }
+        ws.schemas["ZInner"] = {"type": "object", "properties": {"n": {"type": "integer"}}}
+        ws.struct_for("ATop", ws.schemas["ATop"])
+        models = ws.models_header()
+        self.assertLess(models.index("struct ZInner"), models.index("struct ATop"))
 
 
 def command(cmd: str, params: dict, required: list[str]) -> dict:

@@ -14,7 +14,7 @@ KalshiClient::get_live_data_by_milestone(std::string_view milestone_id,
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("include_player_stats", params.include_player_stats);
 	Result<GetLiveDataResponse> response = detail::decode<GetLiveDataResponse>(Impl::send(
 		impl_.get(), HttpMethod::GET, std::move(query).str(), {}, "get_live_data_by_milestone"));
@@ -31,7 +31,7 @@ Result<LiveData> KalshiClient::get_live_data(std::string_view type, std::string_
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("include_player_stats", params.include_player_stats);
 	Result<GetLiveDataResponse> response = detail::decode<GetLiveDataResponse>(
 		Impl::send(impl_.get(), HttpMethod::GET, std::move(query).str(), {}, "get_live_data"));
@@ -77,7 +77,7 @@ Result<EventLiveData> KalshiClient::get_event_live_data(std::string_view event_t
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("range", params.range);
 	Result<GetEventLiveDataResponse> response = detail::decode<GetEventLiveDataResponse>(Impl::send(
 		impl_.get(), HttpMethod::GET, std::move(query).str(), {}, "get_event_live_data"));
@@ -96,7 +96,7 @@ KalshiClient::get_weather_index(std::string_view city, const GetWeatherIndexPara
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("from", params.from);
 	query.add("to", params.to);
 	query.add("last_sec", params.last_sec);

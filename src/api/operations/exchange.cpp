@@ -7,8 +7,8 @@
 namespace kalshi {
 
 Result<ExchangeStatus> KalshiClient::get_exchange_status() {
-	return detail::decode<ExchangeStatus>(Impl::send(
-		impl_.get(), HttpMethod::GET, std::string{"/exchange/status"}, {}, "get_exchange_status"));
+	return detail::decode<ExchangeStatus>(
+		Impl::send(impl_.get(), HttpMethod::GET, "/exchange/status", {}, "get_exchange_status"));
 }
 
 Result<std::vector<SeriesFeeChange>>
@@ -26,9 +26,9 @@ KalshiClient::get_series_fee_changes(const GetSeriesFeeChangesParams& params) {
 }
 
 Result<Schedule> KalshiClient::get_exchange_schedule() {
-	Result<GetExchangeScheduleResponse> response = detail::decode<GetExchangeScheduleResponse>(
-		Impl::send(impl_.get(), HttpMethod::GET, std::string{"/exchange/schedule"}, {},
-				   "get_exchange_schedule"));
+	Result<GetExchangeScheduleResponse> response =
+		detail::decode<GetExchangeScheduleResponse>(Impl::send(
+			impl_.get(), HttpMethod::GET, "/exchange/schedule", {}, "get_exchange_schedule"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
 	}
@@ -37,7 +37,7 @@ Result<Schedule> KalshiClient::get_exchange_schedule() {
 
 Result<std::string> KalshiClient::get_user_data_timestamp() {
 	Result<GetUserDataTimestampResponse> response = detail::decode<GetUserDataTimestampResponse>(
-		Impl::send(impl_.get(), HttpMethod::GET, std::string{"/exchange/user_data_timestamp"}, {},
+		Impl::send(impl_.get(), HttpMethod::GET, "/exchange/user_data_timestamp", {},
 				   "get_user_data_timestamp"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));

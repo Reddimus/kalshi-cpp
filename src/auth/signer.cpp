@@ -219,6 +219,9 @@ Result<Signer> Signer::from_pem(std::string_view api_key_id, std::string_view pe
 					  "API key ID must contain only printable ASCII without spaces"});
 		}
 	}
+	if (pem_key.empty()) {
+		return std::unexpected(Error{ErrorCode::InvalidKey, "PEM key must not be empty"});
+	}
 	if (pem_key.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
 		return std::unexpected(
 			Error{ErrorCode::InvalidKey, "PEM key exceeds OpenSSL's buffer limit"});
@@ -278,6 +281,10 @@ Result<Signer> Signer::from_pem_file(std::string_view api_key_id, std::string_vi
 	// The path string, the buffer, and from_pem() allocate; the catch blocks
 	// turn std::bad_alloc into an error. See the innermost one for its limit.
 	try {
+		if (file_path.empty() || file_path.find('\0') != std::string_view::npos) {
+			return std::unexpected(Error{
+				ErrorCode::InvalidKey, "Key file path must be non-empty and contain no NUL bytes"});
+		}
 		const std::string path{file_path};
 		const KeyFile file{path.c_str()};
 		if (!file.is_open()) {

@@ -14,10 +14,12 @@ CLANG_FORMAT_MAJOR := 18
 # tools/cpp_auto_audit.py audits the same suffixes.
 CPP_SOURCES = git ls-files -z --cached --others --exclude-standard \
 	'*.cpp' '*.hpp' '*.h' '*.ipp' '*.inl' '*.cc' '*.cxx' '*.hh' '*.hxx' | \
-	xargs -0 sh -c 'for f; do [ -e "$$f" ] && printf "%s\0" "$$f"; done' _
+	xargs -0 sh -c 'for f; do [ -e "$$f" ] && printf "%s\0" "$$f" || true; done' _
 
 .PHONY: all configure build debug test sanitize tsan tidy bench consumers codegen docs lint lint-docs \
-	format pre-commit install-hooks coverage clean help
+	format pre-commit install-hooks coverage clean help check-clang-format
+
+.DEFAULT_GOAL := all
 
 all: build
 
@@ -55,17 +57,30 @@ consumers:
 
 # Needs Doxygen. Opens at build-docs/html/index.html.
 docs:
-	KALSHI_VERSION=$$(./tools/project_version.sh) doxygen Doxyfile
+	@ver=$$(./tools/project_version.sh); \
+		major=$${ver%%.*}; \
+		rest=$${ver#*.}; \
+		minor=$${rest%%.*}; \
+		patch=$${rest#*.}; \
+		mkdir -p build-docs/include/kalshi; \
+		sed -e "s/@PROJECT_VERSION@/$$ver/g" \
+			-e "s/@PROJECT_VERSION_MAJOR@/$$major/g" \
+			-e "s/@PROJECT_VERSION_MINOR@/$$minor/g" \
+			-e "s/@PROJECT_VERSION_PATCH@/$$patch/g" \
+			include/kalshi/version.hpp.in > build-docs/include/kalshi/version.hpp; \
+		KALSHI_VERSION="$$ver" doxygen Doxyfile
 
 # Needs PyYAML and clang-format 18.
 codegen:
 	CLANG_FORMAT="$(CLANG_FORMAT)" $(PYTHON) tools/codegen/generate.py
 
-lint:
+check-clang-format:
 	@test -n "$(CLANG_FORMAT)" || { echo "clang-format $(CLANG_FORMAT_MAJOR) is required"; exit 1; }
 	@major=$$($(CLANG_FORMAT) --version | sed -E 's/.*version ([0-9]+).*/\1/'); \
 		test "$$major" = "$(CLANG_FORMAT_MAJOR)" || \
 		{ echo "clang-format $(CLANG_FORMAT_MAJOR) is required; found $$major"; exit 1; }
+
+lint: check-clang-format
 	$(CPP_SOURCES) | xargs -0 $(CLANG_FORMAT) --dry-run --Werror
 	$(PYTHON) tools/cpp_auto_audit.py
 	$(PYTHON) tools/test_cpp_auto_audit.py
@@ -78,7 +93,7 @@ lint:
 lint-docs:
 	markdownlint-cli2
 
-format:
+format: check-clang-format
 	$(CPP_SOURCES) | xargs -0 $(CLANG_FORMAT) -i
 
 pre-commit: format lint

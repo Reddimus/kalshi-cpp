@@ -258,9 +258,9 @@ TEST(OperationRoutes, GetEventForecastPercentilesHistory) {
 	const Result<std::vector<ForecastPercentilesPoint>> result =
 		client.get_event_forecast_percentiles_history("p0", "p1",
 													  GetEventForecastPercentilesHistoryParams{});
-	EXPECT_TRUE(result.has_value());
-	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/series/p0/events/p1/forecast_percentile_history");
+	ASSERT_FALSE(result.has_value());
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_EQ(transport->calls, 0);
 }
 
 TEST(OperationRoutes, GetOrders) {
@@ -330,9 +330,9 @@ TEST(OperationRoutes, BatchCreateOrdersV2) {
 	kalshi::KalshiClient client(transport);
 	const Result<std::vector<BatchCreateOrdersV2ResponseOrdersItem>> result =
 		client.batch_create_orders(BatchCreateOrdersV2Request{});
-	EXPECT_TRUE(result.has_value());
-	EXPECT_EQ(transport->method, kalshi::HttpMethod::POST);
-	EXPECT_EQ(route(transport->target), "/portfolio/events/orders/batched");
+	ASSERT_FALSE(result.has_value());
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_EQ(transport->calls, 0);
 }
 
 TEST(OperationRoutes, BatchCancelOrdersV2) {
@@ -341,9 +341,9 @@ TEST(OperationRoutes, BatchCancelOrdersV2) {
 	kalshi::KalshiClient client(transport);
 	const Result<std::vector<BatchCancelOrdersV2ResponseOrdersItem>> result =
 		client.batch_cancel_orders(BatchCancelOrdersV2Request{});
-	EXPECT_TRUE(result.has_value());
-	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/portfolio/events/orders/batched");
+	ASSERT_FALSE(result.has_value());
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_EQ(transport->calls, 0);
 }
 
 TEST(OperationRoutes, CreateOrderWithExitTrigger) {
@@ -406,9 +406,9 @@ TEST(OperationRoutes, CreateOrderGroup) {
 	kalshi::KalshiClient client(transport);
 	const Result<CreateOrderGroupResponse> result =
 		client.create_order_group(CreateOrderGroupRequest{});
-	EXPECT_TRUE(result.has_value());
-	EXPECT_EQ(transport->method, kalshi::HttpMethod::POST);
-	EXPECT_EQ(route(transport->target), "/portfolio/order_groups/create");
+	ASSERT_FALSE(result.has_value());
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_EQ(transport->calls, 0);
 }
 
 TEST(OperationRoutes, GetOrderGroup) {
@@ -458,9 +458,9 @@ TEST(OperationRoutes, UpdateOrderGroupLimit) {
 	kalshi::KalshiClient client(transport);
 	const Result<void> result = client.update_order_group_limit(
 		"p0", UpdateOrderGroupLimitRequest{}, UpdateOrderGroupLimitParams{});
-	EXPECT_TRUE(result.has_value());
-	EXPECT_EQ(transport->method, kalshi::HttpMethod::PUT);
-	EXPECT_EQ(route(transport->target), "/portfolio/order_groups/p0/limit");
+	ASSERT_FALSE(result.has_value());
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_EQ(transport->calls, 0);
 }
 
 TEST(OperationRoutes, GetBalance) {
@@ -1071,9 +1071,9 @@ TEST(OperationRoutes, GetLiveDatas) {
 		std::make_shared<kalshi::test::RecordingTransport>();
 	kalshi::KalshiClient client(transport);
 	const Result<std::vector<LiveData>> result = client.get_live_datas(GetLiveDatasParams{});
-	EXPECT_TRUE(result.has_value());
-	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/live_data/batch");
+	ASSERT_FALSE(result.has_value());
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_EQ(transport->calls, 0);
 }
 
 TEST(OperationRoutes, GetGameStats) {
@@ -1273,9 +1273,9 @@ TEST(OperationRoutes, CreateMarketInMultivariateEventCollection) {
 	const Result<CreateMarketInMultivariateEventCollectionResponse> result =
 		client.create_market_in_multivariate_event_collection(
 			"p0", CreateMarketInMultivariateEventCollectionRequest{});
-	EXPECT_TRUE(result.has_value());
-	EXPECT_EQ(transport->method, kalshi::HttpMethod::POST);
-	EXPECT_EQ(route(transport->target), "/multivariate_event_collections/p0");
+	ASSERT_FALSE(result.has_value());
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_EQ(transport->calls, 0);
 }
 
 TEST(OperationRoutes, GetMultivariateEventCollections) {

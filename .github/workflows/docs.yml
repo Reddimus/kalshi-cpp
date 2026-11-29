@@ -10,6 +10,8 @@ on:
       - "docs/**"
       - "*.md"
       - "Doxyfile"
+      - "Makefile"
+      - "tools/project_version.sh"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 

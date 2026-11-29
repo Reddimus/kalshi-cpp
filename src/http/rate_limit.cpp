@@ -12,6 +12,10 @@ double non_negative(double value) noexcept {
 	return std::isfinite(value) && value > 0.0 ? value : 0.0;
 }
 
+bool is_valid_cost(double cost) noexcept {
+	return std::isfinite(cost) && cost >= 0.0;
+}
+
 } // namespace
 
 TokenBucket::TokenBucket(Config config) : config_(config), last_refill_(Clock::now()) {
@@ -30,7 +34,12 @@ void TokenBucket::refill(Clock::time_point now) const noexcept {
 }
 
 std::chrono::nanoseconds TokenBucket::wait_time_locked(double cost) const noexcept {
-	cost = non_negative(cost);
+	if (!is_valid_cost(cost)) {
+		return std::chrono::nanoseconds::max();
+	}
+	if (cost == 0.0) {
+		return std::chrono::nanoseconds::zero();
+	}
 	if (cost > config_.capacity) {
 		return std::chrono::nanoseconds::max();
 	}
@@ -49,9 +58,14 @@ std::chrono::nanoseconds TokenBucket::wait_time_locked(double cost) const noexce
 }
 
 bool TokenBucket::try_acquire(double cost) noexcept {
+	if (!is_valid_cost(cost)) {
+		return false;
+	}
+	if (cost == 0.0) {
+		return true;
+	}
 	const std::scoped_lock lock(mutex_);
 	refill(Clock::now());
-	cost = non_negative(cost);
 	if (cost > config_.capacity || tokens_ < cost) {
 		return false;
 	}
@@ -60,6 +74,12 @@ bool TokenBucket::try_acquire(double cost) noexcept {
 }
 
 bool TokenBucket::acquire_for(double cost, std::chrono::nanoseconds max_wait) {
+	if (!is_valid_cost(cost)) {
+		return false;
+	}
+	if (cost == 0.0) {
+		return max_wait >= std::chrono::nanoseconds::zero();
+	}
 	std::chrono::nanoseconds wait{};
 	{
 		const std::scoped_lock lock(mutex_);
@@ -70,7 +90,7 @@ bool TokenBucket::acquire_for(double cost, std::chrono::nanoseconds max_wait) {
 		}
 		// Reserve now, possibly driving the balance negative, so later callers
 		// wait behind this one instead of racing it for refilled tokens.
-		tokens_ -= non_negative(cost);
+		tokens_ -= cost;
 	}
 	if (wait > std::chrono::nanoseconds::zero()) {
 		std::this_thread::sleep_for(wait);

@@ -1074,3 +1074,34 @@ TEST_F(WsClient, RedirectedHandshakeDoesNotConnectOrReplayCredentials) {
 	EXPECT_FALSE(ws.is_connected());
 	EXPECT_EQ(server.connections(), 0);
 }
+
+TEST_F(WsClient, ConcurrentConnectAndDisconnectAreSafe) {
+	kalshi::WsConfig config = local(server);
+	config.auto_reconnect = false;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+
+	std::atomic<bool> go{false};
+	std::vector<std::thread> workers;
+	workers.reserve(4);
+	for (int i = 0; i < 4; ++i) {
+		const bool connector = i < 2;
+		workers.emplace_back([&, connector] {
+			while (!go.load(std::memory_order_acquire)) {
+				std::this_thread::yield();
+			}
+			for (int round = 0; round < 3; ++round) {
+				if (connector) {
+					(void)ws.connect();
+				} else {
+					ws.disconnect();
+				}
+			}
+		});
+	}
+	go.store(true, std::memory_order_release);
+	for (std::thread& worker : workers) {
+		worker.join();
+	}
+	ws.disconnect();
+	EXPECT_FALSE(ws.is_connected());
+}

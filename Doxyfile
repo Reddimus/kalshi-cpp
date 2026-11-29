@@ -14,12 +14,15 @@ INPUT                  = README.md \
                          CHANGELOG.md \
                          CONTRIBUTING.md \
                          SECURITY.md \
-                         include/kalshi
+                         include/kalshi \
+                         build-docs/include/kalshi
 FILE_PATTERNS          = *.hpp *.md
 EXCLUDE                = include/kalshi/detail
 USE_MDFILE_AS_MAINPAGE = README.md
-STRIP_FROM_PATH        = include
-STRIP_FROM_INC_PATH    = include
+STRIP_FROM_PATH        = include \
+                         build-docs/include
+STRIP_FROM_INC_PATH    = include \
+                         build-docs/include
 
 # Generated models document their fields from the spec where it does, so list
 # every member rather than hiding undocumented ones.

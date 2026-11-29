@@ -239,6 +239,17 @@ TEST(ApiSupport, RawJsonRoundTripsVerbatim) {
 	ASSERT_FALSE(glz::read<options>(market, json));
 	ASSERT_TRUE(market.custom_strike.has_value());
 	EXPECT_EQ(market.custom_strike->text, R"({"city":"NYC","levels":[1,2.5,null]})");
+
+	std::string encoded_field;
+	ASSERT_FALSE(glz::write_json(*market.custom_strike, encoded_field));
+	EXPECT_EQ(encoded_field, R"({"city":"NYC","levels":[1,2.5,null]})");
+
+	std::string encoded_market;
+	ASSERT_FALSE(glz::write_json(market, encoded_market));
+	kalshi::Market reparsed;
+	ASSERT_FALSE(glz::read<options>(reparsed, encoded_market));
+	ASSERT_TRUE(reparsed.custom_strike.has_value());
+	EXPECT_EQ(reparsed.custom_strike->text, R"({"city":"NYC","levels":[1,2.5,null]})");
 }
 
 TEST(ApiSupport, EncodedBodiesOmitUnsetOptionalsAndKeepSpecOrder) {
@@ -703,7 +714,7 @@ TEST(ApiSupport, ForecastHistoryValidatesPeriodIntervalAndPercentiles) {
 	EXPECT_FALSE(valid_with(forecast, [](Forecast& p) { p.percentiles = {-1}; }));
 	EXPECT_FALSE(valid_with(forecast, [](Forecast& p) { p.percentiles = {10000}; }));
 	EXPECT_FALSE(valid_with(forecast, [](Forecast& p) { p.percentiles = {5000, 10000}; }));
-	EXPECT_TRUE(valid_with(forecast, [](Forecast& p) { p.percentiles = {}; }));
+	EXPECT_FALSE(valid_with(forecast, [](Forecast& p) { p.percentiles = {}; }));
 
 	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
 		std::make_shared<kalshi::test::RecordingTransport>();
@@ -774,4 +785,157 @@ TEST(ApiSupport, ValidationEnforcesMatchingCountsAndTargetCostRules) {
 		b.children[0].target_cost_dollars = "2.00";
 		b.target_cost_excludes_fees = true;
 	}));
+}
+
+TEST(ApiSupport, ExpandPathRejectsUnclosedBrace) {
+	const kalshi::Result<std::string> path =
+		kalshi::detail::expand_path("/markets/{ticker", {"KXA"});
+	ASSERT_FALSE(path.has_value());
+	EXPECT_EQ(path.error().code, kalshi::ErrorCode::InvalidRequest);
+}
+
+TEST(ApiSupport, ValidationEnforcesRequiredArraysAndOptionalEmptyAllocations) {
+	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
+		std::make_shared<kalshi::test::RecordingTransport>();
+	kalshi::KalshiClient client(transport);
+
+	const kalshi::CreateOrderV2Request valid_order{
+		.ticker = "KXA",
+		.side = kalshi::BookSide::Bid,
+		.count = "1.00",
+		.price = "0.50",
+		.time_in_force = kalshi::TimeInForce::GoodTillCanceled,
+		.self_trade_prevention_type = kalshi::SelfTradePreventionType::TakerAtCross};
+
+	const kalshi::Result<std::vector<kalshi::BatchCreateOrdersV2ResponseOrdersItem>>
+		empty_batch_create = client.batch_create_orders(kalshi::BatchCreateOrdersV2Request{});
+	ASSERT_FALSE(empty_batch_create.has_value());
+	EXPECT_EQ(empty_batch_create.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_TRUE(
+		client.batch_create_orders(kalshi::BatchCreateOrdersV2Request{.orders = {valid_order}})
+			.has_value());
+
+	const kalshi::Result<std::vector<kalshi::BatchCancelOrdersV2ResponseOrdersItem>>
+		empty_batch_cancel = client.batch_cancel_orders(kalshi::BatchCancelOrdersV2Request{});
+	ASSERT_FALSE(empty_batch_cancel.has_value());
+	EXPECT_EQ(empty_batch_cancel.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_TRUE(client
+					.batch_cancel_orders(
+						kalshi::BatchCancelOrdersV2Request{.orders = {{.order_id = "ord-1"}}})
+					.has_value());
+
+	const kalshi::Result<kalshi::CreateMarketInMultivariateEventCollectionResponse> empty_mve =
+		client.create_market_in_multivariate_event_collection(
+			"COL-1", kalshi::CreateMarketInMultivariateEventCollectionRequest{});
+	ASSERT_FALSE(empty_mve.has_value());
+	EXPECT_EQ(empty_mve.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_TRUE(client
+					.create_market_in_multivariate_event_collection(
+						"COL-1",
+						kalshi::CreateMarketInMultivariateEventCollectionRequest{
+							.selected_markets = {{.market_ticker = "KXA",
+												  .event_ticker = "EVT-1",
+												  .side = kalshi::Side::Yes}}})
+					.has_value());
+
+	const kalshi::Result<std::vector<kalshi::LiveData>> empty_live_datas =
+		client.get_live_datas(kalshi::GetLiveDatasParams{});
+	ASSERT_FALSE(empty_live_datas.has_value());
+	EXPECT_EQ(empty_live_datas.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_TRUE(
+		client.get_live_datas(kalshi::GetLiveDatasParams{.milestone_ids = {"ms-1"}}).has_value());
+
+	const kalshi::Result<std::vector<kalshi::ForecastPercentilesPoint>> empty_percentiles =
+		client.get_event_forecast_percentiles_history(
+			"SER-1", "EVT-1",
+			kalshi::GetEventForecastPercentilesHistoryParams{
+				.percentiles = {}, .start_ts = 1, .end_ts = 2, .period_interval = 60});
+	ASSERT_FALSE(empty_percentiles.has_value());
+	EXPECT_EQ(empty_percentiles.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_TRUE(
+		client
+			.get_event_forecast_percentiles_history(
+				"SER-1", "EVT-1",
+				kalshi::GetEventForecastPercentilesHistoryParams{
+					.percentiles = {5000}, .start_ts = 1, .end_ts = 2, .period_interval = 60})
+			.has_value());
+
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::SetTargetBalanceAllocationRequest{}));
+	EXPECT_EQ(transport->calls, 5);
+}
+
+TEST(ApiSupport, ValidationEnforcesOrderGroupApiKeyEventAndBlockTradeRules) {
+	// Order group limits require at least one of contracts_limit or contracts_limit_fp.
+	EXPECT_FALSE(kalshi::detail::validate(kalshi::CreateOrderGroupRequest{}));
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::CreateOrderGroupRequest{.contracts_limit = 5}));
+	EXPECT_TRUE(
+		kalshi::detail::validate(kalshi::CreateOrderGroupRequest{.contracts_limit_fp = "5.00"}));
+
+	EXPECT_FALSE(kalshi::detail::validate(kalshi::UpdateOrderGroupLimitRequest{}));
+	EXPECT_TRUE(
+		kalshi::detail::validate(kalshi::UpdateOrderGroupLimitRequest{.contracts_limit = 5}));
+	EXPECT_TRUE(kalshi::detail::validate(
+		kalshi::UpdateOrderGroupLimitRequest{.contracts_limit_fp = "5.00"}));
+
+	// Block trade proposals allow at most one of subtrader_id or subaccount.
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::AcceptBlockTradeProposalRequest{}));
+	EXPECT_TRUE(
+		kalshi::detail::validate(kalshi::AcceptBlockTradeProposalRequest{.subtrader_id = "s-1"}));
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::AcceptBlockTradeProposalRequest{.subaccount = 1}));
+	EXPECT_FALSE(kalshi::detail::validate(
+		kalshi::AcceptBlockTradeProposalRequest{.subtrader_id = "s-1", .subaccount = 1}));
+
+	// CreateApiKeyRequest & GenerateApiKeyRequest: subaccount XOR fcm_subtrader_id; Write needs
+	// Read.
+	const kalshi::CreateApiKeyRequest create_key{.name = "key", .public_key = "pem"};
+	EXPECT_TRUE(kalshi::detail::validate(create_key));
+	EXPECT_TRUE(valid_with(create_key, [](kalshi::CreateApiKeyRequest& r) { r.subaccount = 1; }));
+	EXPECT_TRUE(valid_with(create_key,
+						   [](kalshi::CreateApiKeyRequest& r) { r.fcm_subtrader_id = "fcm-1"; }));
+	EXPECT_FALSE(valid_with(create_key, [](kalshi::CreateApiKeyRequest& r) {
+		r.subaccount = 1;
+		r.fcm_subtrader_id = "fcm-1";
+	}));
+	EXPECT_FALSE(valid_with(create_key, [](kalshi::CreateApiKeyRequest& r) {
+		r.scopes = {kalshi::ApiKeyScope::Write};
+	}));
+	EXPECT_TRUE(valid_with(create_key, [](kalshi::CreateApiKeyRequest& r) {
+		r.scopes = {kalshi::ApiKeyScope::Read};
+	}));
+	EXPECT_TRUE(valid_with(create_key, [](kalshi::CreateApiKeyRequest& r) {
+		r.scopes = {kalshi::ApiKeyScope::Read, kalshi::ApiKeyScope::Write};
+	}));
+
+	const kalshi::GenerateApiKeyRequest generate_key{.name = "key"};
+	EXPECT_TRUE(kalshi::detail::validate(generate_key));
+	EXPECT_TRUE(
+		valid_with(generate_key, [](kalshi::GenerateApiKeyRequest& r) { r.subaccount = 1; }));
+	EXPECT_TRUE(valid_with(generate_key,
+						   [](kalshi::GenerateApiKeyRequest& r) { r.fcm_subtrader_id = "fcm-1"; }));
+	EXPECT_FALSE(valid_with(generate_key, [](kalshi::GenerateApiKeyRequest& r) {
+		r.subaccount = 1;
+		r.fcm_subtrader_id = "fcm-1";
+	}));
+	EXPECT_FALSE(valid_with(generate_key, [](kalshi::GenerateApiKeyRequest& r) {
+		r.scopes = {kalshi::ApiKeyScope::Write};
+	}));
+	EXPECT_TRUE(valid_with(generate_key, [](kalshi::GenerateApiKeyRequest& r) {
+		r.scopes = {kalshi::ApiKeyScope::Read, kalshi::ApiKeyScope::Write};
+	}));
+
+	// GetMultivariateEventsParams: at most one of series_ticker or collection_ticker.
+	EXPECT_TRUE(
+		kalshi::detail::validate(kalshi::GetMultivariateEventsParams{.series_ticker = "SER"}));
+	EXPECT_TRUE(
+		kalshi::detail::validate(kalshi::GetMultivariateEventsParams{.collection_ticker = "COL"}));
+	EXPECT_FALSE(kalshi::detail::validate(
+		kalshi::GetMultivariateEventsParams{.series_ticker = "SER", .collection_ticker = "COL"}));
+
+	// GetEventParams: exclude_markets cannot be combined with with_nested_markets.
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::GetEventParams{.exclude_markets = true}));
+	EXPECT_TRUE(kalshi::detail::validate(
+		kalshi::GetEventParams{.exclude_markets = true, .with_nested_markets = false}));
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::GetEventParams{.with_nested_markets = true}));
+	EXPECT_FALSE(kalshi::detail::validate(
+		kalshi::GetEventParams{.exclude_markets = true, .with_nested_markets = true}));
 }

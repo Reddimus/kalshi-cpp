@@ -23,8 +23,7 @@ target_include_directories(kalshi_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/src/api
     ${PROJECT_SOURCE_DIR}/src/ws)
 target_link_libraries(kalshi_tests PRIVATE
-    kalshi::kalshi glaze::glaze OpenSSL::Crypto ${KALSHI_WEBSOCKETS_TARGET} GTest::gtest_main
-    GTest::gmock)
+    kalshi::kalshi glaze::glaze OpenSSL::Crypto ${KALSHI_WEBSOCKETS_TARGET} GTest::gtest_main)
 kalshi_configure_target(kalshi_tests)
 if(WIN32)
     # The WebSocket test server includes <libwebsockets.h>, which pulls in <windows.h>.
@@ -52,7 +51,8 @@ if(TARGET kalshi_allocation_counter)
         target_compile_definitions(kalshi_allocation_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     kalshi_configure_target(kalshi_allocation_tests)
-    gtest_discover_tests(kalshi_allocation_tests DISCOVERY_MODE PRE_TEST)
+    gtest_discover_tests(kalshi_allocation_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
+        PROPERTIES TIMEOUT 30)
 endif()
 
 # Coarse throughput guard: fails only on order-of-magnitude regressions.
@@ -65,6 +65,7 @@ kalshi_configure_target(kalshi_parse_benchmark)
 if(KALSHI_ENABLE_SANITIZERS OR KALSHI_ENABLE_THREAD_SANITIZER OR KALSHI_ENABLE_COVERAGE)
     add_test(NAME kalshi_parse_benchmark COMMAND kalshi_parse_benchmark --no-timing)
 else()
-    add_test(NAME kalshi_parse_benchmark COMMAND kalshi_parse_benchmark)
+    add_test(NAME kalshi_parse_benchmark COMMAND kalshi_parse_benchmark
+        $<$<CONFIG:Debug>:--no-timing>)
 endif()
 set_tests_properties(kalshi_parse_benchmark PROPERTIES TIMEOUT 30)

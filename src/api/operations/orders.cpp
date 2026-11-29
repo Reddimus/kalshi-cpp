@@ -74,7 +74,7 @@ Result<CreateOrderV2Response> KalshiClient::create_order(const CreateOrderV2Requ
 		return std::unexpected(std::move(valid.error()));
 	}
 	return detail::decode<CreateOrderV2Response>(Impl::send(impl_.get(), HttpMethod::POST,
-															std::string{"/portfolio/events/orders"},
+															"/portfolio/events/orders",
 															detail::encode(body), "create_order"));
 }
 
@@ -94,7 +94,7 @@ KalshiClient::batch_create_orders(const BatchCreateOrdersV2Request& body) {
 		return std::unexpected(std::move(valid.error()));
 	}
 	Result<BatchCreateOrdersV2Response> response = detail::decode<BatchCreateOrdersV2Response>(
-		Impl::send(impl_.get(), HttpMethod::POST, std::string{"/portfolio/events/orders/batched"},
+		Impl::send(impl_.get(), HttpMethod::POST, "/portfolio/events/orders/batched",
 				   detail::encode(body), "batch_create_orders"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
@@ -108,7 +108,7 @@ KalshiClient::batch_cancel_orders(const BatchCancelOrdersV2Request& body) {
 		return std::unexpected(std::move(valid.error()));
 	}
 	Result<BatchCancelOrdersV2Response> response = detail::decode<BatchCancelOrdersV2Response>(
-		Impl::send(impl_.get(), HttpMethod::DEL, std::string{"/portfolio/events/orders/batched"},
+		Impl::send(impl_.get(), HttpMethod::DEL, "/portfolio/events/orders/batched",
 				   detail::encode(body), "batch_cancel_orders"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
@@ -121,9 +121,9 @@ KalshiClient::create_order_with_exit_trigger(const CreateOrderWithExitTriggerReq
 	if (Result<void> valid = detail::validate(body); !valid) {
 		return std::unexpected(std::move(valid.error()));
 	}
-	return detail::decode<CreateOrderV2Response>(Impl::send(
-		impl_.get(), HttpMethod::POST, std::string{"/portfolio/events/orders/with_exit_trigger"},
-		detail::encode(body), "create_order_with_exit_trigger"));
+	return detail::decode<CreateOrderV2Response>(
+		Impl::send(impl_.get(), HttpMethod::POST, "/portfolio/events/orders/with_exit_trigger",
+				   detail::encode(body), "create_order_with_exit_trigger"));
 }
 
 Result<CancelOrderV2Response> KalshiClient::cancel_order(std::string_view order_id,
@@ -136,7 +136,7 @@ Result<CancelOrderV2Response> KalshiClient::cancel_order(std::string_view order_
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("subaccount", params.subaccount);
 	query.add("exchange_index", params.exchange_index);
 	query.add("market_ticker", params.market_ticker);
@@ -158,7 +158,7 @@ Result<AmendOrderV2Response> KalshiClient::amend_order(std::string_view order_id
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("subaccount", params.subaccount);
 	return detail::decode<AmendOrderV2Response>(Impl::send(impl_.get(), HttpMethod::POST,
 														   std::move(query).str(),
@@ -179,7 +179,7 @@ Result<DecreaseOrderV2Response> KalshiClient::decrease_order(std::string_view or
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("subaccount", params.subaccount);
 	return detail::decode<DecreaseOrderV2Response>(
 		Impl::send(impl_.get(), HttpMethod::POST, std::move(query).str(), detail::encode(body),

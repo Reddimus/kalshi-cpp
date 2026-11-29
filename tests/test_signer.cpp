@@ -173,6 +173,10 @@ TEST(HttpSigningPath, RequestUrlUsesTheSameNormalizedJoin) {
 	EXPECT_EQ(kalshi::detail::request_url("https://example.test/trade-api/v2/",
 										  "/portfolio/orders?limit=5"),
 			  "https://example.test/trade-api/v2/portfolio/orders?limit=5");
+	EXPECT_EQ(kalshi::detail::request_url("https://example.test/trade-api/v2", "?limit=5"),
+			  "https://example.test/trade-api/v2?limit=5");
+	EXPECT_EQ(kalshi::detail::request_url("https://example.test/trade-api/v2", "#frag"),
+			  "https://example.test/trade-api/v2#frag");
 }
 
 TEST(HttpSigningPath, WebSocketCallSitePassesAnEmptyBaseUrl) {
@@ -636,3 +640,19 @@ TEST(SignerKeyFile, FilesWhoseReadsFailAreErrorsNotExceptions) {
 		<< signer.error().message;
 }
 #endif
+
+TEST(Signer, RejectsEmptyPemAndEmptyOrNullFilePaths) {
+	const kalshi::Result<kalshi::Signer> empty_pem =
+		kalshi::Signer::from_pem("key", std::string_view{});
+	ASSERT_FALSE(empty_pem.has_value());
+	EXPECT_EQ(empty_pem.error().code, kalshi::ErrorCode::InvalidKey);
+
+	const kalshi::Result<kalshi::Signer> empty_path = kalshi::Signer::from_pem_file("key", "");
+	ASSERT_FALSE(empty_path.has_value());
+	EXPECT_EQ(empty_path.error().code, kalshi::ErrorCode::InvalidKey);
+
+	const kalshi::Result<kalshi::Signer> embedded_nul =
+		kalshi::Signer::from_pem_file("key", std::string("a\0b", 3));
+	ASSERT_FALSE(embedded_nul.has_value());
+	EXPECT_EQ(embedded_nul.error().code, kalshi::ErrorCode::InvalidKey);
+}

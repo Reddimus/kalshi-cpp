@@ -35,8 +35,7 @@ Result<GetOrdersResponse> KalshiClient::get_fcm_orders(const GetFcmOrdersParams&
 
 Result<std::vector<FCMSubtrader>> KalshiClient::get_fcm_subtraders() {
 	Result<ListFCMSubtradersResponse> response = detail::decode<ListFCMSubtradersResponse>(
-		Impl::send(impl_.get(), HttpMethod::GET, std::string{"/fcm/subtraders"}, {},
-				   "get_fcm_subtraders"));
+		Impl::send(impl_.get(), HttpMethod::GET, "/fcm/subtraders", {}, "get_fcm_subtraders"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
 	}
@@ -48,8 +47,8 @@ Result<std::string> KalshiClient::create_fcm_subtrader(const CreateFCMSubtraderR
 		return std::unexpected(std::move(valid.error()));
 	}
 	Result<CreateFCMSubtraderResponse> response = detail::decode<CreateFCMSubtraderResponse>(
-		Impl::send(impl_.get(), HttpMethod::POST, std::string{"/fcm/subtraders"},
-				   detail::encode(body), "create_fcm_subtrader"));
+		Impl::send(impl_.get(), HttpMethod::POST, "/fcm/subtraders", detail::encode(body),
+				   "create_fcm_subtrader"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
 	}
@@ -70,9 +69,9 @@ Result<void> KalshiClient::update_fcm_event_contract_daily_cap(
 	if (Result<void> valid = detail::validate(body); !valid) {
 		return std::unexpected(std::move(valid.error()));
 	}
-	return detail::expect_success(Impl::send(
-		impl_.get(), HttpMethod::PUT, std::string{"/fcm/subtraders/event_contract_daily_cap"},
-		detail::encode(body), "update_fcm_event_contract_daily_cap"));
+	return detail::expect_success(
+		Impl::send(impl_.get(), HttpMethod::PUT, "/fcm/subtraders/event_contract_daily_cap",
+				   detail::encode(body), "update_fcm_event_contract_daily_cap"));
 }
 
 Result<void> KalshiClient::delete_fcm_event_contract_daily_cap(
@@ -109,9 +108,9 @@ Result<std::vector<std::string>> KalshiClient::update_fcm_subtrader_blocked_cate
 		return std::unexpected(std::move(valid.error()));
 	}
 	Result<UpdateFCMSubtraderBlockedCategoriesResponse> response =
-		detail::decode<UpdateFCMSubtraderBlockedCategoriesResponse>(Impl::send(
-			impl_.get(), HttpMethod::PUT, std::string{"/fcm/subtraders/blocked_categories"},
-			detail::encode(body), "update_fcm_subtrader_blocked_categories"));
+		detail::decode<UpdateFCMSubtraderBlockedCategoriesResponse>(
+			Impl::send(impl_.get(), HttpMethod::PUT, "/fcm/subtraders/blocked_categories",
+					   detail::encode(body), "update_fcm_subtrader_blocked_categories"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
 	}
@@ -141,7 +140,7 @@ KalshiClient::create_fcm_position_transfer(const CreateFCMPositionTransferReques
 	}
 	Result<CreateFCMPositionTransferResponse> response =
 		detail::decode<CreateFCMPositionTransferResponse>(
-			Impl::send(impl_.get(), HttpMethod::POST, std::string{"/fcm/positions/transfers"},
+			Impl::send(impl_.get(), HttpMethod::POST, "/fcm/positions/transfers",
 					   detail::encode(body), "create_fcm_position_transfer"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));

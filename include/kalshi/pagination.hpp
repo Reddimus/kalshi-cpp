@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -23,6 +24,33 @@ inline std::string take_page_cursor(std::string& cursor) {
 inline std::string take_page_cursor(std::optional<std::string>& cursor) {
 	return std::move(cursor).value_or("");
 }
+
+template <class Items>
+struct PageItems {
+	using value_type = typename Items::value_type;
+
+	static void append(std::vector<value_type>& all, Items& batch) {
+		if constexpr (std::is_same_v<Items, std::vector<value_type>>) {
+			if (all.empty()) {
+				all = std::move(batch);
+				return;
+			}
+		}
+		all.insert(all.end(), std::make_move_iterator(batch.begin()),
+				   std::make_move_iterator(batch.end()));
+	}
+};
+
+template <class Container>
+struct PageItems<std::optional<Container>> {
+	using value_type = typename Container::value_type;
+
+	static void append(std::vector<value_type>& all, std::optional<Container>& batch) {
+		if (batch) {
+			PageItems<Container>::append(all, *batch);
+		}
+	}
+};
 
 } // namespace detail
 
@@ -42,10 +70,11 @@ inline std::string take_page_cursor(std::optional<std::string>& cursor) {
 ///         },
 ///         &kalshi::GetMarketsResponse::markets);
 template <class Fetch, class Response, class Items>
-[[nodiscard]] Result<std::vector<typename Items::value_type>>
+[[nodiscard]] Result<std::vector<typename detail::PageItems<Items>::value_type>>
 collect_pages(Fetch&& fetch, Items Response::*items,
 			  std::size_t max_pages = (std::numeric_limits<std::size_t>::max)()) {
-	std::vector<typename Items::value_type> all;
+	using Value = typename detail::PageItems<Items>::value_type;
+	std::vector<Value> all;
 	std::string cursor;
 	std::unordered_set<std::string> seen;
 	for (std::size_t page = 0; page < max_pages; ++page) {
@@ -53,9 +82,7 @@ collect_pages(Fetch&& fetch, Items Response::*items,
 		if (!response) {
 			return std::unexpected(std::move(response.error()));
 		}
-		Items& batch = (*response).*items;
-		all.insert(all.end(), std::make_move_iterator(batch.begin()),
-				   std::make_move_iterator(batch.end()));
+		detail::PageItems<Items>::append(all, (*response).*items);
 		std::string next;
 		if constexpr (requires { response->cursor; }) {
 			next = detail::take_page_cursor(response->cursor);

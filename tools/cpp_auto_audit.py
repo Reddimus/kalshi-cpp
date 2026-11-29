@@ -259,7 +259,8 @@ def lambda_initializer_allowed(
     line: str, source: str | None = None, offset: int = 0
 ) -> bool | None:
     """Return None for another initializer, otherwise apply lambda/iterator rules."""
-    equals = line.find("=")
+    declarator = DECLARATION_AUTO.search(line)
+    equals = line.find("=", declarator.end() if declarator else 0)
     if equals < 0:
         return None
     tokens = (
@@ -332,7 +333,7 @@ def lambda_initializer_allowed(
                     break
             if parentheses or following not in {None, ";", ",", ")", "}"}:
                 return False
-            return not invoked or direct_iterator_return(body, line.partition("=")[0])
+            return not invoked or direct_iterator_return(body, line[:equals])
         if token in {"(", "["} or (first_header_token and token == "<"):
             if not consume_group(token):
                 return False
@@ -344,8 +345,8 @@ def lambda_initializer_allowed(
 
 
 def iterator_callee(callee: str, declaration: str) -> bool:
-    """Whether calling ``callee``, such as ``values.begin`` or ``std::next``, yields an iterator."""
-    method = re.fullmatch(r".+\.([A-Za-z_]\w*)", callee)
+    """Whether calling ``callee``, such as ``values.begin`` or ``ptr->begin``, yields an iterator."""
+    method = re.fullmatch(r".+(?:\.|->)([A-Za-z_]\w*)", callee)
     if method is None:
         return callee in ITERATOR_FUNCTIONS
     # std::string::find returns an index, so .find counts only when the
@@ -513,22 +514,96 @@ def later_declarators_allowed(line: str, source: str | None = None, offset: int 
 STATEMENT_BOUNDARIES = {";", "{", "}"}
 
 
+def _matching_closer(tokens: list, opener_index: int) -> int | None:
+    depth = 0
+    for idx in range(opener_index, len(tokens)):
+        text = tokens[idx][0]
+        if text == "(":
+            depth += 1
+        elif text == ")":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return None
+
+
+def _case_colon_index(tokens: list, start_index: int) -> int | None:
+    paren_depth = 0
+    ternary_depth = 0
+    idx = start_index
+    while idx < len(tokens):
+        text = tokens[idx][0]
+        if text in STATEMENT_BOUNDARIES or text == "auto":
+            return None
+        if text in {"(", "["}:
+            paren_depth += 1
+        elif text in {")", "]"}:
+            paren_depth = max(paren_depth - 1, 0)
+        elif text == "?" and paren_depth == 0:
+            ternary_depth += 1
+        elif text == ":" and paren_depth == 0:
+            if (
+                idx + 1 < len(tokens)
+                and tokens[idx + 1][0] == ":"
+                and tokens[idx].end() == tokens[idx + 1].start()
+            ):
+                idx += 2
+                continue
+            if ternary_depth > 0:
+                ternary_depth -= 1
+            else:
+                return idx
+        idx += 1
+    return None
+
+
 def auto_statements(code: str, start: int, end: int) -> list[tuple[int, int]]:
     """Spans of ``code`` to audit for each ``auto`` on the line ``code[start:end]``.
 
     ``code`` has literals and comments masked. A span starts after the last
-    ``;``, ``{``, or ``}`` before its ``auto``, so ``int a = 0; auto b = f();``
-    checks ``auto b = f();``. When ``auto`` and its specifiers end the line, the
-    span runs through the line that holds the declarator.
+    statement boundary or single-statement control prefix (``;``, ``{``, ``}``,
+    ``case ...:``, ``default:``, ``else``, or parenthesized header with no
+    ``auto`` inside) before its ``auto``, so ``int a = 0; auto b = f();`` checks
+    ``auto b = f();``. When ``auto`` and its specifiers end the line, the span
+    runs through the line that holds the declarator.
     """
     tokens = [token for token in CPP_TOKEN.finditer(code, start, end) if token.lastgroup != "skip"]
     spans: dict[int, int] = {}
     statement = start
-    for index, token in enumerate(tokens):
-        if token[0] in STATEMENT_BOUNDARIES:
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        text = token[0]
+        if text in STATEMENT_BOUNDARIES:
             statement = token.end()
+            index += 1
             continue
-        if token[0] != "auto" or statement in spans:
+        if text == "default" and index + 1 < len(tokens) and tokens[index + 1][0] == ":":
+            statement = tokens[index + 1].end()
+            index += 2
+            continue
+        if text == "case":
+            colon = _case_colon_index(tokens, index + 1)
+            if colon is not None:
+                statement = tokens[colon].end()
+                index = colon + 1
+                continue
+        if text == "else" and (index + 1 >= len(tokens) or tokens[index + 1][0] != "if"):
+            statement = token.end()
+            index += 1
+            continue
+        if text in {"if", "for", "while", "switch"}:
+            paren = index + 1
+            if text == "if" and paren < len(tokens) and tokens[paren][0] == "constexpr":
+                paren += 1
+            if paren < len(tokens) and tokens[paren][0] == "(":
+                closer = _matching_closer(tokens, paren)
+                if closer is not None and all(tokens[k][0] != "auto" for k in range(paren + 1, closer)):
+                    statement = tokens[closer].end()
+                    index = closer + 1
+                    continue
+        if text != "auto" or statement in spans:
+            index += 1
             continue
         after = index + 1
         if (
@@ -548,6 +623,7 @@ def auto_statements(code: str, start: int, end: int) -> list[tuple[int, int]]:
                 span_end = len(code) if line_end < 0 else line_end
                 break
         spans[statement] = span_end
+        index += 1
     return list(spans.items())
 
 

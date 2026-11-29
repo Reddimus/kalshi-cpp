@@ -44,6 +44,8 @@ inline bool load(Levels& levels,
 			}
 			if (*count > 0) {
 				replacement[*price] = *count;
+			} else {
+				replacement.erase(*price);
 			}
 		}
 	}
@@ -82,6 +84,8 @@ public:
 		const Book* book{nullptr};
 		bool needs_snapshot{false};
 	};
+
+	void clear() noexcept { books_.clear(); }
 
 	Change consume(const kalshi::ws::Message& message) {
 		using Snapshot = kalshi::ws::Update<kalshi::ws::OrderbookSnapshot>;

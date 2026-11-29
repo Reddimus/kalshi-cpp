@@ -17,7 +17,7 @@ KalshiClient::get_event_contract_exit_triggers(std::string_view ticker,
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("subaccount", params.subaccount);
 	query.add("kind", params.kind);
 	return detail::decode<GetEventContractExitTriggersResponse>(
@@ -40,7 +40,7 @@ KalshiClient::set_event_contract_exit_trigger(std::string_view ticker,
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("subaccount", params.subaccount);
 	return detail::decode<EventContractExitTrigger>(
 		Impl::send(impl_.get(), HttpMethod::PUT, std::move(query).str(), detail::encode(body),
@@ -57,7 +57,7 @@ Result<void> KalshiClient::delete_event_contract_exit_trigger(
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("subaccount", params.subaccount);
 	query.add("kind", params.kind);
 	return detail::expect_success(Impl::send(impl_.get(), HttpMethod::DEL, std::move(query).str(),
@@ -82,8 +82,7 @@ KalshiClient::intra_exchange_instance_transfer(const IntraExchangeInstanceTransf
 	}
 	Result<IntraExchangeInstanceTransferResponse> response =
 		detail::decode<IntraExchangeInstanceTransferResponse>(
-			Impl::send(impl_.get(), HttpMethod::POST,
-					   std::string{"/portfolio/intra_exchange_instance_transfer"},
+			Impl::send(impl_.get(), HttpMethod::POST, "/portfolio/intra_exchange_instance_transfer",
 					   detail::encode(body), "intra_exchange_instance_transfer"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
@@ -126,8 +125,8 @@ Result<std::int64_t> KalshiClient::create_subaccount(const CreateSubaccountReque
 		return std::unexpected(std::move(valid.error()));
 	}
 	Result<CreateSubaccountResponse> response = detail::decode<CreateSubaccountResponse>(
-		Impl::send(impl_.get(), HttpMethod::POST, std::string{"/portfolio/subaccounts"},
-				   detail::encode(body), "create_subaccount"));
+		Impl::send(impl_.get(), HttpMethod::POST, "/portfolio/subaccounts", detail::encode(body),
+				   "create_subaccount"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
 	}
@@ -139,13 +138,13 @@ Result<void> KalshiClient::apply_subaccount_transfer(const ApplySubaccountTransf
 		return std::unexpected(std::move(valid.error()));
 	}
 	return detail::expect_success(Impl::send(impl_.get(), HttpMethod::POST,
-											 std::string{"/portfolio/subaccounts/transfer"},
+											 "/portfolio/subaccounts/transfer",
 											 detail::encode(body), "apply_subaccount_transfer"));
 }
 
 Result<std::vector<SubaccountBalance>> KalshiClient::get_subaccount_balances() {
 	Result<GetSubaccountBalancesResponse> response = detail::decode<GetSubaccountBalancesResponse>(
-		Impl::send(impl_.get(), HttpMethod::GET, std::string{"/portfolio/subaccounts/balances"}, {},
+		Impl::send(impl_.get(), HttpMethod::GET, "/portfolio/subaccounts/balances", {},
 				   "get_subaccount_balances"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
@@ -167,7 +166,7 @@ KalshiClient::get_subaccount_transfers(const GetSubaccountTransfersParams& param
 
 Result<std::vector<SubaccountNettingConfig>> KalshiClient::get_subaccount_netting() {
 	Result<GetSubaccountNettingResponse> response = detail::decode<GetSubaccountNettingResponse>(
-		Impl::send(impl_.get(), HttpMethod::GET, std::string{"/portfolio/subaccounts/netting"}, {},
+		Impl::send(impl_.get(), HttpMethod::GET, "/portfolio/subaccounts/netting", {},
 				   "get_subaccount_netting"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
@@ -177,8 +176,8 @@ Result<std::vector<SubaccountNettingConfig>> KalshiClient::get_subaccount_nettin
 
 Result<void> KalshiClient::update_subaccount_netting(const UpdateSubaccountNettingRequest& body) {
 	return detail::expect_success(Impl::send(impl_.get(), HttpMethod::PUT,
-											 std::string{"/portfolio/subaccounts/netting"},
-											 detail::encode(body), "update_subaccount_netting"));
+											 "/portfolio/subaccounts/netting", detail::encode(body),
+											 "update_subaccount_netting"));
 }
 
 Result<GetPositionsResponse> KalshiClient::get_positions(const GetPositionsParams& params) {
@@ -252,9 +251,9 @@ Result<GetWithdrawalsResponse> KalshiClient::get_withdrawals(const GetWithdrawal
 
 Result<GetPortfolioRestingOrderTotalValueResponse>
 KalshiClient::get_portfolio_resting_order_total_value() {
-	return detail::decode<GetPortfolioRestingOrderTotalValueResponse>(Impl::send(
-		impl_.get(), HttpMethod::GET, std::string{"/portfolio/summary/total_resting_order_value"},
-		{}, "get_portfolio_resting_order_total_value"));
+	return detail::decode<GetPortfolioRestingOrderTotalValueResponse>(
+		Impl::send(impl_.get(), HttpMethod::GET, "/portfolio/summary/total_resting_order_value", {},
+				   "get_portfolio_resting_order_total_value"));
 }
 
 Result<GetFillsResponse> KalshiClient::get_fills(const GetFillsParams& params) {
@@ -275,9 +274,9 @@ Result<GetFillsResponse> KalshiClient::get_fills(const GetFillsParams& params) {
 }
 
 Result<GetTargetBalanceAllocationResponse> KalshiClient::get_target_balance_allocation() {
-	return detail::decode<GetTargetBalanceAllocationResponse>(Impl::send(
-		impl_.get(), HttpMethod::GET, std::string{"/portfolio/target_balance_allocation"}, {},
-		"get_target_balance_allocation"));
+	return detail::decode<GetTargetBalanceAllocationResponse>(
+		Impl::send(impl_.get(), HttpMethod::GET, "/portfolio/target_balance_allocation", {},
+				   "get_target_balance_allocation"));
 }
 
 Result<void>
@@ -285,9 +284,9 @@ KalshiClient::set_target_balance_allocation(const SetTargetBalanceAllocationRequ
 	if (Result<void> valid = detail::validate(body); !valid) {
 		return std::unexpected(std::move(valid.error()));
 	}
-	return detail::expect_success(Impl::send(
-		impl_.get(), HttpMethod::POST, std::string{"/portfolio/target_balance_allocation"},
-		detail::encode(body), "set_target_balance_allocation"));
+	return detail::expect_success(
+		Impl::send(impl_.get(), HttpMethod::POST, "/portfolio/target_balance_allocation",
+				   detail::encode(body), "set_target_balance_allocation"));
 }
 
 } // namespace kalshi

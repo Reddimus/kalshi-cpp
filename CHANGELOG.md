@@ -13,6 +13,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Support `match_ids` on `kalshi::ws::Updated` replies for `ebattle_scores` subscription updates.
+- Support optional item containers (such as `GetStructuredTargetsResponse::structured_targets`) in `kalshi::collect_pages`, moving single-page results directly without copying.
+
+### Changed
+
+- Enforce required array bounds (`BatchCreateOrdersV2Request`, `BatchCancelOrdersV2Request`, `CreateMarketInMultivariateEventCollectionRequest`, `GetLiveDatasParams`, `GetEventForecastPercentilesHistoryParams`), order-group limit presence (`CreateOrderGroupRequest`, `UpdateOrderGroupLimitRequest`), mutually exclusive account/filter fields, `write`-requires-`read` API key scopes, and balanced path-template braces in request validation.
+- Clear moved-from inline storage in `kalshi::FixedPoint` and manage `libcurl` global initialization via shared client ownership instead of a process-exit hook.
 
 ### Fixed
 
@@ -20,6 +26,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Reject non-positive sequence numbers (`seq <= 0`) on `ok`, `error`, `unsubscribed`, and unsequenced data frames, and attach extracted `sid`/`seq` to malformed control frames.
 - Prevent `ebattle_scores` reconnect match replays from multiplying across flapping drops, switch subscription list updates to O(N + M) deduplication, skip doomed `get_snapshot` commands on terminal subscription errors, and reconcile confirmed secondary subscription lists in `on_ok`.
 - Stop the WebSocket service thread cleanly after non-reconnecting disconnects or exhausted retries, avoid spurious `Reconnecting` flicker on final failed attempts, guard `lws_context` against startup exceptions, and reject `connect_timeout <= 0`.
+- Populate `Error::http_status` when HTTP responses exceed `max_response_bytes`, reject empty PEM strings and empty or NUL-containing key paths in `Signer`, omit spurious slashes before `?` or `#` in `request_url`, strip URL fragments in `RateLimitedTransport` routing, and reject negative or non-finite costs in `TokenBucket` while allowing zero-cost acquires immediately.
+- Fix WebSocket codegen dependency ordering for nested element containers, reject multi-type unions and nullable array items, and add resync retry bounds and zero-count snapshot cleanup in `example_stream_orderbook`.
+- Generate `include/kalshi/version.hpp` during Doxygen builds and export consumer CMake dependencies cleanly.
 
 ## [0.9.10] - 2026-11-28
 
@@ -1178,9 +1187,8 @@ the 0.5 API; "Migrating from 0.5" below lists what changed.
 ### Performance
 
 - Default `-march=x86-64-v3` (2017+ baseline: AVX2, BMI2, FMA) when
-  `KALSHI_NATIVE_ARCH=OFF`. Matches the service Dockerfiles so
-  FetchContent-consumed builds produce identical codegen.
-  ([`7956824`](https://github.com/Reddimus/kalshi-cpp/commit/7956824))
+  `KALSHI_NATIVE_ARCH=OFF` so FetchContent-consumed builds produce consistent
+  codegen. ([`7956824`](https://github.com/Reddimus/kalshi-cpp/commit/7956824))
 
 ## [0.0.4] — 2026-04-15
 

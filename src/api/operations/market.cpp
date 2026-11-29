@@ -17,7 +17,7 @@ KalshiClient::get_market_candlesticks(std::string_view series_ticker, std::strin
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("start_ts", params.start_ts);
 	query.add("end_ts", params.end_ts);
 	query.add("period_interval", params.period_interval);
@@ -51,7 +51,7 @@ KalshiClient::get_market_orderbook(std::string_view ticker,
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("depth", params.depth);
 	Result<GetMarketOrderbookResponse> response =
 		detail::decode<GetMarketOrderbookResponse>(Impl::send(
@@ -84,7 +84,7 @@ Result<Series> KalshiClient::get_series(std::string_view series_ticker,
 	if (!target) {
 		return std::unexpected(std::move(target.error()));
 	}
-	detail::Query query(*target);
+	detail::Query query(std::move(*target));
 	query.add("include_volume", params.include_volume);
 	Result<GetSeriesResponse> response = detail::decode<GetSeriesResponse>(
 		Impl::send(impl_.get(), HttpMethod::GET, std::move(query).str(), {}, "get_series"));

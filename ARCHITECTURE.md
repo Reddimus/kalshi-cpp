@@ -55,8 +55,9 @@ it, so consumers need only OpenSSL, libcurl, and libwebsockets.
   `std::expected<T, kalshi::Error>`, and does not throw. `Error::code`
   distinguishes local rejection, authentication, rate limits, server errors,
   network failures, and parse failures.
-- Prices and contract counts arrive as `FixedPoint` decimal strings and convert
-  exactly to integers at a chosen scale, or fail instead of rounding.
+- Prices and contract counts arrive as fixed-point decimal strings and convert
+  through `FixedPoint` cleanly to integers at a chosen scale, or fail instead of
+  rounding.
 - Glaze reads and writes every JSON payload through compile-time reflection.
   When Kalshi sends `null` for a field its spec marks non-null, the parser
   strips null members and tries once more, but only after validating the whole
@@ -127,8 +128,9 @@ stateDiagram-v2
 ```
 
 - **Callbacks.** `on_message`, `on_error`, and `on_state_change` run on the
-  network thread. They may call any client method, including the destructor,
-  but should return quickly.
+  network thread. They may call client operations (including `subscribe`,
+  `unsubscribe`, `disconnect`, and the destructor; `connect()` returns
+  `NetworkError` if called from a callback), and should return quickly.
 - **Subscriptions.** `SubscriptionRegistry` gives each subscription a stable
   `ws::Subscription` handle while the server's `sid` changes across
   reconnects. Commands sent before the server confirms a subscription wait for
@@ -155,7 +157,7 @@ flowchart LR
     async["spec/asyncapi.yaml"] --> wsgen["tools/codegen/ws.py"]
     wsgen --> gen
     gen --> headers["include/kalshi/api.hpp<br/>models.hpp, ws_models.hpp"]
-    gen --> sources["src/api/operations/*.cpp<br/>validate.hpp, json_meta.hpp, src/ws/wire.hpp"]
+    gen --> sources["src/api/operations/*.cpp<br/>src/api/validate.hpp, src/models/json_meta.hpp, src/ws/wire.hpp"]
     gen --> tests["tests/test_operation_routes.cpp<br/>tests/test_ws_messages.cpp"]
     gen --> docs["docs/operations.md<br/>docs/channels.md"]
 ```
@@ -173,7 +175,7 @@ Result<CreateOrderV2Response> KalshiClient::create_order(const CreateOrderV2Requ
         return std::unexpected(std::move(valid.error()));
     }
     return detail::decode<CreateOrderV2Response>(Impl::send(impl_.get(), HttpMethod::POST,
-                                                            std::string{"/portfolio/events/orders"},
+                                                            "/portfolio/events/orders",
                                                             detail::encode(body), "create_order"));
 }
 ```

@@ -24,9 +24,9 @@ KalshiClient::get_incentive_programs(const GetIncentiveProgramsParams& params) {
 }
 
 Result<std::vector<IncentiveSchedule>> KalshiClient::get_incentive_schedules() {
-	Result<GetIncentiveSchedulesResponse> response = detail::decode<GetIncentiveSchedulesResponse>(
-		Impl::send(impl_.get(), HttpMethod::GET, std::string{"/incentive_schedules"}, {},
-				   "get_incentive_schedules"));
+	Result<GetIncentiveSchedulesResponse> response =
+		detail::decode<GetIncentiveSchedulesResponse>(Impl::send(
+			impl_.get(), HttpMethod::GET, "/incentive_schedules", {}, "get_incentive_schedules"));
 	if (!response) {
 		return std::unexpected(std::move(response.error()));
 	}

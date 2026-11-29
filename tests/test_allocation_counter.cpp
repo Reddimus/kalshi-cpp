@@ -99,6 +99,9 @@ TEST(AllocationCounter, TracksPeakLiveBytes) {
 		const AllocationProbe inner;
 		char* small = new char[100];
 		escape(small);
+		// Querying outer while inner is still open must report outer's true peak.
+		EXPECT_GE(outer.peak_live_bytes(), 4000U);
+		EXPECT_LT(outer.peak_live_bytes(), 8000U);
 		delete[] small;
 		// Allocators round block sizes up, but not by this much.
 		EXPECT_GE(inner.peak_live_bytes(), 100U);
@@ -107,6 +110,18 @@ TEST(AllocationCounter, TracksPeakLiveBytes) {
 	// The inner probe must not hide the outer one's earlier peak.
 	EXPECT_GE(outer.peak_live_bytes(), 4000U);
 	EXPECT_LT(outer.peak_live_bytes(), 8000U);
+}
+
+TEST(AllocationCounter, OuterProbeTracksGrowthOccurredInsideInnerProbe) {
+	const AllocationProbe outer;
+	{
+		const AllocationProbe inner;
+		char* big = new char[4000];
+		escape(big);
+		EXPECT_GE(outer.peak_live_bytes(), 4000U);
+		delete[] big;
+	}
+	EXPECT_GE(outer.peak_live_bytes(), 4000U);
 }
 
 // Peaks are net growth: freeing an older block makes room for newer ones.

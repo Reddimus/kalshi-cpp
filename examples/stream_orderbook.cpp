@@ -13,24 +13,26 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
-#include <map>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <variant>
-#include <vector>
 
 #include "common.hpp"
 #include "orderbook.hpp"
 
 namespace {
 
+static_assert(std::atomic<bool>::is_always_lock_free);
 std::atomic<bool> running{true};
 
-void stop(int /*signal*/) {
-	running = false;
+extern "C" void stop(int /*signal*/) noexcept {
+	running.store(false, std::memory_order_relaxed);
 }
+
+constexpr int kMaxResyncRetries = 3;
 
 using example::Book;
 using example::Levels;
@@ -64,12 +66,26 @@ int main(int argc, char** argv) {
 	}
 
 	example::Orderbooks books; // touched only on the client's network thread
+	std::unordered_map<std::string, int> resync_retries; // also service thread only
 	kalshi::ws::Subscription subscription;
 	kalshi::WebSocketClient ws(std::move(*signer),
 							   kalshi::WsConfig::for_environment(example::environment()));
-	ws.on_message([&books, &ws, &subscription](const kalshi::WsMessage& message) {
+	ws.on_message([&books, &resync_retries, &ws, &subscription](const kalshi::WsMessage& message) {
+		if (const kalshi::ws::Subscribed* subscribed =
+				std::get_if<kalshi::ws::Subscribed>(&message);
+			subscribed != nullptr && subscribed->subscription == subscription) {
+			books.clear();
+			resync_retries.clear();
+			return;
+		}
 		const example::Orderbooks::Change change = books.consume(message);
 		if (change.needs_snapshot) {
+			const int attempt = ++resync_retries[change.ticker];
+			if (attempt > kMaxResyncRetries) {
+				std::cerr << "Giving up resyncing " << change.ticker << " after "
+						  << kMaxResyncRetries << " consecutive invalid snapshots\n";
+				return;
+			}
 			std::cerr << "Invalid orderbook; requesting a snapshot for " << change.ticker << '\n';
 			if (const kalshi::Result<void> requested =
 					ws.request_snapshot(subscription, {std::string(change.ticker)});
@@ -77,11 +93,18 @@ int main(int argc, char** argv) {
 				std::cerr << "Snapshot request failed: " << requested.error().message << '\n';
 			}
 		} else if (change.book) {
+			resync_retries.erase(change.ticker);
 			show(change.ticker, *change.book);
 		}
 	});
-	ws.on_error(
-		[](const kalshi::WsError& error) { std::cerr << "error: " << error.message << '\n'; });
+	ws.on_error([&books, &resync_retries, &subscription](const kalshi::WsError& error) {
+		std::cerr << "error: " << error.message << '\n';
+		if (error.subscription && *error.subscription == subscription && error.code == 0 &&
+			!error.id && error.seq) {
+			books.clear();
+			resync_retries.clear();
+		}
+	});
 	ws.on_state_change([](kalshi::WsState state) {
 		std::cerr << "connection: " << kalshi::to_string(state) << '\n';
 	});
@@ -99,7 +122,7 @@ int main(int argc, char** argv) {
 	}
 
 	std::signal(SIGINT, stop);
-	while (running) {
+	while (running.load(std::memory_order_relaxed)) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	}
 	ws.disconnect();

@@ -51,4 +51,14 @@ TEST(FixedPoint, AMovedFromValueFailsToConvert) {
 	// NOLINTEND(bugprone-use-after-move)
 	ASSERT_FALSE(converted.has_value());
 	EXPECT_EQ(converted.error().code, kalshi::ErrorCode::InvalidRequest);
+
+	// Small strings live in SSO buffers; move must still clear them.
+	kalshi::FixedPoint short_val = kalshi::FixedPoint::parse("0.50").value();
+	kalshi::FixedPoint target = kalshi::FixedPoint::parse("1.25").value();
+	target = std::move(short_val);
+	EXPECT_EQ(target.wire(), "0.50");
+	// NOLINTBEGIN(bugprone-use-after-move): moved-from must stay empty
+	EXPECT_TRUE(short_val.wire().empty());
+	EXPECT_FALSE(short_val.scaled_integer(2).has_value());
+	// NOLINTEND(bugprone-use-after-move)
 }

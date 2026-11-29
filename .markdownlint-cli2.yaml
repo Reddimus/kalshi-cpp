@@ -13,6 +13,8 @@ globs:
 ignores:
   - "**/build*/**"
   - "**/_deps/**"
+  - ".venv/**"
+  - "vcpkg_installed/**"
   - ".git/**"
   # GitHub renders this template inside a PR body that already has a title.
   - ".github/pull_request_template.md"

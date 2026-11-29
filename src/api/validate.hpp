@@ -142,6 +142,7 @@ inline Result<void> validate(const GetDepositsParams& value);
 inline Result<void> validate(const GetEventContractExitTriggersParams& value);
 inline Result<void> validate(const GetEventFeeChangesParams& value);
 inline Result<void> validate(const GetEventForecastPercentilesHistoryParams& value);
+inline Result<void> validate(const GetEventParams& value);
 inline Result<void> validate(const GetEventsParams& value);
 inline Result<void> validate(const GetFcmOrdersParams& value);
 inline Result<void> validate(const GetFcmPositionsParams& value);
@@ -197,6 +198,10 @@ inline Result<void> validate(const AcceptBlockTradeProposalRequest& value) {
 	if (value.subaccount && (*value.subaccount < 0 || *value.subaccount > 63)) {
 		return invalid("AcceptBlockTradeProposalRequest", "subaccount",
 					   "is outside its allowed range");
+	}
+	if (value.subtrader_id && value.subaccount) {
+		return invalid("AcceptBlockTradeProposalRequest", "fields",
+					   "allows at most one of subtrader_id or subaccount");
 	}
 	return {};
 }
@@ -312,6 +317,9 @@ inline Result<void> validate(const BatchCancelOrdersV2RequestOrdersItem& value) 
 }
 
 inline Result<void> validate(const BatchCancelOrdersV2Request& value) {
+	if (value.orders.size() < 1U) {
+		return invalid("BatchCancelOrdersV2Request", "orders", "size is outside its allowed range");
+	}
 	for (const BatchCancelOrdersV2RequestOrdersItem& item : value.orders) {
 		if (Result<void> valid = validate(item); !valid) {
 			return valid;
@@ -359,6 +367,9 @@ inline Result<void> validate(const CreateOrderV2Request& value) {
 }
 
 inline Result<void> validate(const BatchCreateOrdersV2Request& value) {
+	if (value.orders.size() < 1U) {
+		return invalid("BatchCreateOrdersV2Request", "orders", "size is outside its allowed range");
+	}
 	for (const CreateOrderV2Request& item : value.orders) {
 		if (Result<void> valid = validate(item); !valid) {
 			return valid;
@@ -401,6 +412,21 @@ inline Result<void> validate(const CreateApiKeyRequest& value) {
 	}
 	if (value.subaccount && (*value.subaccount < 0 || *value.subaccount > 63)) {
 		return invalid("CreateApiKeyRequest", "subaccount", "is outside its allowed range");
+	}
+	if (value.subaccount && value.fcm_subtrader_id) {
+		return invalid("CreateApiKeyRequest", "fields",
+					   "allows at most one of subaccount or fcm_subtrader_id");
+	}
+	if (value.scopes) {
+		bool has_read = false;
+		bool has_write = false;
+		for (const ApiKeyScope scope : *value.scopes) {
+			has_read = has_read || scope == ApiKeyScope::Read;
+			has_write = has_write || scope == ApiKeyScope::Write;
+		}
+		if (has_write && !has_read) {
+			return invalid("CreateApiKeyRequest", "scopes", "requires read when write is included");
+		}
 	}
 	return {};
 }
@@ -525,6 +551,10 @@ inline Result<void> validate(const TickerPair& value) {
 }
 
 inline Result<void> validate(const CreateMarketInMultivariateEventCollectionRequest& value) {
+	if (value.selected_markets.size() < 1U) {
+		return invalid("CreateMarketInMultivariateEventCollectionRequest", "selected_markets",
+					   "size is outside its allowed range");
+	}
 	for (const TickerPair& item : value.selected_markets) {
 		if (Result<void> valid = validate(item); !valid) {
 			return valid;
@@ -544,6 +574,10 @@ inline Result<void> validate(const CreateOrderGroupRequest& value) {
 	if ((value.contracts_limit_fp && !FixedPoint::parse(*value.contracts_limit_fp))) {
 		return invalid("CreateOrderGroupRequest", "contracts_limit_fp",
 					   "is not a fixed-point decimal");
+	}
+	if (!value.contracts_limit && !value.contracts_limit_fp) {
+		return invalid("CreateOrderGroupRequest", "fields",
+					   "requires at least one of contracts_limit or contracts_limit_fp");
 	}
 	if (value.contracts_limit && *value.contracts_limit != 0 && value.contracts_limit_fp &&
 		!fixed_point_equals(*value.contracts_limit_fp, *value.contracts_limit)) {
@@ -847,6 +881,22 @@ inline Result<void> validate(const GenerateApiKeyRequest& value) {
 	if (value.subaccount && (*value.subaccount < 0 || *value.subaccount > 63)) {
 		return invalid("GenerateApiKeyRequest", "subaccount", "is outside its allowed range");
 	}
+	if (value.subaccount && value.fcm_subtrader_id) {
+		return invalid("GenerateApiKeyRequest", "fields",
+					   "allows at most one of subaccount or fcm_subtrader_id");
+	}
+	if (value.scopes) {
+		bool has_read = false;
+		bool has_write = false;
+		for (const ApiKeyScope scope : *value.scopes) {
+			has_read = has_read || scope == ApiKeyScope::Read;
+			has_write = has_write || scope == ApiKeyScope::Write;
+		}
+		if (has_write && !has_read) {
+			return invalid("GenerateApiKeyRequest", "scopes",
+						   "requires read when write is included");
+		}
+	}
 	return {};
 }
 
@@ -928,7 +978,7 @@ inline Result<void> validate(const GetEventForecastPercentilesHistoryParams& val
 						   "has an item outside its allowed range");
 		}
 	}
-	if (value.percentiles.size() > 10U) {
+	if (value.percentiles.size() < 1U || value.percentiles.size() > 10U) {
 		return invalid("GetEventForecastPercentilesHistoryParams", "percentiles",
 					   "size is outside its allowed range");
 	}
@@ -936,6 +986,14 @@ inline Result<void> validate(const GetEventForecastPercentilesHistoryParams& val
 		value.period_interval != 1440) {
 		return invalid("GetEventForecastPercentilesHistoryParams", "period_interval",
 					   "must be one of 0, 1, 60, 1440");
+	}
+	return {};
+}
+
+inline Result<void> validate(const GetEventParams& value) {
+	if (value.exclude_markets.value_or(false) && value.with_nested_markets.value_or(false)) {
+		return invalid("GetEventParams", "exclude_markets",
+					   "cannot be combined with with_nested_markets");
 	}
 	return {};
 }
@@ -1070,7 +1128,7 @@ inline Result<void> validate(const GetIntraExchangeInstanceTransfersParams& valu
 }
 
 inline Result<void> validate(const GetLiveDatasParams& value) {
-	if (value.milestone_ids.size() > 100U) {
+	if (value.milestone_ids.size() < 1U || value.milestone_ids.size() > 100U) {
 		return invalid("GetLiveDatasParams", "milestone_ids", "size is outside its allowed range");
 	}
 	return {};
@@ -1188,6 +1246,10 @@ inline Result<void> validate(const GetMultivariateEventCollectionsParams& value)
 inline Result<void> validate(const GetMultivariateEventsParams& value) {
 	if (value.limit && (*value.limit < 1 || *value.limit > 200)) {
 		return invalid("GetMultivariateEventsParams", "limit", "is outside its allowed range");
+	}
+	if (value.series_ticker && value.collection_ticker) {
+		return invalid("GetMultivariateEventsParams", "fields",
+					   "allows at most one of series_ticker or collection_ticker");
 	}
 	return {};
 }
@@ -1506,6 +1568,10 @@ inline Result<void> validate(const UpdateOrderGroupLimitRequest& value) {
 	if ((value.contracts_limit_fp && !FixedPoint::parse(*value.contracts_limit_fp))) {
 		return invalid("UpdateOrderGroupLimitRequest", "contracts_limit_fp",
 					   "is not a fixed-point decimal");
+	}
+	if (!value.contracts_limit && !value.contracts_limit_fp) {
+		return invalid("UpdateOrderGroupLimitRequest", "fields",
+					   "requires at least one of contracts_limit or contracts_limit_fp");
 	}
 	if (value.contracts_limit && *value.contracts_limit != 0 && value.contracts_limit_fp &&
 		!fixed_point_equals(*value.contracts_limit_fp, *value.contracts_limit)) {
