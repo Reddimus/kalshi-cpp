@@ -44,3 +44,16 @@ by injecting an `HttpTransport` or using the local servers in `tests/`.
   `tests/test_ws_subscriptions.cpp` pins it.
 - Format with the repository `.clang-format`: tabs, 100 columns, project
   includes before system includes.
+
+## PRs, docs, and comments
+
+- Keep all GitHub PRs, documentation, and comments clear, easy to follow, and
+  as short as reasonably possible without sacrificing quality.
+- Write from the perspective of a contributor, reviewer, or user reading the
+  change or document for the first time; keep context self-contained and easy
+  to scan.
+- Include videos, GIFs, images, or Mermaid diagrams whenever they serve as
+  helpful visual aids.
+- Do not include context that is only local to you (such as local machine
+  names, paths, scratch files, or session-only details) unless it is relevant
+  to the writing.
