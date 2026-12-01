@@ -311,6 +311,15 @@ TEST(ApiSupport, ValidationCountsCharactersNotBytes) {
 	EXPECT_TRUE(kalshi::detail::validate(kalshi::SearchConcertsParams{.q = thirty}));
 	EXPECT_FALSE(kalshi::detail::validate(kalshi::SearchConcertsParams{.q = "\xC3\xA9"})); // U+00E9
 	EXPECT_TRUE(kalshi::detail::validate(kalshi::SearchConcertsParams{.q = "\xC3\xA9t"}));
+
+	// Like Go's utf8.RuneCountInString, each byte of invalid UTF-8 counts as one.
+	const std::string stray = "ab" + std::string(78, '\x80');
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::SearchConcertsParams{.q = stray}));
+	EXPECT_FALSE(kalshi::detail::validate(kalshi::SearchConcertsParams{.q = stray + "\x80"}));
+	EXPECT_EQ(kalshi::detail::utf8_length("\xC0\x80"), 2U);			 // overlong
+	EXPECT_EQ(kalshi::detail::utf8_length("\xED\xA0\x80"), 3U);		 // surrogate
+	EXPECT_EQ(kalshi::detail::utf8_length("\xE6\x9D"), 2U);			 // truncated
+	EXPECT_EQ(kalshi::detail::utf8_length("\xF0\x9F\x98\x80x"), 2U); // U+1F600, then x
 }
 
 // FixedPointCount: "Requests accept 0-2 decimal places ... the minimum granularity

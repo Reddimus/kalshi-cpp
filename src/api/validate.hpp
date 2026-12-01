@@ -84,11 +84,31 @@ inline bool is_valid_date(std::string_view text) noexcept {
 	return month >= 1 && month <= 12 && day >= 1 && day <= last;
 }
 
-/// The characters in UTF-8 `text`, which the spec's length limits count.
+/// The characters in `text`, which the spec's length limits count, as Go's
+/// utf8.RuneCountInString counts them: each byte of invalid UTF-8 is one.
 inline std::size_t utf8_length(std::string_view text) noexcept {
+	const auto byte = [text](std::size_t index) {
+		return index < text.size() ? static_cast<unsigned char>(text[index]) : 0U;
+	};
+	const auto in = [](unsigned value, unsigned low, unsigned high) {
+		return value >= low && value <= high;
+	};
 	std::size_t length = 0;
-	for (const char ch : text) {
-		length += (static_cast<unsigned char>(ch) & 0xC0U) != 0x80U ? 1U : 0U;
+	for (std::size_t index = 0; index < text.size(); ++length) {
+		const unsigned lead = byte(index);
+		const unsigned second = byte(index + 1);
+		std::size_t width = 1;
+		if (in(lead, 0xC2U, 0xDFU) && in(second, 0x80U, 0xBFU)) {
+			width = 2;
+		} else if (in(lead, 0xE0U, 0xEFU) && in(byte(index + 2), 0x80U, 0xBFU) &&
+				   in(second, lead == 0xE0U ? 0xA0U : 0x80U, lead == 0xEDU ? 0x9FU : 0xBFU)) {
+			width = 3;
+		} else if (in(lead, 0xF0U, 0xF4U) && in(byte(index + 2), 0x80U, 0xBFU) &&
+				   in(byte(index + 3), 0x80U, 0xBFU) &&
+				   in(second, lead == 0xF0U ? 0x90U : 0x80U, lead == 0xF4U ? 0x8FU : 0xBFU)) {
+			width = 4;
+		}
+		index += width;
 	}
 	return length;
 }

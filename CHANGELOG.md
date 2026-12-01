@@ -28,7 +28,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   orders locally, which Kalshi charges 2 tokens per order.
 - `rate_limit_config()` now matches the account's endpoint costs, which Kalshi writes as
   `/a/:id` and `/a/*rest`. Before, every rule with a path parameter was ignored. The
-  account's list also replaces the documented costs instead of adding to them.
+  account's list also replaces the documented costs instead of adding to them, and, as in
+  Kalshi's router, a fixed path such as `GET /portfolio/orders/queue_positions` is never
+  charged as a path parameter's operation.
 - `POST /flight_disruption_markets` draws from the Write budget, as the spec says.
 - Request validation counts the characters of length-limited strings rather than their
   UTF-8 bytes. Before, a 30-character CJK concert search was rejected, while a

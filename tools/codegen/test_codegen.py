@@ -247,6 +247,25 @@ class SupportedSpec(unittest.TestCase):
         self.assertIn("detail::validate(body)", gen.operations_source("things", [quote]))
         self.assertFalse(gen.default_is_invalid("Quote"))  # an empty list holds no bad strings
 
+    def test_fixed_paths_that_a_path_parameter_matches_are_listed(self) -> None:
+        spec = copy.deepcopy(BASE)
+        spec["paths"]["/things/latest"] = {"get": {"operationId": "GetLatestThing", "tags": ["things"],
+                                                   "responses": {"200": json_content(ref("GetThingResponse"))}}}
+        gen = generate(spec)
+        self.assertEqual(gen.shadowed_fixed_routes(), [("GET", "/things/latest")])
+        self.assertIn('(method == HttpMethod::GET && route == "things/latest")', gen.endpoint_costs_source())
+        spec["paths"]["/things/latest/{n}"] = {"get": {
+            "operationId": "GetLatestThings", "tags": ["things"],
+            "parameters": [{"name": "n", "in": "path", "required": True, "schema": {"type": "string"}}],
+            "responses": {"200": json_content(ref("GetThingResponse"))}}}
+        spec["paths"]["/things/{id}/{part}"] = {"get": {
+            "operationId": "GetThingPart", "tags": ["things"],
+            "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}},
+                           {"name": "part", "in": "path", "required": True, "schema": {"type": "string"}}],
+            "responses": {"200": json_content(ref("GetThingResponse"))}}}
+        with self.assertRaisesRegex(SystemExit, "compares only fixed paths"):
+            generate(spec).shadowed_fixed_routes()
+
     def test_request_decimal_places_follow_an_unconditional_rule(self) -> None:
         spec = copy.deepcopy(BASE)
         schemas = spec["components"]["schemas"]

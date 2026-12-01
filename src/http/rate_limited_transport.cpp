@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 #include "../json.hpp"
+#include "endpoint_costs.hpp"
 
 namespace kalshi {
 
@@ -65,34 +67,41 @@ std::string_view route_of(std::string_view path) noexcept {
 }
 
 /// Matches a rule such as `/a/{id}/b` against a route_of() result such as
-/// `a/123/b`. The rule is read with route_of() too, so its leading slash or
-/// `/trade-api/v2` prefix is ignored. `{id}` and `:id` match one segment, and a
-/// final `*rest` matches one or more: GET /account/endpoint_costs writes paths
-/// as `/trade-api/v2/a/:id` and `/trade-api/v2/a/*rest`.
-bool route_matches(std::string_view rule, std::string_view route) noexcept {
+/// `a/123/b`, and returns how many of the rule's segments are wildcards, or -1
+/// when it does not match. The rule is read with route_of() too, so its leading
+/// slash or `/trade-api/v2` prefix is ignored. `{id}` and `:id` match one
+/// segment, and a final `*rest` matches one or more: GET /account/endpoint_costs
+/// writes paths as `/trade-api/v2/a/:id` and `/trade-api/v2/a/*rest`.
+int match_route(std::string_view rule, std::string_view route) noexcept {
 	rule = route_of(rule);
+	int wildcards = 0;
 	while (true) {
 		const std::string_view rule_segment = until(rule, '/');
 		const std::string_view route_segment = until(route, '/');
 		if (rule_segment.size() > 1 && rule_segment.front() == '*' &&
 			rule_segment.size() == rule.size()) {
-			return !route_segment.empty();
+			return route_segment.empty() ? -1 : wildcards + 1;
 		}
 		const bool wildcard = (rule_segment.size() > 2 && rule_segment.starts_with('{') &&
 							   rule_segment.ends_with('}')) ||
 							  (rule_segment.size() > 1 && rule_segment.front() == ':');
 		if (wildcard ? route_segment.empty() : rule_segment != route_segment) {
-			return false;
+			return -1;
 		}
+		wildcards += wildcard ? 1 : 0;
 		rule.remove_prefix(rule_segment.size());
 		route.remove_prefix(route_segment.size());
 		if (rule.empty() || route.empty()) {
-			return rule.empty() && route.empty();
+			return rule.empty() && route.empty() ? wildcards : -1;
 		}
 		// Both now start with the '/' before their next segment.
 		rule.remove_prefix(1);
 		route.remove_prefix(1);
 	}
+}
+
+bool route_matches(std::string_view rule, std::string_view route) noexcept {
+	return match_route(rule, route) >= 0;
 }
 
 bool is_write_route(HttpMethod method, std::string_view route) noexcept {
@@ -129,11 +138,19 @@ double cost_for_route(const RateLimitConfig& config, HttpMethod method, std::str
 	if (method == HttpMethod::GET && route == "portfolio/balance") {
 		return 1.0;
 	}
+	// As in Kalshi's router, a fixed segment beats a path parameter, and an
+	// operation's fixed path is its own even when no rule names it.
+	const bool fixed_route = detail::is_shadowed_fixed_route(method, route);
 	double unit_cost = config.default_cost;
+	int best = std::numeric_limits<int>::max();
 	for (const EndpointCostRule& rule : config.costs) {
-		if (rule.method == method && route_matches(rule.path, route)) {
+		if (rule.method != method) {
+			continue;
+		}
+		const int wildcards = match_route(rule.path, route);
+		if (wildcards >= 0 && wildcards < best && (wildcards == 0 || !fixed_route)) {
 			unit_cost = rule.cost;
-			break;
+			best = wildcards;
 		}
 	}
 	return unit_cost * static_cast<double>(batch_items(route, body));

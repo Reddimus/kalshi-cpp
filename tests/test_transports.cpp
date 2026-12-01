@@ -383,6 +383,9 @@ TEST(RateLimitedTransport, DefaultConfigChargesDocumentedCosts) {
 	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::POST, "/communications/quotes", "{}"), 2.0);
 	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::POST, "/account/api_usage_level/upgrade", "{}"),
 					 30.0);
+	// An operation's fixed path is not GET /portfolio/orders/{order_id}.
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/portfolio/orders/queue_positions", ""),
+					 10.0);
 
 	// 50 cancels cost 100 tokens, which the Basic Write bucket holds.
 	std::string body = R"({"orders":[)";
@@ -415,6 +418,32 @@ TEST(RateLimitedTransport, AccountCostsUseKalshisPathSyntax) {
 	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/cfbenchmarks", ""), 10.0);
 	// The account's list replaces the documented one.
 	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/portfolio/orders/o1", ""), 10.0);
+}
+
+// As in Kalshi's router, a fixed segment beats a path parameter, whatever the order.
+TEST(RateLimitedTransport, FixedPathsBeatPathParameters) {
+	using kalshi::HttpMethod;
+	kalshi::GetAccountEndpointCostsResponse costs;
+	costs.default_cost = 10;
+	costs.endpoint_costs = {
+		{"DELETE", "/trade-api/v2/portfolio/events/orders/:order_id", 5},
+		{"DELETE", "/trade-api/v2/portfolio/events/orders/batched", 3},
+		{"GET", "/trade-api/v2/portfolio/orders/:order_id", 2},
+	};
+	const kalshi::RateLimitedTransport transport(std::make_shared<ScriptedTransport>(),
+												 kalshi::rate_limit_config({}, costs));
+
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::DEL, "/portfolio/events/orders/o1", ""), 5.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::DEL, "/portfolio/events/orders/batched",
+									R"({"orders":[{"order_id":"a"},{"order_id":"b"}]})"),
+					 6.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/portfolio/orders/o1", ""), 2.0);
+	// queue_positions is its own operation, which no rule names.
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/portfolio/orders/queue_positions", ""),
+					 10.0);
+	EXPECT_DOUBLE_EQ(
+		transport.cost(HttpMethod::GET, "/portfolio/orders/queue_positions?market_tickers=A", ""),
+		10.0);
 }
 
 TEST(RateLimitedTransport, MissingAccountLimitsKeepBasicTierDefaults) {

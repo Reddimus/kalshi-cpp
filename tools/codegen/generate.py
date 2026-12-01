@@ -531,15 +531,48 @@ class Generator:
             raise SystemExit(f"{op_id}: its description states more than one token cost: {sorted(costs)}")
         return costs.pop() if costs else None
 
+    def shadowed_fixed_routes(self) -> list[tuple[str, str]]:
+        """(method, path) of fixed paths that another operation's path parameter also matches."""
+        def segments(path: str) -> list[str]:
+            return path.strip("/").split("/")
+
+        found = set()
+        for op in self.operations:
+            fixed = segments(op.path)
+            for other in self.operations:
+                pattern = segments(other.path)
+                if other is op or other.http_method != op.http_method or len(pattern) != len(fixed):
+                    continue
+                shadows = False
+                for want, have in zip(pattern, fixed):
+                    if want.startswith("{"):
+                        shadows = shadows or not have.startswith("{")
+                    elif want != have:
+                        break
+                else:
+                    if shadows:
+                        if any(part.startswith("{") for part in fixed):
+                            raise SystemExit(f"{op.operation_id}: {op.path} overlaps {other.path}; "
+                                             "is_shadowed_fixed_route() compares only fixed paths")
+                        found.add((op.http_method, op.path))
+        return sorted(found, key=lambda item: (item[1], item[0]))
+
     def endpoint_costs_source(self) -> str:
-        """The documented token costs that differ from the default, for RateLimitConfig."""
+        """The documented token costs that differ from the default, and the fixed paths a cost
+        rule's path parameter must not match."""
         rules = [op for op in self.operations
                  if op.token_cost is not None and op.token_cost != DEFAULT_TOKEN_COST]
-        out = [BANNER, '#include "kalshi/rate_limit.hpp"\n\n#include <vector>\n\nnamespace kalshi {\n\n',
+        out = [BANNER, '#include "kalshi/rate_limit.hpp"\n\n#include <string_view>\n#include <vector>\n\n'
+               '#include "endpoint_costs.hpp"\n\nnamespace kalshi {\n\n',
                "std::vector<EndpointCostRule> documented_endpoint_costs() {\n\treturn {\n"]
         for op in sorted(rules, key=lambda o: (o.path, o.http_method)):
             out.append(f'\t\t{{HttpMethod::{CPP_HTTP_METHODS[op.http_method]}, "{op.path}", {op.token_cost}.0}},\n')
-        out.append("\t};\n}\n\n} // namespace kalshi\n")
+        out.append("\t};\n}\n\nnamespace detail {\n\n"
+                   "bool is_shadowed_fixed_route(HttpMethod method, std::string_view route) noexcept {\n")
+        checks = [f'(method == HttpMethod::{CPP_HTTP_METHODS[method]} && route == "{path.lstrip("/")}")'
+                  for method, path in self.shadowed_fixed_routes()]
+        out.append(f"\treturn {' || '.join(checks) if checks else 'false'};\n}}\n\n"
+                   "} // namespace detail\n\n} // namespace kalshi\n")
         return "".join(out)
 
     def request_places(self, alias: str) -> int | None:
@@ -1329,11 +1362,31 @@ class Generator:
                "\tif (month == 2) {\n\t\tlast = leap ? 29 : 28;\n"
                "\t} else if (month == 4 || month == 6 || month == 9 || month == 11) {\n\t\tlast = 30;\n\t}\n"
                "\treturn month >= 1 && month <= 12 && day >= 1 && day <= last;\n}\n\n"
-               "/// The characters in UTF-8 `text`, which the spec's length limits count.\n"
+               "/// The characters in `text`, which the spec's length limits count, as Go's\n"
+               "/// utf8.RuneCountInString counts them: each byte of invalid UTF-8 is one.\n"
                "inline std::size_t utf8_length(std::string_view text) noexcept {\n"
+               "\tconst auto byte = [text](std::size_t index) {\n"
+               "\t\treturn index < text.size() ? static_cast<unsigned char>(text[index]) : 0U;\n"
+               "\t};\n"
+               "\tconst auto in = [](unsigned value, unsigned low, unsigned high) {\n"
+               "\t\treturn value >= low && value <= high;\n"
+               "\t};\n"
                "\tstd::size_t length = 0;\n"
-               "\tfor (const char ch : text) {\n"
-               "\t\tlength += (static_cast<unsigned char>(ch) & 0xC0U) != 0x80U ? 1U : 0U;\n"
+               "\tfor (std::size_t index = 0; index < text.size(); ++length) {\n"
+               "\t\tconst unsigned lead = byte(index);\n"
+               "\t\tconst unsigned second = byte(index + 1);\n"
+               "\t\tstd::size_t width = 1;\n"
+               "\t\tif (in(lead, 0xC2U, 0xDFU) && in(second, 0x80U, 0xBFU)) {\n"
+               "\t\t\twidth = 2;\n"
+               "\t\t} else if (in(lead, 0xE0U, 0xEFU) && in(byte(index + 2), 0x80U, 0xBFU) &&\n"
+               "\t\t\t\t   in(second, lead == 0xE0U ? 0xA0U : 0x80U, lead == 0xEDU ? 0x9FU : 0xBFU)) {\n"
+               "\t\t\twidth = 3;\n"
+               "\t\t} else if (in(lead, 0xF0U, 0xF4U) && in(byte(index + 2), 0x80U, 0xBFU) &&\n"
+               "\t\t\t\t   in(byte(index + 3), 0x80U, 0xBFU) &&\n"
+               "\t\t\t\t   in(second, lead == 0xF0U ? 0x90U : 0x80U, lead == 0xF4U ? 0x8FU : 0xBFU)) {\n"
+               "\t\t\twidth = 4;\n"
+               "\t\t}\n"
+               "\t\tindex += width;\n"
                "\t}\n"
                "\treturn length;\n}\n\n"
                "/// Whether the decimal `text` has at most `places` digits after its point.\n"
