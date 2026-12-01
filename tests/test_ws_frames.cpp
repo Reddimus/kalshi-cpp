@@ -487,6 +487,9 @@ TEST(WsFrames, MsgsHoldingOnlyEmptyStringsAreRejected) {
 			std::string_view{R"({"type":"fill","sid":13,"msg":{"client_order_id":""}})"},
 			std::string_view{
 				R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"additional_metadata":{"name":""}}})"},
+			// An empty enum string reads as Unset, no more content than "".
+			std::string_view{
+				R"({"type":"event_lifecycle","sid":3,"seq":1,"msg":{"collateral_return_type":""}})"},
 		}) {
 		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
 		EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(frame)) << json;
@@ -495,12 +498,13 @@ TEST(WsFrames, MsgsHoldingOnlyEmptyStringsAreRejected) {
 	// Empty strings beside real content are kept as they are: Kalshi sends
 	// `"subtitle":""` in every event_lifecycle frame.
 	const kalshi::detail::Frame lifecycle = kalshi::detail::parse_frame(
-		R"({"type":"event_lifecycle","sid":3,"seq":1,"msg":{"event_ticker":"KXE","subtitle":""}})");
+		R"({"type":"event_lifecycle","sid":3,"seq":1,"msg":{"event_ticker":"KXE","subtitle":"","collateral_return_type":""}})");
 	const kalshi::ws::Update<kalshi::ws::EventLifecycle>* event =
 		as<kalshi::ws::Update<kalshi::ws::EventLifecycle>>(lifecycle);
 	ASSERT_NE(event, nullptr);
 	EXPECT_EQ(event->msg.event_ticker, "KXE");
 	EXPECT_EQ(event->msg.subtitle, "");
+	EXPECT_EQ(event->msg.collateral_return_type, kalshi::ws::CollateralReturnType::Unset);
 
 	const kalshi::detail::Frame zero_beside_empty = kalshi::detail::parse_frame(
 		R"({"type":"ticker","sid":5,"msg":{"market_ticker":"","dollar_volume":0}})");

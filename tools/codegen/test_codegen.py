@@ -1323,8 +1323,9 @@ class WebSocketSpec(unittest.TestCase):
                       "\treturn channel == ws::Channel::Ticker;\n}", generate_ws(self.spec).wire_header())
         self.spec["channels"]["ticker_v2"] = {
             "address": "ticker_v2", "messages": self.spec["channels"]["ticker"]["messages"]}
-        self.assertIn("\treturn channel == ws::Channel::Ticker || channel == ws::Channel::TickerV2;\n",
-                      generate_ws(self.spec).wire_header())
+        wire = generate_ws(self.spec).wire_header()
+        self.assertIn("\treturn channel == ws::Channel::Ticker || channel == ws::Channel::TickerV2;\n", wire)
+        self.assertIn('\tif (channel == ws::Channel::TickerV2) {\n\t\treturn type == "ticker";\n\t}\n', wire)
 
 
 if __name__ == "__main__":

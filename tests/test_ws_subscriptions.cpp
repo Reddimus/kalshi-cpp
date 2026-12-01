@@ -1965,6 +1965,38 @@ TEST(WsSubscriptions, AConfirmationOfAnotherChannelFailsTheSubscribe) {
 	EXPECT_EQ(unknown.error->subscription, fills);
 }
 
+// A malformed frame of another channel's type does not move the sequence or
+// resync the subscription that owns its sid.
+TEST(WsSubscriptions, MalformedFrameOfAnotherChannelLeavesTheSubscriptionAlone) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	ASSERT_TRUE(
+		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "KXA"}, true, frames));
+	registry.on_subscribed({id_of(frames.back()), "orderbook_delta", 3});
+	kalshi::WsMessage one = delta(3, 1);
+	kalshi::WsMessage two = delta(3, 2);
+	ASSERT_FALSE(registry.on_data(one, true).error.has_value());
+	ASSERT_FALSE(registry.on_data(two, true).error.has_value());
+
+	const Reaction foreign =
+		registry.on_malformed(kalshi::detail::MalformedFrame{"trade", 3, 50}, true);
+	ASSERT_TRUE(foreign.error.has_value());
+	EXPECT_FALSE(foreign.error->subscription.has_value());
+	EXPECT_FALSE(foreign.gap.has_value());
+	EXPECT_TRUE(foreign.frames.empty());
+
+	kalshi::WsMessage ten = delta(3, 10);
+	const Reaction gap = registry.on_data(ten, false);
+	ASSERT_TRUE(gap.error.has_value());
+	EXPECT_NE(gap.error->message.find("expected seq 3, got 10"), std::string::npos)
+		<< gap.error->message;
+
+	// A malformed frame of its own channel still resyncs it.
+	const Reaction own =
+		registry.on_malformed(kalshi::detail::MalformedFrame{"orderbook_snapshot", 3, 11}, true);
+	EXPECT_FALSE(own.frames.empty());
+}
+
 // A confirmation that fails to parse is reported against the subscribe its `id`
 // answers. Its sid is not yet that subscription's, so it resyncs nothing.
 TEST(WsSubscriptions, MalformedConfirmationNamesTheSubscriptionItAnswers) {

@@ -77,6 +77,10 @@ struct IsStdArray : std::false_type {};
 template <typename T, std::size_t N>
 struct IsStdArray<std::array<T, N>> : std::true_type {};
 
+/// An enum whose `Unset` stands for the empty string on the wire.
+template <typename T>
+concept EnumWithUnset = std::is_enum_v<T> && requires { T::Unset; };
+
 template <typename T>
 concept ReflectedWsStruct =
 	std::is_aggregate_v<std::remove_cvref_t<T>> && glz::reflectable<std::remove_cvref_t<T>> &&
@@ -126,6 +130,8 @@ template <typename Field>
 			return raw_json_has_content(*field);
 		} else if constexpr (std::same_as<Inner, std::string>) {
 			return !field->empty();
+		} else if constexpr (EnumWithUnset<Inner>) {
+			return *field != Inner::Unset;
 		} else if constexpr (ReflectedWsStruct<Inner>) {
 			return struct_has_non_default(*field);
 		} else {
@@ -137,6 +143,8 @@ template <typename Field>
 		return !field.empty();
 	} else if constexpr (ReflectedWsStruct<Plain>) {
 		return struct_has_non_default(field);
+	} else if constexpr (EnumWithUnset<Plain>) {
+		return field != Plain{} && field != Plain::Unset;
 	} else {
 		return field != Plain{};
 	}

@@ -749,7 +749,13 @@ Reaction SubscriptionRegistry::on_malformed(const MalformedFrame& frame, bool re
 			}
 		}
 	} else if (frame.sid) {
-		if (Entry* entry = find_by_sid(*frame.sid)) {
+		Entry* entry = find_by_sid(*frame.sid);
+		// A data frame of another channel's type is not this subscription's.
+		if (entry != nullptr && is_data_type(frame.type) &&
+			!carries_type(entry->handle.channel, frame.type)) {
+			entry = nullptr;
+		}
+		if (entry != nullptr) {
 			error.subscription = entry->handle;
 			if (frame.seq) {
 				// A seq the frame skipped is lost like one a valid frame skips. The

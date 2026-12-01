@@ -91,8 +91,9 @@ public:
 	Reaction on_data(WsMessage& message, bool resync);
 	/// Reports a malformed frame, attaching it to the subscription when `sid`
 	/// is live and requesting an orderbook snapshot resync when `resync` is set.
-	/// A seq the frame skips is reported in Reaction::gap. A `subscribed` frame is
-	/// attached to the subscribe its `id` answers instead, since its sid is new.
+	/// A seq the frame skips is reported in Reaction::gap. A data frame of another
+	/// channel's type is attached to nothing. A `subscribed` frame is attached to
+	/// the subscribe its `id` answers instead, since its sid is new.
 	Reaction on_malformed(const MalformedFrame& frame, bool resync);
 
 	[[nodiscard]] std::vector<ws::Subscription> subscriptions() const;

@@ -430,6 +430,14 @@ class WsGenerator:
             channels = " || ".join(f"channel == ws::Channel::{enumerator(c)}" for c in message.channels)
             out.append(f"inline bool carried_by(const ws::{message.struct}& /*message*/, ws::Channel channel) noexcept {{\n"
                        f"\treturn {channels};\n}}\n\n")
+        out.append("/// Whether a subscription to `channel` carries data frames of type `type`.\n"
+                   "inline bool carries_type(ws::Channel channel, std::string_view type) noexcept {\n")
+        for channel in self.channels:
+            types = sorted({m.type for m in self.messages if channel in m.channels})
+            if types:
+                checks = " || ".join(f'type == "{t}"' for t in types)
+                out.append(f"\tif (channel == ws::Channel::{enumerator(channel)}) {{\n\t\treturn {checks};\n\t}}\n")
+        out.append("\treturn false;\n}\n\n")
         out.append("} // namespace kalshi::detail\n\nnamespace glz {\n\n")
         for enum in sorted(self.enums.values(), key=lambda e: e.name):
             out.append(emit_enum_adapter(enum, f"kalshi::ws::{enum.name}", f"kalshi::detail::parse_ws_{snake(enum.name)}"))

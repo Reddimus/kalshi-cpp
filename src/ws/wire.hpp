@@ -674,6 +674,59 @@ inline bool carried_by(const ws::MarketLifecycleV2& /*message*/, ws::Channel cha
 	return channel == ws::Channel::MarketLifecycleV2;
 }
 
+/// Whether a subscription to `channel` carries data frames of type `type`.
+inline bool carries_type(ws::Channel channel, std::string_view type) noexcept {
+	if (channel == ws::Channel::OrderbookDelta) {
+		return type == "orderbook_delta" || type == "orderbook_snapshot";
+	}
+	if (channel == ws::Channel::Ticker) {
+		return type == "ticker";
+	}
+	if (channel == ws::Channel::Trade) {
+		return type == "trade";
+	}
+	if (channel == ws::Channel::Fill) {
+		return type == "fill";
+	}
+	if (channel == ws::Channel::MarketPositions) {
+		return type == "market_position";
+	}
+	if (channel == ws::Channel::MarketLifecycleV2) {
+		return type == "event_fee_update" || type == "event_lifecycle" ||
+			   type == "market_lifecycle_v2";
+	}
+	if (channel == ws::Channel::MultivariateMarketLifecycle) {
+		return type == "event_lifecycle" || type == "multivariate_market_lifecycle";
+	}
+	if (channel == ws::Channel::Communications) {
+		return type == "batch_quote_accepted" || type == "batch_quote_created" ||
+			   type == "batch_quote_executed" || type == "quote_accepted" ||
+			   type == "quote_created" || type == "quote_executed" ||
+			   type == "rfq_batch_best_quotes" || type == "rfq_batch_created" ||
+			   type == "rfq_batch_deleted" || type == "rfq_batch_executed" ||
+			   type == "rfq_created" || type == "rfq_deleted";
+	}
+	if (channel == ws::Channel::OrderGroupUpdates) {
+		return type == "order_group_updates";
+	}
+	if (channel == ws::Channel::UserOrders) {
+		return type == "user_order";
+	}
+	if (channel == ws::Channel::CfbenchmarksValue) {
+		return type == "cfbenchmarks_value" || type == "cfbenchmarks_value_indexlist";
+	}
+	if (channel == ws::Channel::CfbenchmarksValue5hz) {
+		return type == "cfbenchmarks_value_5hz" || type == "cfbenchmarks_value_5hz_indexlist";
+	}
+	if (channel == ws::Channel::PythValue) {
+		return type == "pyth_value" || type == "pyth_value_underlying_list";
+	}
+	if (channel == ws::Channel::EbattleScores) {
+		return type == "ebattle_scores" || type == "ebattle_scores_matchlist";
+	}
+	return false;
+}
+
 } // namespace kalshi::detail
 
 namespace glz {
