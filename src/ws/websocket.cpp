@@ -218,6 +218,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	mutable std::mutex mutex;
 	std::condition_variable changed;
 	WsState state{WsState::Disconnected};
+	/// The state observers last heard.
+	mutable std::atomic<WsState> reported{WsState::Disconnected};
 	std::atomic<bool> stopping{false};
 	bool aborted{false};				// caller or fatal session failure ended this session
 	std::optional<Error> connect_error; // why the first attempt failed
@@ -264,6 +266,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 
 	void report(WsState next) const {
 		if (!stopping || next == WsState::Disconnected) {
+			reported = next;
 			state_callback.invoke(next);
 		}
 	}
@@ -275,6 +278,17 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			return std::unexpected(
 				Error::network("connect() cannot run inside a WebSocket callback"));
 		}
+		Result<void> result = connect_session();
+		// The session this replaced may have last reported Reconnecting. Its
+		// service thread and the failed one's have been joined, so none reports later.
+		if (!result && reported != WsState::Disconnected) {
+			report(WsState::Disconnected);
+		}
+		return result;
+	}
+
+	/// connect() without the final report.
+	Result<void> connect_session() {
 		const std::lock_guard lifecycle_lock(lifecycle);
 		{
 			const std::lock_guard lock(mutex);
@@ -446,8 +460,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	// than replaying pending updates, which can allocate during normal stop().
 	void fail_session() noexcept {
 		try {
-			stop(true);
-			report(WsState::Disconnected);
+			if (stop(true)) {
+				report(WsState::Disconnected);
+			}
 		} catch (...) { // NOLINT(bugprone-empty-catch): never unwind through a C callback
 		}
 	}
@@ -600,7 +615,12 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 		if (config.max_reconnect_attempts != 0 && failures >= config.max_reconnect_attempts) {
 			{
+				// Checked with the state change, or a disconnect() in between would
+				// report Disconnected too.
 				const std::lock_guard lock(mutex);
+				if (stopping) {
+					return;
+				}
 				state = WsState::Disconnected;
 			}
 			changed.notify_all();

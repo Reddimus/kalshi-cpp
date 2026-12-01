@@ -99,9 +99,9 @@ struct WsConfig {
 /// is reported in `on_error` and the subscription stays. Snapshot and list
 /// requests are not sent again. Callbacks run on the client's network thread, which blocks
 /// SIGPIPE on POSIX systems, except the Disconnected state change from
-/// `disconnect()`, which runs on the caller's.
-/// They may call any method, including destroying the client, but should
-/// return quickly. Every method is thread-safe.
+/// `disconnect()` or a failed `connect()`, which runs on the caller's.
+/// They may call any method but `connect()`, which fails there, and may destroy
+/// the client, but should return quickly. Every method is thread-safe.
 class WebSocketClient {
 public:
 	/// Creates a client that authenticates with a copy of `signer`.

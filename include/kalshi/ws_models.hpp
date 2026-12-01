@@ -1333,7 +1333,9 @@ struct Subscribed {
 	std::optional<std::int64_t> sending_ts_ms;
 };
 
-/// The server ended a subscription after `unsubscribe`.
+/// A subscription ended after `unsubscribe`: the server confirmed it or no
+/// longer had it, or the connection closed first, which ends it too. Then
+/// `sending_ts_ms` is unset.
 struct Unsubscribed {
 	Subscription subscription;
 	std::optional<std::int64_t> sending_ts_ms;

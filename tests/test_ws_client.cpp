@@ -584,6 +584,30 @@ TEST_F(WsClient, GivesUpAfterMaxReconnectAttempts) {
 	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
 }
 
+// connect() while Reconnecting ends that session. When the new attempt fails,
+// observers that last heard Reconnecting hear Disconnected.
+TEST_F(WsClient, AFailedConnectWhileReconnectingReportsDisconnected) {
+	kalshi::WsConfig config = local(server);
+	config.reconnect_delay = 200ms;
+	config.max_reconnect_delay = 200ms;
+	Recorder recorder;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+	recorder.attach(ws);
+	ASSERT_TRUE(ws.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	server.reject(true);
+	server.drop();
+	ASSERT_TRUE(recorder.reached(kalshi::WsState::Reconnecting));
+
+	recorder.forget_states();
+	EXPECT_FALSE(ws.connect().has_value());
+	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
+	const std::vector<kalshi::WsState> states = recorder.states_snapshot();
+	ASSERT_FALSE(states.empty());
+	EXPECT_EQ(states.back(), kalshi::WsState::Disconnected);
+	EXPECT_EQ(std::count(states.begin(), states.end(), kalshi::WsState::Disconnected), 1);
+}
+
 TEST_F(WsClient, ConnectionsThatDropAtOnceCountAsFailedAttempts) {
 	kalshi::WsConfig config = local(server);
 	config.max_reconnect_attempts = 2;

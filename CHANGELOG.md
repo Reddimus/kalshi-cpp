@@ -37,6 +37,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   1-character one was sent.
 - A numeric query value with an exponent escapes its `+`, which a query string would read
   as a space.
+- A `connect()` that fails while the client is reconnecting now reports `Disconnected`.
+  Before, observers last heard `Reconnecting`, although the client had stopped and would
+  not reconnect on its own.
+- A `disconnect()` racing with giving up on reconnecting, or with an internal failure, no
+  longer reports `Disconnected` twice.
 
 - A data frame on the sid of a subscription to another channel is dropped with an error
   instead of being delivered. Neither it nor a malformed frame of that other channel moves
