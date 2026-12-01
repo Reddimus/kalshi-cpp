@@ -80,7 +80,9 @@ struct RateLimitConfig {
 	TokenBucket::Config write{.capacity = 100.0, .refill_per_second = 100.0, .initial_tokens = {}};
 	/// Cost of requests without a matching rule. Kalshi's default is 10.
 	double default_cost{10.0};
-	/// The first rule matching a request sets its cost.
+	/// The matching rule with the fewest path parameters sets a request's cost,
+	/// the earliest among equals. An operation's own fixed path, such as
+	/// `/portfolio/orders/queue_positions`, matches only rules without parameters.
 	std::vector<EndpointCostRule> costs{documented_endpoint_costs()};
 	/// Longest wait for tokens before failing with ErrorCode::RateLimited. A
 	/// request that costs more than its bucket holds fails with InvalidRequest,
