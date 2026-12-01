@@ -17,10 +17,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A data frame on the sid of a subscription to another channel is dropped with an error
-  instead of being delivered, and it no longer moves that subscription's sequence
+  instead of being delivered. Neither it nor a malformed frame of that other channel moves
+  the subscription's sequence or resyncs it
   ([#158](https://github.com/Reddimus/kalshi-cpp/issues/158)).
-- Reject WebSocket data frames whose `msg` holds only empty strings
-  ([#157](https://github.com/Reddimus/kalshi-cpp/issues/157)), and `list_subscriptions`
+- Reject WebSocket data frames whose `msg` holds only empty strings, including empty enum
+  values ([#157](https://github.com/Reddimus/kalshi-cpp/issues/157)), and `list_subscriptions`
   entries with an empty channel ([#161](https://github.com/Reddimus/kalshi-cpp/issues/161)).
 - Errors for malformed `subscribed` frames carry the frame's `msg.sid` and command `id`, and
   name the subscription the confirmation was for
