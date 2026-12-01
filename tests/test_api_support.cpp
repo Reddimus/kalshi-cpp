@@ -3,6 +3,7 @@
 
 #include "kalshi/api.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -11,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "support.hpp"
@@ -175,6 +177,35 @@ TEST(ApiSupport, ErrorBodiesKeepKalshisCodeAndMessage) {
 	const kalshi::Error text =
 		kalshi::detail::http_error(response(502, "Bad Gateway"), "get_event");
 	EXPECT_EQ(text.message, "get_event failed with HTTP 502: Bad Gateway");
+}
+
+TEST(ApiSupport, ErrorsCarryTheServersRetryDelay) {
+	const auto with_header = [](int status, std::string name,
+								std::string value) { // auto-ok: lambda
+		kalshi::HttpResponse answer = response(status, "{}");
+		answer.headers.emplace_back(std::move(name), std::move(value));
+		return kalshi::detail::http_error(answer, "op").retry_after;
+	};
+	EXPECT_EQ(with_header(429, "retry-after", "7"), std::chrono::seconds{7});
+	EXPECT_EQ(with_header(429, "Retry-After", "0"), std::chrono::seconds{0});
+	EXPECT_EQ(with_header(429, "Retry-After", "2147483647"), std::chrono::seconds{2147483647});
+	EXPECT_EQ(with_header(429, "Retry-After", "2147483648"), std::nullopt);
+	EXPECT_EQ(with_header(429, "Retry-After", "-1"), std::nullopt);
+	EXPECT_EQ(with_header(429, "Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT"), std::nullopt);
+	EXPECT_EQ(with_header(429, "Retry-After", "5s"), std::nullopt);
+	EXPECT_EQ(kalshi::detail::http_error(response(429, "{}"), "op").retry_after, std::nullopt);
+
+	// A 409 that pauses quoting says how long in X-Retry-After.
+	kalshi::HttpResponse paused =
+		response(409, R"({"error":{"code":"quote_timed_out","message":"Quoting is paused"}})");
+	paused.headers.emplace_back("X-Retry-After", "30");
+	const kalshi::Error quote = kalshi::detail::http_error(paused, "create_quote");
+	EXPECT_EQ(quote.api_code, "quote_timed_out");
+	EXPECT_EQ(quote.retry_after, std::chrono::seconds{30});
+
+	paused.headers.emplace_back("Retry-After", "4");
+	EXPECT_EQ(kalshi::detail::http_error(paused, "create_quote").retry_after,
+			  std::chrono::seconds{4});
 }
 
 TEST(ApiSupport, UnexpectedBodiesAreParseErrors) {

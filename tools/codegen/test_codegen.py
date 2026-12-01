@@ -11,7 +11,7 @@ import copy
 import unittest
 
 from generate import Generator
-from common import load_contract_yaml, emit_enum, emit_enum_adapter, emit_enum_parser
+from common import load_contract_yaml, emit_enum, emit_enum_adapter, emit_enum_parser, first_sentence
 from ws import WsGenerator
 
 
@@ -112,6 +112,34 @@ class SupportedSpec(unittest.TestCase):
         self.assertEqual(thing["size"].cpp_type, "std::optional<Size>")
         self.assertEqual(other["size"].cpp_type, "std::optional<AThingSize>")
         self.assertEqual(gen.enums["Size"].values, ["small", "large"])
+
+    def test_generic_query_enums_take_the_operation_name(self) -> None:
+        # Another operation's sort_by, with other values, must not take or rename this one.
+        spec = copy.deepcopy(BASE)
+        spec["paths"]["/things/{id}"]["get"]["parameters"].append(
+            {"name": "sort_by", "in": "query", "schema": {"type": "string", "enum": ["name"]}})
+        gen = generate(spec)
+        query = {name: m for name, m in next(op for op in gen.operations if op.method_name == "get_thing").query}
+        self.assertEqual(query["sort_by"].cpp_type, "std::optional<GetThingSortBy>")
+        self.assertNotIn("SortBy", gen.enums)
+
+    def test_deprecated_fields_say_so_and_keep_their_replacement(self) -> None:
+        spec = copy.deepcopy(BASE)
+        props = spec["components"]["schemas"]["Thing"]["properties"]
+        props["old"] = {"type": "string", "deprecated": True, "description": "Deprecated. Use `name` instead. More."}
+        props["legacy"] = {"type": "string", "deprecated": True, "description": "Legacy field. Always empty."}
+        props["bare"] = {"type": "string", "deprecated": True}
+        spec["paths"]["/things/{id}"]["get"]["parameters"].append(
+            {"name": "owner", "in": "query", "deprecated": True, "description": "Filter by owner.",
+             "schema": {"type": "string"}})
+        gen = generate(spec)
+        members = {m.json_name: m for m in gen.structs["Thing"].members}
+        self.assertEqual(first_sentence(members["old"].doc), "Deprecated. Use `name` instead.")
+        self.assertEqual(first_sentence(members["legacy"].doc), "Deprecated. Legacy field.")
+        self.assertEqual(first_sentence(members["bare"].doc), "Deprecated.")
+        self.assertEqual(first_sentence(members["name"].doc), "")
+        query = {name: m for name, m in next(op for op in gen.operations if op.method_name == "get_thing").query}
+        self.assertEqual(first_sentence(query["owner"].doc), "Deprecated. Filter by owner.")
 
     def test_array_alias_follows_its_scalar_alias(self) -> None:
         spec = copy.deepcopy(BASE)
@@ -1237,6 +1265,14 @@ class WebSocketSpec(unittest.TestCase):
 
     def test_base_spec_generates(self) -> None:
         self.assertIn("price", self.members("Ticker"))
+
+    def test_deprecated_message_fields_say_so(self) -> None:
+        msg = self.schemas["tickerPayload"]["properties"]["msg"]["properties"]
+        msg["ts"] = {"type": "integer", "deprecated": True, "description": "Unix seconds."}
+        msg["time"] = {"type": "string", "deprecated": True, "description": "Deprecated - use ts_ms."}
+        members = self.members("Ticker")
+        self.assertEqual(first_sentence(members["ts"].doc), "Deprecated. Unix seconds.")
+        self.assertEqual(first_sentence(members["time"].doc), "Deprecated - use ts_ms.")
 
     def test_update_commands_name_the_subscription_with_sid(self) -> None:
         wire = generate_ws(self.spec).wire_header()

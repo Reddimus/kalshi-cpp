@@ -1,6 +1,6 @@
 # REST operations
 
-Covers Kalshi's Predictions OpenAPI 3.37.0 document (`spec/openapi.yaml`).
+Covers Kalshi's Predictions OpenAPI 3.38.0 document (`spec/openapi.yaml`).
 Each row is a `KalshiClient` method.
 
 ## account

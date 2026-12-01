@@ -1,31 +1,13 @@
 #include "kalshi/retry.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <random>
 #include <thread>
 
+#include "retry_after.hpp"
+
 namespace kalshi {
-
-namespace {
-
-/// Parses a delta-seconds Retry-After value. HTTP dates are ignored.
-std::optional<std::chrono::milliseconds> retry_after(const HttpResponse& response) {
-	const std::optional<std::string_view> value = response.header("Retry-After");
-	if (!value) {
-		return std::nullopt;
-	}
-	std::int64_t seconds = 0;
-	const char* end = value->data() + value->size();
-	const std::from_chars_result parsed = std::from_chars(value->data(), end, seconds);
-	if (parsed.ec != std::errc{} || parsed.ptr != end || seconds < 0) {
-		return std::nullopt;
-	}
-	return std::chrono::seconds{std::min<std::int64_t>(seconds, 3600)};
-}
-
-} // namespace
 
 bool should_retry(HttpMethod method, const HttpResponse& response,
 				  const RetryPolicy& policy) noexcept {
@@ -91,8 +73,9 @@ Result<HttpResponse> RetryingTransport::request(HttpMethod method, std::string_v
 		}
 		std::chrono::milliseconds delay = retry_delay(attempt, policy_);
 		if (result) {
-			if (const std::optional<std::chrono::milliseconds> server = retry_after(*result)) {
-				delay = std::min(std::max(delay, *server),
+			if (const std::optional<std::chrono::seconds> server =
+					detail::parse_retry_after(result->header("Retry-After"))) {
+				delay = std::min(std::max<std::chrono::milliseconds>(delay, *server),
 								 std::max(policy_.max_delay, std::chrono::milliseconds::zero()));
 			}
 		}

@@ -31,7 +31,7 @@ using PriceLevelDollarsCountFp = std::array<std::string, 2>;
 
 // ----- Enums ------------------------------------------------------------
 
-/// Deprecated.
+/// Deprecated. Use `outcome_side` (or `book_side`) instead.
 enum class Action : std::uint8_t {
 	Unknown, ///< A value this SDK version does not know.
 	Buy,	 ///< `buy`
@@ -125,8 +125,9 @@ enum class BookSide : std::uint8_t {
 	return "";
 }
 
-/// What a concert cancellation market pays on, read from the show's listing after its scheduled
-/// date has ended
+/// What a concert cancellation market pays on: what the show's listing first shows from the
+/// market's creation to the show's scheduled start (the market's close time is one minute
+/// before it), whatever the listing says afterwards.
 enum class ConcertCover : std::uint8_t {
 	Unknown,   ///< A value this SDK version does not know.
 	Postponed, ///< `postponed`
@@ -503,6 +504,22 @@ to_string(GetMultivariateEventCollectionsStatus value) noexcept {
 	return "";
 }
 
+/// Order event groups by ticker ascending.
+enum class GetPositionsSortBy : std::uint8_t {
+	Unknown,	 ///< A value this SDK version does not know.
+	EventTicker, ///< `event_ticker`
+};
+
+[[nodiscard]] constexpr std::string_view to_string(GetPositionsSortBy value) noexcept {
+	switch (value) {
+		case GetPositionsSortBy::EventTicker:
+			return "event_ticker";
+		case GetPositionsSortBy::Unknown:
+			break;
+	}
+	return "";
+}
+
 /// Type of incentive program
 enum class IncentiveProgramIncentiveType : std::uint8_t {
 	Unknown,		   ///< A value this SDK version does not know.
@@ -552,6 +569,7 @@ enum class IntraExchangeInstanceTransferStatus : std::uint8_t {
 	Unknown,  ///< A value this SDK version does not know.
 	Pending,  ///< `pending`
 	Complete, ///< `complete`
+	Failed,	  ///< `failed`
 };
 
 [[nodiscard]] constexpr std::string_view
@@ -561,6 +579,8 @@ to_string(IntraExchangeInstanceTransferStatus value) noexcept {
 			return "pending";
 		case IntraExchangeInstanceTransferStatus::Complete:
 			return "complete";
+		case IntraExchangeInstanceTransferStatus::Failed:
+			return "failed";
 		case IntraExchangeInstanceTransferStatus::Unknown:
 			break;
 	}
@@ -1288,9 +1308,9 @@ struct Order {
 	std::string user_id;
 	std::string client_order_id;
 	std::string ticker;
-	/// Deprecated.
+	/// Deprecated. Use `outcome_side` (or `book_side`) instead.
 	std::optional<Side> side;
-	/// Deprecated.
+	/// Deprecated. Use `outcome_side` (or `book_side`) instead.
 	std::optional<Action> action;
 	/// The outcome side this order is positioned for.
 	OutcomeSide outcome_side{};
@@ -1474,7 +1494,7 @@ struct BatchCancelOrdersRequestOrder {
 };
 
 struct BatchCancelOrdersRequest {
-	/// An array of order IDs to cancel
+	/// Deprecated. An array of order IDs to cancel
 	std::optional<std::vector<std::string>> ids;
 	/// An array of orders to cancel, each optionally specifying a subaccount
 	std::optional<std::vector<BatchCancelOrdersRequestOrder>> orders;
@@ -1982,11 +2002,13 @@ struct Market {
 	std::string event_ticker;
 	/// Identifies the type of market
 	MarketType market_type{};
+	/// Deprecated.
 	std::optional<std::string> title;
+	/// Deprecated.
 	std::optional<std::string> subtitle;
 	/// Shortened title for the yes side of this market
 	std::string yes_sub_title;
-	/// Deprecated.
+	/// Deprecated. Use `yes_sub_title` instead.
 	std::string no_sub_title;
 	std::string created_time;
 	/// Time of the last non-trading metadata update.
@@ -2065,6 +2087,9 @@ struct Market {
 	/// The ticker of the multivariate event collection
 	std::optional<std::string> mve_collection_ticker;
 	std::optional<std::vector<MveSelectedLeg>> mve_selected_legs;
+	/// For a combo market (`mve_collection_ticker` is set), the number of selected legs that may
+	/// lose while the market still resolves Yes.
+	std::optional<std::int64_t> allowed_leg_misses;
 	std::optional<std::string> primary_participant_key;
 	/// Price level structure for this market, defining price ranges and tick sizes
 	std::string price_level_structure;
@@ -2168,6 +2193,8 @@ struct CreateQuoteRequest {
 	std::optional<bool> post_only;
 	/// Optional subaccount number to place the quote under (0 for primary, 1-63 for subaccounts)
 	std::optional<std::int64_t> subaccount;
+	/// The `allowed_leg_misses` of the RFQ, as you priced it.
+	std::optional<std::int64_t> allowed_leg_misses;
 };
 
 struct CreateQuoteResponse {
@@ -2208,6 +2235,8 @@ struct CreateRFQBatchQuoteRequest {
 	/// Optional subaccount number to place the batch quote under (0 for primary, 1-63 for
 	/// subaccounts)
 	std::optional<std::int64_t> subaccount;
+	/// The `allowed_leg_misses` of the batch's child RFQs, as you priced it.
+	std::optional<std::int64_t> allowed_leg_misses;
 };
 
 struct CreateRFQBatchQuoteResponse {
@@ -2265,6 +2294,9 @@ struct RFQ {
 	std::optional<std::string> mve_collection_ticker;
 	/// Selected legs for the MVE collection
 	std::optional<std::vector<MveSelectedLeg>> mve_selected_legs;
+	/// For an RFQ on a combo (`mve_collection_ticker` is set), the number of selected legs that
+	/// may lose while the combo still pays Yes.
+	std::optional<std::int64_t> allowed_leg_misses;
 	/// Whether to rest the remainder of the RFQ after execution
 	std::optional<bool> rest_remainder;
 	/// Reason for RFQ cancellation if cancelled
@@ -2588,7 +2620,7 @@ struct EventPosition {
 	FixedPointCount total_cost_shares_fp;
 	/// Cost of the aggregate event position in dollars
 	FixedPointDollars event_exposure_dollars;
-	/// Locked in profit and loss, in dollars
+	/// Locked in profit and loss, in dollars, before fees.
 	FixedPointDollars realized_pnl_dollars;
 	/// Fees paid on fill orders, in dollars
 	FixedPointDollars fees_paid_dollars;
@@ -2672,9 +2704,9 @@ struct Fill {
 	std::string ticker;
 	/// Unique identifier for the market (legacy field name, same as ticker)
 	std::string market_ticker;
-	/// Deprecated.
+	/// Deprecated. Use `outcome_side` (or `book_side`) instead.
 	std::optional<Side> side;
-	/// Deprecated.
+	/// Deprecated. Use `outcome_side` (or `book_side`) instead.
 	std::optional<Action> action;
 	/// The outcome side this fill positioned the user for.
 	OutcomeSide outcome_side{};
@@ -3885,7 +3917,7 @@ struct MultivariateEventCollection {
 	/// [DEPRECATED - Use associated_events instead] A list of events associated with the
 	/// collection.
 	std::vector<std::string> associated_event_tickers;
-	/// Whether the collection is ordered.
+	/// Deprecated. Legacy field.
 	bool is_ordered{};
 	/// [DEPRECATED - Use associated_events instead] Whether the collection accepts multiple
 	/// markets from the same event passed into Create.
@@ -4063,7 +4095,7 @@ struct GetPortfolioRestingOrderTotalValueResponse {
 
 /// Query parameters for `get_positions`.
 struct GetPositionsParams {
-	/// The Cursor represents a pointer to the next page of records in the pagination.
+	/// Cursor returned by the previous page.
 	std::optional<std::string> cursor;
 	/// Parameter to specify the number of results per page.
 	std::optional<std::int64_t> limit;
@@ -4073,6 +4105,8 @@ struct GetPositionsParams {
 	/// Filters settlement state, not trading status: `unsettled` (default), `settled` (not yet
 	/// archived), or `all` (both live states).
 	std::optional<SettlementStatus> settlement_status;
+	/// Order event groups by ticker ascending.
+	std::optional<GetPositionsSortBy> sort_by;
 	/// Filter by market ticker
 	std::optional<std::string> ticker;
 	/// Event ticker to filter by.
@@ -4096,7 +4130,7 @@ struct MarketPosition {
 	/// Cost basis of the remaining position in dollars, excluding fees; not current market value
 	/// or realized loss.
 	FixedPointDollars market_exposure_dollars;
-	/// Locked in profit and loss, in dollars
+	/// Locked in profit and loss, in dollars, before fees.
 	FixedPointDollars realized_pnl_dollars;
 	/// Fees paid on fill orders, in dollars
 	FixedPointDollars fees_paid_dollars;
@@ -4134,13 +4168,13 @@ struct GetQuotesParams {
 	std::optional<std::int64_t> limit;
 	/// Filter quotes by status
 	std::optional<std::string> status;
-	/// Filter quotes by quote creator user ID
+	/// Deprecated. Filter quotes by quote creator user ID
 	std::optional<std::string> quote_creator_user_id;
 	/// Filter for quotes created by the authenticated user.
 	std::optional<UserFilter> user_filter;
 	/// Filter for quotes responding to RFQs created by the authenticated user.
 	std::optional<UserFilter> rfq_user_filter;
-	/// Filter quotes by RFQ creator user ID
+	/// Deprecated. Filter quotes by RFQ creator user ID
 	std::optional<std::string> rfq_creator_user_id;
 	/// Filter quotes by RFQ creator subtrader ID (FCM members only)
 	std::optional<std::string> rfq_creator_subtrader_id;
@@ -4284,7 +4318,7 @@ struct GetRfqsParams {
 	std::optional<std::int64_t> limit;
 	/// Filter RFQs by status
 	std::optional<std::string> status;
-	/// Filter RFQs by creator user UUID.
+	/// Deprecated. Filter RFQs by creator user UUID.
 	std::optional<std::string> creator_user_id;
 	std::optional<UserFilter> user_filter;
 };
@@ -4585,7 +4619,7 @@ struct Trade {
 	FixedPointDollars yes_price_dollars;
 	/// No price for this trade in dollars
 	FixedPointDollars no_price_dollars;
-	/// Deprecated.
+	/// Deprecated. Use `taker_outcome_side` (or `taker_book_side`) instead.
 	std::optional<Side> taker_side;
 	/// The outcome side the taker is positioned for.
 	OutcomeSide taker_outcome_side{};

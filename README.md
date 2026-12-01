@@ -96,7 +96,8 @@ Use `kalshi::collect_pages` to paginate across cursors automatically.
 Failing calls return `kalshi::Result<T>` (`std::expected<T, kalshi::Error>`)
 instead of throwing exceptions. Check `Error::code` (for example `RateLimited`
 or `NetworkError`), `Error::http_status`, and `Error::api_code` for exchange
-rejections.
+rejections. `Error::retry_after` holds the wait Kalshi asked for, when it sent
+one.
 
 ## Authenticate
 

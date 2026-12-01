@@ -41,7 +41,8 @@ except ImportError:  # pragma: no cover - guidance for developers
 
 from common import (ROOT, EnumType, Member, StructType, check_enums, check_identifier, check_schema,
                     clang_format, doc_lines, emit_enum, emit_enum_adapter, emit_enum_parser, emit_struct,
-                    enumerator, load_contract_yaml, first_sentence, ordered_structs, pascal, ref_name, snake)
+                    enumerator, load_contract_yaml, first_sentence, mark_deprecated, ordered_structs, pascal, ref_name,
+                    snake)
 from ws import WS_SPEC, WsGenerator
 
 SPEC = ROOT / "spec" / "openapi.yaml"
@@ -165,7 +166,7 @@ METHOD_RENAMES = {
 }
 
 # Property names too generic to name an enum on their own.
-GENERIC_ENUM_PROPERTIES = {"status", "type", "result", "market_result", "filter", "incentive_type"}
+GENERIC_ENUM_PROPERTIES = {"status", "type", "result", "market_result", "filter", "incentive_type", "sort_by"}
 
 # Shared names for common inline enum value sets.
 ENUM_NAMES_BY_VALUES = {
@@ -607,7 +608,8 @@ class Generator:
         member = Member(
             json_name=json_name,
             cpp_type=cpp if plain else f"std::optional<{cpp}>",
-            doc=schema.get("description") or schema_u.get("description", ""),
+            doc=mark_deprecated(schema.get("description") or schema_u.get("description", ""),
+                                bool(schema.get("deprecated") or schema_u.get("deprecated"))),
             fixed_point=bool(fixed) and not collection,
             fixed_point_items=fixed if collection and fixed != DEEP_FIXED_POINT else "",
             fixed_point_deep=fixed == DEEP_FIXED_POINT,
@@ -943,6 +945,8 @@ class Generator:
                 schema = dict(p.get("schema", {}))
                 if not schema.get("description") and p.get("description"):
                     schema["description"] = p["description"]
+                if p.get("deprecated"):
+                    schema["deprecated"] = True
                 if GO_TAG in p:
                     if GO_TAG in schema:
                         raise SystemExit(f"{op_id} parameter {p['name']}: {GO_TAG} on both the parameter and its schema")

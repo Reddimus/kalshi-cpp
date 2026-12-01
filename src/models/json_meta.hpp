@@ -306,6 +306,13 @@ parse_get_multivariate_event_collections_status(std::string_view text) noexcept 
 	return GetMultivariateEventCollectionsStatus::Unknown;
 }
 
+inline GetPositionsSortBy parse_get_positions_sort_by(std::string_view text) noexcept {
+	if (text == "event_ticker") {
+		return GetPositionsSortBy::EventTicker;
+	}
+	return GetPositionsSortBy::Unknown;
+}
+
 inline IncentiveProgramIncentiveType
 parse_incentive_program_incentive_type(std::string_view text) noexcept {
 	if (text == "liquidity") {
@@ -341,6 +348,9 @@ parse_intra_exchange_instance_transfer_status(std::string_view text) noexcept {
 	}
 	if (text == "complete") {
 		return IntraExchangeInstanceTransferStatus::Complete;
+	}
+	if (text == "failed") {
+		return IntraExchangeInstanceTransferStatus::Failed;
 	}
 	return IntraExchangeInstanceTransferStatus::Unknown;
 }
@@ -1069,6 +1079,25 @@ struct to<JSON, kalshi::GetMultivariateEventCollectionsStatus> {
 	template <auto Opts>
 	static void op(const kalshi::GetMultivariateEventCollectionsStatus& value, auto&& ctx,
 				   auto&&... args) {
+		const std::string_view text = kalshi::to_string(value);
+		serialize<JSON>::op<Opts>(text, ctx, args...);
+	}
+};
+
+template <>
+struct from<JSON, kalshi::GetPositionsSortBy> {
+	template <auto Opts>
+	static void op(kalshi::GetPositionsSortBy& value, auto&& ctx, auto&& it, auto&& end) {
+		std::string text{};
+		parse<JSON>::op<Opts>(text, ctx, it, end);
+		value = kalshi::detail::parse_get_positions_sort_by(text);
+	}
+};
+
+template <>
+struct to<JSON, kalshi::GetPositionsSortBy> {
+	template <auto Opts>
+	static void op(const kalshi::GetPositionsSortBy& value, auto&& ctx, auto&&... args) {
 		const std::string_view text = kalshi::to_string(value);
 		serialize<JSON>::op<Opts>(text, ctx, args...);
 	}
