@@ -614,11 +614,12 @@ TEST_F(WsClient, ConnectFailsInsideStateCallbacksOnTheCallersThread) {
 	kalshi::WsConfig config = local(server);
 	config.reconnect_delay = 200ms;
 	config.max_reconnect_delay = 200ms;
-	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+	// Declared before the client, so a failed assertion stops it before these go.
 	std::mutex mutex;
 	std::condition_variable changed;
 	std::vector<kalshi::WsState> states;
 	std::vector<std::string> inner;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
 	ws.on_state_change([&](kalshi::WsState state) {
 		std::string error;
 		if (state == kalshi::WsState::Disconnected) {
@@ -658,6 +659,34 @@ TEST_F(WsClient, ConnectFailsInsideStateCallbacksOnTheCallersThread) {
 	}
 	EXPECT_EQ(std::count(states.begin(), states.end(), kalshi::WsState::Disconnected), 2);
 	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
+}
+
+// Those caller-thread callbacks run under the client's lifecycle lock, which
+// they may reenter: disconnect() and destroying the client still work there.
+TEST_F(WsClient, CallerThreadStateCallbacksMayDisconnectOrDestroyTheClient) {
+	std::atomic<int> disconnects{0};
+	std::unique_ptr<kalshi::WebSocketClient> ws =
+		std::make_unique<kalshi::WebSocketClient>(kalshi::test::make_signer(), local(server));
+	ws->on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			++disconnects;
+			ws->disconnect();
+		}
+	});
+	ASSERT_TRUE(ws->connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	ws->disconnect();
+	EXPECT_EQ(disconnects.load(), 1);
+
+	ASSERT_TRUE(ws->connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(2));
+	ws->on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			ws.reset();
+		}
+	});
+	ws->disconnect();
+	EXPECT_EQ(ws, nullptr);
 }
 
 TEST_F(WsClient, ConnectionsThatDropAtOnceCountAsFailedAttempts) {

@@ -219,7 +219,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	detail::CallbackSlot<void(const WsError&)> error_callback;
 	detail::CallbackSlot<void(WsState)> state_callback;
 
-	std::mutex lifecycle; // serializes connect() and disconnect() on callers' threads
+	/// Serializes connect() and disconnect() on callers' threads. The Disconnected
+	/// report either makes on its caller's thread runs under it, so the report comes
+	/// before any session another caller starts. Recursive, so that callback may
+	/// call disconnect() or destroy the client.
+	std::recursive_mutex lifecycle;
 
 	mutable std::mutex mutex;
 	std::condition_variable changed;
@@ -291,8 +295,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	/// Runs a claimed Disconnected report on a caller's thread, where connect()
-	/// fails as it does on the service thread. Touches no member after the
-	/// callback, which may destroy the client.
+	/// fails as it does on the service thread. Callers hold `lifecycle` and a
+	/// reference to this Impl, which outlives a callback that destroys the client.
 	void report_on_caller() const {
 		const std::uint64_t outer = reporting_client;
 		reporting_client = serial;
@@ -311,17 +315,13 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			return std::unexpected(
 				Error::network("connect() cannot run inside a WebSocket callback"));
 		}
-		bool claimed = false;
-		Result<void> result;
-		{
-			const std::lock_guard lifecycle_lock(lifecycle);
-			result = connect_session();
-			// The session this replaced may have last reported Reconnecting. Its
-			// service thread and the failed one's are joined, and no other session
-			// can start while `lifecycle` is held, so the claim is this call's.
-			claimed = !result && claim_disconnected();
-		}
-		if (claimed) {
+		const std::shared_ptr<const Impl> self = shared_from_this();
+		const std::lock_guard lifecycle_lock(lifecycle);
+		Result<void> result = connect_session();
+		// The session this replaced may have last reported Reconnecting. Its
+		// service thread and the failed one's are joined, and no other session
+		// can start while `lifecycle` is held.
+		if (!result && claim_disconnected()) {
 			report_on_caller();
 		}
 		return result;
@@ -528,15 +528,12 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			}
 			return;
 		}
-		bool claimed = false;
-		{
-			const std::lock_guard lifecycle_lock(lifecycle);
-			// A connect() may have started a new session before we got the lock.
-			was_up = stop(true) || was_up;
-			reap();
-			claimed = was_up && claim_disconnected();
-		}
-		if (claimed) {
+		const std::shared_ptr<const Impl> self = shared_from_this();
+		const std::lock_guard lifecycle_lock(lifecycle);
+		// A connect() may have started a new session before we got the lock.
+		was_up = stop(true) || was_up;
+		reap();
+		if (was_up && claim_disconnected()) {
 			report_on_caller();
 		}
 	}
