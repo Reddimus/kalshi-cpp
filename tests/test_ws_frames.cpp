@@ -3,6 +3,7 @@
 
 #include "kalshi/websocket.hpp"
 
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <optional>
 #include <string>
@@ -259,8 +260,36 @@ TEST(WsFrames, SubscriptionListsRejectEntriesMissingRequiredMembers) {
 		 {std::string_view{}, std::string_view{"{}"}, std::string_view{"null"},
 		  std::string_view{R"([{"channel":"ticker"}])"}, std::string_view{R"([{"sid":2}])"},
 		  std::string_view{R"([{"channel":"ticker","sid":0}])"},
-		  std::string_view{R"([{"channel":"ticker","sid":2},{"channel":"fill","sid":-3}])"}}) {
+		  std::string_view{R"([{"channel":"ticker","sid":2},{"channel":"fill","sid":-3}])"},
+		  std::string_view{R"([{"channel":"","sid":2}])"}}) {
 		EXPECT_FALSE(kalshi::detail::parse_subscription_list(std::string{msg}).has_value()) << msg;
+	}
+}
+
+// A confirmation's sid sits in `msg`, and its `id` names the subscribe it answers.
+TEST(WsFrames, MalformedConfirmationsKeepTheirSidAndCommandId) {
+	struct Case {
+		std::string_view json;
+		std::optional<std::int64_t> sid;
+		std::optional<std::int64_t> id;
+	};
+	for (const Case& test : {
+			 Case{R"({"type":"subscribed","id":2,"msg":{"sid":5}})", 5, 2},
+			 Case{R"({"type":"subscribed","msg":{"channel":7,"sid":5},"id":2})", 5, 2},
+			 Case{R"({"type":"subscribed","id":2,"msg":{"channel":"ticker","sid":0}})", {}, 2},
+			 Case{R"({"type":"subscribed","id":2,"msg":{"channel":"ticker","sid":-3}})", {}, 2},
+			 // Only `msg.sid` is the confirmation's sid.
+			 Case{R"({"type":"subscribed","id":2,"sid":9,"msg":{"channel":"ticker"}})", {}, 2},
+			 Case{R"({"type":"subscribed","id":0,"msg":{"sid":5}})", 5, {}},
+		 }) {
+		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{test.json});
+		const kalshi::detail::MalformedFrame* malformed =
+			std::get_if<kalshi::detail::MalformedFrame>(&frame);
+		ASSERT_NE(malformed, nullptr) << test.json;
+		EXPECT_EQ(malformed->type, "subscribed") << test.json;
+		EXPECT_EQ(malformed->sid, test.sid) << test.json;
+		EXPECT_EQ(malformed->seq, std::nullopt) << test.json;
+		EXPECT_EQ(malformed->id, test.id) << test.json;
 	}
 }
 
@@ -442,6 +471,40 @@ TEST(WsFrames, ExplicitDefaultKnownFieldsAndIgnoredSubscriptionKeyPass) {
 	const kalshi::detail::Frame nested_zero = kalshi::detail::parse_frame(
 		R"({"type":"cfbenchmarks_value","sid":1,"seq":1,"msg":{"avg_60s_data":{"value":null,"window_size":0}}})");
 	EXPECT_TRUE(as<kalshi::ws::Update<kalshi::ws::CfbenchmarksValue>>(nested_zero) != nullptr);
+}
+
+// No member of any message is meaningfully empty: tickers, IDs, prices, counts,
+// and timestamps all have content. An empty string is as empty as a missing one.
+TEST(WsFrames, MsgsHoldingOnlyEmptyStringsAreRejected) {
+	for (
+		const std::string_view json : {
+			std::string_view{R"({"type":"ticker","sid":5,"msg":{"market_ticker":""}})"},
+			std::string_view{
+				R"({"type":"ticker","sid":5,"msg":{"market_ticker":"","price_dollars":""}})"},
+			std::string_view{R"({"type":"ticker","sid":5,"msg":{"market_ticker":"","unknown":1}})"},
+			std::string_view{R"({"type":"trade","sid":11,"seq":2,"msg":{"trade_id":""}})"},
+			std::string_view{R"({"type":"fill","sid":13,"msg":{"trade_id":""}})"},
+			std::string_view{R"({"type":"fill","sid":13,"msg":{"client_order_id":""}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"additional_metadata":{"name":""}}})"},
+		}) {
+		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
+		EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(frame)) << json;
+	}
+
+	// Empty strings beside real content are kept as they are: Kalshi sends
+	// `"subtitle":""` in every event_lifecycle frame.
+	const kalshi::detail::Frame lifecycle = kalshi::detail::parse_frame(
+		R"({"type":"event_lifecycle","sid":3,"seq":1,"msg":{"event_ticker":"KXE","subtitle":""}})");
+	const kalshi::ws::Update<kalshi::ws::EventLifecycle>* event =
+		as<kalshi::ws::Update<kalshi::ws::EventLifecycle>>(lifecycle);
+	ASSERT_NE(event, nullptr);
+	EXPECT_EQ(event->msg.event_ticker, "KXE");
+	EXPECT_EQ(event->msg.subtitle, "");
+
+	const kalshi::detail::Frame zero_beside_empty = kalshi::detail::parse_frame(
+		R"({"type":"ticker","sid":5,"msg":{"market_ticker":"","dollar_volume":0}})");
+	EXPECT_TRUE(as<kalshi::ws::Update<kalshi::ws::Ticker>>(zero_beside_empty) != nullptr);
 }
 
 TEST(WsFrames, EbattleDataFramesAndMatchIdsOkRepliesParse) {

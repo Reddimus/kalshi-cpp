@@ -72,6 +72,9 @@ public:
 	std::vector<ws::Subscription> on_disconnected();
 	void clear();
 
+	/// Activates the subscription the confirmation answers. A confirmation of
+	/// another channel than the one subscribed fails that subscription and ends
+	/// the server's, as does a confirmation nothing here is waiting for.
 	Reaction on_subscribed(const SubscribedFrame& frame);
 	Reaction on_unsubscribed(const UnsubscribedFrame& frame);
 	/// `ok` and `error` frames on sequenced channels share the data's `seq`,
@@ -82,11 +85,14 @@ public:
 	/// Fills in Update::subscription and reports sequence gaps, snapshots
 	/// included. On an orderbook_delta gap, `resync` requests fresh snapshots.
 	/// A reply carrying a command ID, such as a get_snapshot snapshot, completes it.
-	/// Sets Reaction::drop_data when `sid` does not belong to a live subscription.
+	/// Sets Reaction::drop_data when `sid` does not belong to a live subscription,
+	/// and also reports an error when it belongs to one of another channel. A
+	/// dropped message leaves the subscription's sequence alone.
 	Reaction on_data(WsMessage& message, bool resync);
 	/// Reports a malformed frame, attaching it to the subscription when `sid`
 	/// is live and requesting an orderbook snapshot resync when `resync` is set.
-	/// A seq the frame skips is reported in Reaction::gap.
+	/// A seq the frame skips is reported in Reaction::gap. A `subscribed` frame is
+	/// attached to the subscribe its `id` answers instead, since its sid is new.
 	Reaction on_malformed(const MalformedFrame& frame, bool resync);
 
 	[[nodiscard]] std::vector<ws::Subscription> subscriptions() const;
@@ -147,6 +153,8 @@ private:
 	std::string update_frame(Entry& entry, const ws::UpdateSubscriptionParams& params,
 							 bool replay = false);
 	std::string unsubscribe_frame(Entry& entry);
+	/// Unsubscribes a sid the server created that no subscription here owns.
+	std::string end_unowned(std::int64_t sid);
 
 	std::int64_t next_id_{1};
 	std::map<std::int64_t, Entry> entries_; // by Subscription::id

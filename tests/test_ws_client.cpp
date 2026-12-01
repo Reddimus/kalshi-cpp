@@ -820,6 +820,38 @@ TEST_F(WsClient, MalformedListReplyReportsGapBeforeParseError) {
 	EXPECT_FALSE(server.next_command(200ms).has_value());
 }
 
+TEST_F(WsClient, ConfirmationOfAnotherChannelFailsTheSubscriptionAndEndsTheServers) {
+	Recorder recorder;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
+	recorder.attach(ws);
+	ASSERT_TRUE(ws.connect().has_value());
+	const kalshi::Result<kalshi::ws::Subscription> ticker =
+		ws.subscribe(kalshi::ws::Channel::Ticker, {.market_tickers = {"KXA"}});
+	ASSERT_TRUE(ticker.has_value());
+	const std::optional<std::string> command = server.next_command();
+	ASSERT_TRUE(command.has_value());
+	server.send(subscribed(id_of(*command), "trade", 5));
+
+	const std::optional<kalshi::WsError> error = recorder.next_error();
+	ASSERT_TRUE(error.has_value());
+	EXPECT_EQ(error->subscription, *ticker);
+	EXPECT_EQ(error->sid, 5);
+	EXPECT_TRUE(has(error->message, "on channel trade, not ticker")) << error->message;
+	const std::optional<std::string> unsubscribe = server.next_command();
+	ASSERT_TRUE(unsubscribe.has_value());
+	EXPECT_TRUE(has(*unsubscribe, R"("cmd":"unsubscribe","params":{"sids":[5]})")) << *unsubscribe;
+	EXPECT_TRUE(ws.subscriptions().empty());
+
+	// The trade the server streams on that sid is not delivered as the ticker's.
+	server.send(
+		R"({"type":"trade","sid":5,"seq":1,"msg":{"trade_id":"T1","market_ticker":"KXA"}})");
+	server.send(R"({"type":"error","id":99,"msg":{"code":1,"msg":"sentinel"}})");
+	const std::optional<kalshi::WsError> sentinel = recorder.next_error();
+	ASSERT_TRUE(sentinel.has_value());
+	EXPECT_EQ(sentinel->message, "sentinel");
+	EXPECT_FALSE(recorder.next<kalshi::ws::Update<kalshi::ws::Trade>>(200ms).has_value());
+}
+
 TEST_F(WsClient, EmptyMsgDataFrameIsNotDeliveredAndResyncsOrderbook) {
 	Recorder recorder;
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));

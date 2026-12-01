@@ -72,6 +72,10 @@ AT_MOST_ONE_ALTERNATIVES = {
     ),
 }
 
+# A fixed-point schema's prose that limits every request's decimal places, as FixedPointCount's
+# "Requests accept 0-2 decimal places" does.
+REQUEST_PLACES = re.compile(r"\bRequests accept 0-(\d+) decimal places\b")
+
 # Schemas whose prose says a whole-contract count and its fixed-point twin must match when both
 # are provided (#136). Kalshi reads a zero count as not provided, so 0 is not compared.
 MATCHING_COUNTS = {
@@ -511,6 +515,16 @@ class Generator:
             return "RawJson", "raw", "", "", ""
         return self.primitive(schema), "string" if kind == "string" else "scalar", "", "", ""
 
+    def request_places(self, alias: str) -> int | None:
+        """The most decimal places a request may send for the fixed-point `alias`.
+
+        Only an unconditional rule counts: FixedPointCount says "Requests accept 0-2 decimal
+        places", while FixedPointDollars says only that "most" request fields accept 2-4.
+        """
+        description = self.schemas.get(alias, {}).get("description", "") if alias else ""
+        match = REQUEST_PLACES.search(description)
+        return int(match.group(1)) if match else None
+
     def member(self, owner: str, json_name: str, schema: dict, required: bool, parameter: bool = False) -> Member:
         schema_u = self.unwrap(schema)
         cpp, kind, element, fixed, nested = self.type_of(schema, owner + pascal(json_name), json_name, parameter)
@@ -537,6 +551,7 @@ class Generator:
             fixed_point=bool(fixed) and not collection,
             fixed_point_items=fixed if collection and fixed != DEEP_FIXED_POINT else "",
             fixed_point_deep=fixed == DEEP_FIXED_POINT,
+            fixed_point_places=self.request_places(fixed) if fixed != DEEP_FIXED_POINT else None,
             nested_element=nested,
             required=plain,
             base_kind=kind,
@@ -1286,6 +1301,10 @@ class Generator:
                "\tif (month == 2) {\n\t\tlast = leap ? 29 : 28;\n"
                "\t} else if (month == 4 || month == 6 || month == 9 || month == 11) {\n\t\tlast = 30;\n\t}\n"
                "\treturn month >= 1 && month <= 12 && day >= 1 && day <= last;\n}\n\n"
+               "/// Whether the decimal `text` has at most `places` digits after its point.\n"
+               "inline bool has_at_most_places(std::string_view text, std::size_t places) noexcept {\n"
+               "\tconst std::size_t point = text.find('.');\n"
+               "\treturn point == std::string_view::npos || text.size() - point - 1 <= places;\n}\n\n"
                "/// Whether the fixed-point `text` is exactly the whole number `whole`.\n"
                "inline bool fixed_point_equals(std::string_view text, std::int64_t whole) {\n"
                "\tconst Result<FixedPoint> value = FixedPoint::parse(text);\n"
@@ -1303,14 +1322,25 @@ class Generator:
                 if m.fixed_point:
                     cond = f"({access} && !FixedPoint::parse(*{access}))" if opt else f"!FixedPoint::parse({access})"
                     out.append(f'\tif ({cond}) {{\n\t\treturn invalid("{name}", "{m.json_name}", "is not a fixed-point decimal");\n\t}}\n')
+                    if m.fixed_point_places is not None:
+                        places = m.fixed_point_places
+                        cond = (f"({access} && !has_at_most_places(*{access}, {places}))" if opt
+                                else f"!has_at_most_places({access}, {places})")
+                        out.append(f'\tif ({cond}) {{\n\t\treturn invalid("{name}", "{m.json_name}", '
+                                   f'"has more than {places} decimal places");\n\t}}\n')
                 elif m.fixed_point_items:
                     rng = f"*{access}" if opt else access
                     guard_open = f"\tif ({access}) {{\n" if opt else ""
                     guard_close = "\t}\n" if opt else ""
+                    places = ""
+                    if m.fixed_point_places is not None:
+                        places = (f"\t\tif (!has_at_most_places(item, {m.fixed_point_places})) {{\n"
+                                  f'\t\t\treturn invalid("{name}", "{m.json_name}", '
+                                  f'"has an item with more than {m.fixed_point_places} decimal places");\n\t\t}}\n')
                     out.append(f"{guard_open}\tfor (const {m.fixed_point_items}& item : {rng}) {{\n"
                                "\t\tif (!FixedPoint::parse(item)) {\n"
                                f'\t\t\treturn invalid("{name}", "{m.json_name}", "has an item that is not a fixed-point decimal");\n'
-                               f"\t\t}}\n\t}}\n{guard_close}")
+                               f"\t\t}}\n{places}\t}}\n{guard_close}")
                 elif m.required and m.base_kind == "enum":
                     out.append(f'\tif ({access} == {m.element}::Unknown) {{\n\t\treturn invalid("{name}", "{m.json_name}", "is required");\n\t}}\n')
                 elif m.required and m.base_kind == "string":

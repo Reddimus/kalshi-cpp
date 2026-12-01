@@ -293,6 +293,43 @@ TEST(ApiSupport, ValidationRejectsMissingEnumsAndMalformedDecimals) {
 	EXPECT_FALSE(kalshi::detail::validate(batch).has_value());
 }
 
+// FixedPointCount: "Requests accept 0-2 decimal places ... the minimum granularity
+// is 0.01 contracts."
+TEST(ApiSupport, ValidationRejectsCountsWithMoreThanTwoDecimalPlaces) {
+	kalshi::CreateOrderV2Request order;
+	order.ticker = "KXTEST";
+	order.side = kalshi::BookSide::Bid;
+	order.price = "0.42";
+	order.time_in_force = kalshi::TimeInForce::GoodTillCanceled;
+	order.self_trade_prevention_type = kalshi::SelfTradePreventionType::TakerAtCross;
+	for (const std::string_view count : {"10", "10.0", "10.00", "2.55", "-1.50"}) {
+		order.count = std::string{count};
+		EXPECT_TRUE(kalshi::detail::validate(order).has_value()) << count;
+	}
+	for (const std::string_view count : {"2.555", "0.001", "10.000"}) {
+		order.count = std::string{count};
+		const kalshi::Result<void> result = kalshi::detail::validate(order);
+		ASSERT_FALSE(result.has_value()) << count;
+		EXPECT_EQ(result.error().message,
+				  "CreateOrderV2Request.count has more than 2 decimal places");
+	}
+
+	EXPECT_FALSE(kalshi::detail::validate(kalshi::DecreaseOrderV2Request{.reduce_by = "1.005"}));
+	EXPECT_FALSE(kalshi::detail::validate(kalshi::DecreaseOrderV2Request{.reduce_to = "5.555"}));
+	EXPECT_FALSE(
+		kalshi::detail::validate(kalshi::CreateOrderGroupRequest{.contracts_limit_fp = "5.555"}));
+	EXPECT_TRUE(
+		kalshi::detail::validate(kalshi::CreateOrderGroupRequest{.contracts_limit_fp = "5.50"}));
+
+	// Dollar fields keep their looser rule: the spec says only that "most" accept 2-4
+	// places, so no field's limit is certain.
+	order.count = "1";
+	for (const std::string_view price : {"0.5", "0.56", "0.5600", "0.560000"}) {
+		order.price = std::string{price};
+		EXPECT_TRUE(kalshi::detail::validate(order).has_value()) << price;
+	}
+}
+
 TEST(ApiSupport, NullTransportUsesTheDefaultHttpClient) {
 	const kalshi::KalshiClient client{std::shared_ptr<const kalshi::HttpTransport>{}};
 	EXPECT_NE(dynamic_cast<const kalshi::HttpClient*>(&client.transport()), nullptr);

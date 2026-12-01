@@ -536,6 +536,144 @@ inline bool is_data_type(std::string_view type) noexcept {
 		   type == "ticker" || type == "trade" || type == "user_order";
 }
 
+// Whether a subscription to `channel` carries the message, from each channel's
+// `messages` in the spec.
+inline bool carried_by(const ws::OrderbookSnapshot& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::OrderbookDelta;
+}
+
+inline bool carried_by(const ws::OrderbookDelta& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::OrderbookDelta;
+}
+
+inline bool carried_by(const ws::Ticker& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Ticker;
+}
+
+inline bool carried_by(const ws::Trade& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Trade;
+}
+
+inline bool carried_by(const ws::Fill& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Fill;
+}
+
+inline bool carried_by(const ws::MarketPosition& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::MarketPositions;
+}
+
+inline bool carried_by(const ws::EventLifecycle& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::MarketLifecycleV2 ||
+		   channel == ws::Channel::MultivariateMarketLifecycle;
+}
+
+inline bool carried_by(const ws::EventFeeUpdate& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::MarketLifecycleV2;
+}
+
+inline bool carried_by(const ws::MultivariateMarketLifecycle& /*message*/,
+					   ws::Channel channel) noexcept {
+	return channel == ws::Channel::MultivariateMarketLifecycle;
+}
+
+inline bool carried_by(const ws::RfqCreated& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::RfqDeleted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::QuoteCreated& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::QuoteAccepted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::QuoteExecuted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::RfqBatchCreated& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::RfqBatchDeleted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::BatchQuoteCreated& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::RfqBatchBestQuotes& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::BatchQuoteAccepted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::RfqBatchExecuted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::BatchQuoteExecuted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::OrderGroupUpdates& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::OrderGroupUpdates;
+}
+
+inline bool carried_by(const ws::UserOrder& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::UserOrders;
+}
+
+inline bool carried_by(const ws::EbattleScores& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::EbattleScores;
+}
+
+inline bool carried_by(const ws::EbattleScoresMatchlist& /*message*/,
+					   ws::Channel channel) noexcept {
+	return channel == ws::Channel::EbattleScores;
+}
+
+inline bool carried_by(const ws::CfbenchmarksValue& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::CfbenchmarksValue;
+}
+
+inline bool carried_by(const ws::CfbenchmarksIndexList& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::CfbenchmarksValue;
+}
+
+inline bool carried_by(const ws::CfbenchmarksValue5Hz& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::CfbenchmarksValue5hz;
+}
+
+inline bool carried_by(const ws::Cfbenchmarks5HzIndexList& /*message*/,
+					   ws::Channel channel) noexcept {
+	return channel == ws::Channel::CfbenchmarksValue5hz;
+}
+
+inline bool carried_by(const ws::PythValue& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::PythValue;
+}
+
+inline bool carried_by(const ws::PythUnderlyingList& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::PythValue;
+}
+
+inline bool carried_by(const ws::MarketMetadataUpdated& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::MarketLifecycleV2;
+}
+
+inline bool carried_by(const ws::MarketLifecycleV2& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::MarketLifecycleV2;
+}
+
 } // namespace kalshi::detail
 
 namespace glz {

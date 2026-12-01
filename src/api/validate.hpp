@@ -84,6 +84,12 @@ inline bool is_valid_date(std::string_view text) noexcept {
 	return month >= 1 && month <= 12 && day >= 1 && day <= last;
 }
 
+/// Whether the decimal `text` has at most `places` digits after its point.
+inline bool has_at_most_places(std::string_view text, std::size_t places) noexcept {
+	const std::size_t point = text.find('.');
+	return point == std::string_view::npos || text.size() - point - 1 <= places;
+}
+
 /// Whether the fixed-point `text` is exactly the whole number `whole`.
 inline bool fixed_point_equals(std::string_view text, std::int64_t whole) {
 	const Result<FixedPoint> value = FixedPoint::parse(text);
@@ -258,6 +264,9 @@ inline Result<void> validate(const AmendOrderV2Request& value) {
 	if (!FixedPoint::parse(value.count)) {
 		return invalid("AmendOrderV2Request", "count", "is not a fixed-point decimal");
 	}
+	if (!has_at_most_places(value.count, 2)) {
+		return invalid("AmendOrderV2Request", "count", "has more than 2 decimal places");
+	}
 	if (value.expiration_time && (*value.expiration_time < 0)) {
 		return invalid("AmendOrderV2Request", "expiration_time", "is outside its allowed range");
 	}
@@ -337,6 +346,9 @@ inline Result<void> validate(const CreateOrderV2Request& value) {
 	}
 	if (!FixedPoint::parse(value.count)) {
 		return invalid("CreateOrderV2Request", "count", "is not a fixed-point decimal");
+	}
+	if (!has_at_most_places(value.count, 2)) {
+		return invalid("CreateOrderV2Request", "count", "has more than 2 decimal places");
 	}
 	if (!FixedPoint::parse(value.price)) {
 		return invalid("CreateOrderV2Request", "price", "is not a fixed-point decimal");
@@ -575,6 +587,10 @@ inline Result<void> validate(const CreateOrderGroupRequest& value) {
 		return invalid("CreateOrderGroupRequest", "contracts_limit_fp",
 					   "is not a fixed-point decimal");
 	}
+	if ((value.contracts_limit_fp && !has_at_most_places(*value.contracts_limit_fp, 2))) {
+		return invalid("CreateOrderGroupRequest", "contracts_limit_fp",
+					   "has more than 2 decimal places");
+	}
 	if (!value.contracts_limit && !value.contracts_limit_fp) {
 		return invalid("CreateOrderGroupRequest", "fields",
 					   "requires at least one of contracts_limit or contracts_limit_fp");
@@ -597,6 +613,10 @@ inline Result<void> validate(const CreateOrderWithExitTriggerRequest& value) {
 	if (!FixedPoint::parse(value.count)) {
 		return invalid("CreateOrderWithExitTriggerRequest", "count",
 					   "is not a fixed-point decimal");
+	}
+	if (!has_at_most_places(value.count, 2)) {
+		return invalid("CreateOrderWithExitTriggerRequest", "count",
+					   "has more than 2 decimal places");
 	}
 	if (!FixedPoint::parse(value.price)) {
 		return invalid("CreateOrderWithExitTriggerRequest", "price",
@@ -660,6 +680,9 @@ inline Result<void> validate(const CreateRFQBatchChild& value) {
 	if ((value.contracts_fp && !FixedPoint::parse(*value.contracts_fp))) {
 		return invalid("CreateRFQBatchChild", "contracts_fp", "is not a fixed-point decimal");
 	}
+	if ((value.contracts_fp && !has_at_most_places(*value.contracts_fp, 2))) {
+		return invalid("CreateRFQBatchChild", "contracts_fp", "has more than 2 decimal places");
+	}
 	if ((value.target_cost_dollars && !FixedPoint::parse(*value.target_cost_dollars))) {
 		return invalid("CreateRFQBatchChild", "target_cost_dollars",
 					   "is not a fixed-point decimal");
@@ -713,6 +736,9 @@ inline Result<void> validate(const CreateRFQBatchRequest& value) {
 	}
 	if ((value.contracts_fp && !FixedPoint::parse(*value.contracts_fp))) {
 		return invalid("CreateRFQBatchRequest", "contracts_fp", "is not a fixed-point decimal");
+	}
+	if ((value.contracts_fp && !has_at_most_places(*value.contracts_fp, 2))) {
+		return invalid("CreateRFQBatchRequest", "contracts_fp", "has more than 2 decimal places");
 	}
 	if ((value.target_cost_dollars && !FixedPoint::parse(*value.target_cost_dollars))) {
 		return invalid("CreateRFQBatchRequest", "target_cost_dollars",
@@ -768,6 +794,9 @@ inline Result<void> validate(const CreateRFQRequest& value) {
 	}
 	if ((value.contracts_fp && !FixedPoint::parse(*value.contracts_fp))) {
 		return invalid("CreateRFQRequest", "contracts_fp", "is not a fixed-point decimal");
+	}
+	if ((value.contracts_fp && !has_at_most_places(*value.contracts_fp, 2))) {
+		return invalid("CreateRFQRequest", "contracts_fp", "has more than 2 decimal places");
 	}
 	if ((value.target_cost_dollars && !FixedPoint::parse(*value.target_cost_dollars))) {
 		return invalid("CreateRFQRequest", "target_cost_dollars", "is not a fixed-point decimal");
@@ -842,8 +871,14 @@ inline Result<void> validate(const DecreaseOrderV2Request& value) {
 	if ((value.reduce_by && !FixedPoint::parse(*value.reduce_by))) {
 		return invalid("DecreaseOrderV2Request", "reduce_by", "is not a fixed-point decimal");
 	}
+	if ((value.reduce_by && !has_at_most_places(*value.reduce_by, 2))) {
+		return invalid("DecreaseOrderV2Request", "reduce_by", "has more than 2 decimal places");
+	}
 	if ((value.reduce_to && !FixedPoint::parse(*value.reduce_to))) {
 		return invalid("DecreaseOrderV2Request", "reduce_to", "is not a fixed-point decimal");
+	}
+	if ((value.reduce_to && !has_at_most_places(*value.reduce_to, 2))) {
+		return invalid("DecreaseOrderV2Request", "reduce_to", "has more than 2 decimal places");
 	}
 	if (value.reduce_by.has_value() == value.reduce_to.has_value()) {
 		return invalid("DecreaseOrderV2Request", "fields",
@@ -1568,6 +1603,10 @@ inline Result<void> validate(const UpdateOrderGroupLimitRequest& value) {
 	if ((value.contracts_limit_fp && !FixedPoint::parse(*value.contracts_limit_fp))) {
 		return invalid("UpdateOrderGroupLimitRequest", "contracts_limit_fp",
 					   "is not a fixed-point decimal");
+	}
+	if ((value.contracts_limit_fp && !has_at_most_places(*value.contracts_limit_fp, 2))) {
+		return invalid("UpdateOrderGroupLimitRequest", "contracts_limit_fp",
+					   "has more than 2 decimal places");
 	}
 	if (!value.contracts_limit && !value.contracts_limit_fp) {
 		return invalid("UpdateOrderGroupLimitRequest", "fields",

@@ -247,6 +247,30 @@ class SupportedSpec(unittest.TestCase):
         self.assertIn("detail::validate(body)", gen.operations_source("things", [quote]))
         self.assertFalse(gen.default_is_invalid("Quote"))  # an empty list holds no bad strings
 
+    def test_request_decimal_places_follow_an_unconditional_rule(self) -> None:
+        spec = copy.deepcopy(BASE)
+        schemas = spec["components"]["schemas"]
+        schemas["FixedPointCount"] = {"type": "string", "description": "Requests accept 0-2 decimal places."}
+        schemas["FixedPointDollars"] = {"type": "string",
+                                        "description": "Most request fields accept 2-4 decimal places."}
+        schemas["Order"] = {"type": "object", "required": ["count"], "properties": {
+            "count": ref("FixedPointCount"),
+            "limit": ref("FixedPointCount"),
+            "price": ref("FixedPointDollars"),
+            "fills": {"type": "array", "items": ref("FixedPointCount")},
+        }}
+        spec["paths"]["/orders"] = {"post": {"operationId": "CreateOrder", "tags": ["things"],
+                                             "requestBody": {"required": True, **json_content(ref("Order"))},
+                                             "responses": {"204": {"description": "created"}}}}
+        header = generate(spec).validate_header()
+        self.assertIn('if (!has_at_most_places(value.count, 2)) {\n'
+                      '\t\treturn invalid("Order", "count", "has more than 2 decimal places");', header)
+        self.assertIn("(value.limit && !has_at_most_places(*value.limit, 2))", header)
+        self.assertIn('if (!has_at_most_places(item, 2)) {\n'
+                      '\t\t\treturn invalid("Order", "fills", "has an item with more than 2 decimal places");',
+                      header)
+        self.assertNotIn("has_at_most_places(*value.price", header)  # "most" is not every field
+
     def test_nested_fixed_point_containers_outside_request_bodies_are_allowed(self) -> None:
         spec = copy.deepcopy(BASE)
         spec["components"]["schemas"]["FixedPointDollars"] = {"type": "string"}
@@ -1293,6 +1317,14 @@ class WebSocketSpec(unittest.TestCase):
         self.schemas["tickerPayload"]["properties"]["seq"] = {"type": "integer"}
         self.schemas["tickerPayload"]["required"] = ["type", "sid", "seq", "msg"]
         self.assertIn("return read_update<ws::Ticker, true>(json);", generate_ws(self.spec).wire_header())
+
+    def test_messages_belong_to_every_channel_that_lists_them(self) -> None:
+        self.assertIn("inline bool carried_by(const ws::Ticker& /*message*/, ws::Channel channel) noexcept {\n"
+                      "\treturn channel == ws::Channel::Ticker;\n}", generate_ws(self.spec).wire_header())
+        self.spec["channels"]["ticker_v2"] = {
+            "address": "ticker_v2", "messages": self.spec["channels"]["ticker"]["messages"]}
+        self.assertIn("\treturn channel == ws::Channel::Ticker || channel == ws::Channel::TickerV2;\n",
+                      generate_ws(self.spec).wire_header())
 
 
 if __name__ == "__main__":

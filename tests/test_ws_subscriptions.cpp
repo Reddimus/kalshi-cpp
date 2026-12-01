@@ -1857,3 +1857,138 @@ TEST(WsSubscriptions, OutOfRangeUpdateActionIsRejected) {
 	expect_invalid(
 		registry.update(ticker, {.action = static_cast<UpdateAction>(99)}, true, frames));
 }
+
+// A subscription receives only its channel's messages. Anything else on its sid
+// is dropped with an error and leaves the subscription's sequence alone.
+TEST(WsSubscriptions, DataOfAnotherChannelIsDroppedAndKeepsTheSequence) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription book =
+		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "KXA"}, true, frames).value();
+	registry.on_subscribed({id_of(frames.back()), "orderbook_delta", 3});
+	kalshi::WsMessage one = delta(3, 1);
+	kalshi::WsMessage two = delta(3, 2);
+	ASSERT_FALSE(registry.on_data(one, true).error.has_value());
+	ASSERT_FALSE(registry.on_data(two, true).error.has_value());
+
+	kalshi::ws::Update<kalshi::ws::Trade> trade;
+	trade.sid = 3;
+	trade.seq = 50;
+	kalshi::WsMessage foreign = trade;
+	const Reaction dropped = registry.on_data(foreign, true);
+	EXPECT_TRUE(dropped.drop_data);
+	ASSERT_TRUE(dropped.error.has_value());
+	EXPECT_EQ(dropped.error->subscription, book);
+	EXPECT_EQ(dropped.error->sid, 3);
+	EXPECT_EQ(dropped.error->seq, 50);
+	EXPECT_NE(dropped.error->message.find("orderbook_delta"), std::string::npos)
+		<< dropped.error->message;
+	EXPECT_TRUE(dropped.frames.empty());
+	EXPECT_EQ(std::get<kalshi::ws::Update<kalshi::ws::Trade>>(foreign).subscription, 0);
+
+	kalshi::WsMessage three = delta(3, 3);
+	EXPECT_FALSE(registry.on_data(three, true).error.has_value());
+	kalshi::WsMessage ten = delta(3, 10);
+	const Reaction gap = registry.on_data(ten, false);
+	ASSERT_TRUE(gap.error.has_value());
+	EXPECT_NE(gap.error->message.find("expected seq 4, got 10"), std::string::npos)
+		<< gap.error->message;
+}
+
+TEST(WsSubscriptions, EachChannelAcceptsOnlyItsOwnMessages) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	ASSERT_TRUE(registry.subscribe(Channel::Trade, {.market_ticker = "KXA"}, true, frames));
+	ASSERT_TRUE(registry.on_subscribed({id_of(frames.back()), "trade", 11}).message);
+	ASSERT_TRUE(registry.subscribe(Channel::MarketLifecycleV2, {}, true, frames));
+	ASSERT_TRUE(registry.on_subscribed({id_of(frames.back()), "market_lifecycle_v2", 12}).message);
+	ASSERT_TRUE(registry.subscribe(Channel::MultivariateMarketLifecycle, {}, true, frames));
+	ASSERT_TRUE(registry.on_subscribed({id_of(frames.back()), "multivariate_market_lifecycle", 13})
+					.message);
+
+	kalshi::ws::Update<kalshi::ws::Ticker> ticker;
+	ticker.sid = 11;
+	kalshi::WsMessage on_trades = ticker;
+	EXPECT_TRUE(registry.on_data(on_trades, false).drop_data);
+
+	// event_lifecycle belongs to both lifecycle channels.
+	for (const std::int64_t sid : {12, 13}) {
+		kalshi::ws::Update<kalshi::ws::EventLifecycle> event;
+		event.sid = sid;
+		event.seq = 1;
+		kalshi::WsMessage message = event;
+		const Reaction reaction = registry.on_data(message, false);
+		EXPECT_FALSE(reaction.drop_data) << sid;
+		EXPECT_FALSE(reaction.error.has_value()) << sid;
+	}
+	kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated> metadata;
+	metadata.sid = 13;
+	metadata.seq = 2;
+	kalshi::WsMessage on_multivariate = metadata;
+	EXPECT_TRUE(registry.on_data(on_multivariate, false).drop_data);
+}
+
+// subscribe names one channel, so a confirmation of another is not this subscription's.
+TEST(WsSubscriptions, AConfirmationOfAnotherChannelFailsTheSubscribe) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription ticker =
+		registry.subscribe(Channel::Ticker, {.market_ticker = "KXA"}, true, frames).value();
+	const std::int64_t asked = id_of(frames.back());
+
+	const Reaction wrong = registry.on_subscribed({asked, "trade", 5});
+	EXPECT_FALSE(wrong.message.has_value());
+	ASSERT_TRUE(wrong.error.has_value());
+	EXPECT_EQ(wrong.error->subscription, ticker);
+	EXPECT_EQ(wrong.error->sid, 5);
+	EXPECT_EQ(wrong.error->id, asked);
+	EXPECT_NE(wrong.error->message.find("trade"), std::string::npos) << wrong.error->message;
+	// The server's subscription is ended; nothing here wants it.
+	ASSERT_EQ(wrong.frames.size(), 1U);
+	EXPECT_NE(wrong.frames[0].find(R"("cmd":"unsubscribe","params":{"sids":[5]})"),
+			  std::string::npos)
+		<< wrong.frames[0];
+	EXPECT_TRUE(registry.subscriptions().empty());
+
+	kalshi::ws::Update<kalshi::ws::Trade> trade;
+	trade.sid = 5;
+	trade.seq = 1;
+	kalshi::WsMessage message = trade;
+	EXPECT_TRUE(registry.on_data(message, false).drop_data);
+
+	// A channel this SDK version does not know is not the one asked for either.
+	const kalshi::ws::Subscription fills =
+		registry.subscribe(Channel::Fill, {}, true, frames).value();
+	const std::int64_t command = id_of(frames.back());
+	const Reaction unknown = registry.on_subscribed({command, "fill_v2", 6});
+	ASSERT_TRUE(unknown.error.has_value());
+	EXPECT_EQ(unknown.error->subscription, fills);
+}
+
+// A confirmation that fails to parse is reported against the subscribe its `id`
+// answers. Its sid is not yet that subscription's, so it resyncs nothing.
+TEST(WsSubscriptions, MalformedConfirmationNamesTheSubscriptionItAnswers) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription book =
+		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "KXA"}, true, frames).value();
+	registry.on_subscribed({id_of(frames.back()), "orderbook_delta", 5});
+	const kalshi::ws::Subscription ticker =
+		registry.subscribe(Channel::Ticker, {.market_ticker = "KXB"}, true, frames).value();
+	const std::int64_t command = id_of(frames.back());
+	frames.clear();
+
+	const Reaction malformed = registry.on_malformed(
+		kalshi::detail::MalformedFrame{"subscribed", 5, std::nullopt, command}, true);
+	ASSERT_TRUE(malformed.error.has_value());
+	EXPECT_EQ(malformed.error->subscription, ticker);
+	EXPECT_EQ(malformed.error->sid, 5);
+	EXPECT_EQ(malformed.error->id, command);
+	EXPECT_FALSE(malformed.gap.has_value());
+	EXPECT_TRUE(malformed.frames.empty());
+	EXPECT_NE(malformed.error->subscription, book);
+
+	// The subscribe still waits for its confirmation.
+	const Reaction confirmed = registry.on_subscribed({command, "ticker", 6});
+	ASSERT_TRUE(confirmed.message.has_value());
+}

@@ -83,8 +83,8 @@ constexpr bool is_positive_or_absent(const std::optional<std::int64_t>& value) n
 }
 
 MalformedFrame malformed_with_envelope(std::string_view type, const std::string& json) {
-	const PartialEnvelope envelope = partial_envelope(json);
-	return MalformedFrame{std::string(type), envelope.sid, envelope.seq};
+	const PartialEnvelope envelope = partial_envelope(type, json);
+	return MalformedFrame{std::string(type), envelope.sid, envelope.seq, envelope.id};
 }
 
 } // namespace
@@ -94,7 +94,7 @@ Frame parse_frame(const std::string& json) {
 	if (type == "subscribed") {
 		SubscribedWire wire;
 		if (glz::read<kControlReadOptions>(wire, json) || !is_positive(wire.msg.sid)) {
-			return MalformedFrame{std::string(type)};
+			return malformed_with_envelope(type, json);
 		}
 		return SubscribedFrame{wire.id, std::move(wire.msg.channel), wire.msg.sid,
 							   wire.sending_ts_ms};
@@ -169,7 +169,7 @@ std::optional<std::vector<ws::ListedSubscription>> parse_subscription_list(const
 		return std::nullopt;
 	}
 	for (const ws::ListedSubscription& subscription : list) {
-		if (!is_positive(subscription.sid)) {
+		if (subscription.channel.empty() || !is_positive(subscription.sid)) {
 			return std::nullopt;
 		}
 	}
