@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-01
+
 ### Added
 
 - Follow Predictions OpenAPI 3.38.0:
@@ -1294,7 +1296,8 @@ the 0.5 API; "Migrating from 0.5" below lists what changed.
 
 ## [0.0.2] — initial public release
 
-[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.12...HEAD
+[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.12...v0.10.0
 [0.7.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/Reddimus/kalshi-cpp/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.6.0...v0.6.1
