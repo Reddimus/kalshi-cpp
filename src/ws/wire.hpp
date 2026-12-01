@@ -536,6 +536,197 @@ inline bool is_data_type(std::string_view type) noexcept {
 		   type == "ticker" || type == "trade" || type == "user_order";
 }
 
+// Whether a subscription to `channel` carries the message, from each channel's
+// `messages` in the spec.
+inline bool carried_by(const ws::OrderbookSnapshot& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::OrderbookDelta;
+}
+
+inline bool carried_by(const ws::OrderbookDelta& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::OrderbookDelta;
+}
+
+inline bool carried_by(const ws::Ticker& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Ticker;
+}
+
+inline bool carried_by(const ws::Trade& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Trade;
+}
+
+inline bool carried_by(const ws::Fill& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Fill;
+}
+
+inline bool carried_by(const ws::MarketPosition& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::MarketPositions;
+}
+
+inline bool carried_by(const ws::EventLifecycle& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::MarketLifecycleV2 ||
+		   channel == ws::Channel::MultivariateMarketLifecycle;
+}
+
+inline bool carried_by(const ws::EventFeeUpdate& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::MarketLifecycleV2;
+}
+
+inline bool carried_by(const ws::MultivariateMarketLifecycle& /*message*/,
+					   ws::Channel channel) noexcept {
+	return channel == ws::Channel::MultivariateMarketLifecycle;
+}
+
+inline bool carried_by(const ws::RfqCreated& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::RfqDeleted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::QuoteCreated& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::QuoteAccepted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::QuoteExecuted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::RfqBatchCreated& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::RfqBatchDeleted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::BatchQuoteCreated& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::RfqBatchBestQuotes& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::BatchQuoteAccepted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::RfqBatchExecuted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::BatchQuoteExecuted& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::Communications;
+}
+
+inline bool carried_by(const ws::OrderGroupUpdates& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::OrderGroupUpdates;
+}
+
+inline bool carried_by(const ws::UserOrder& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::UserOrders;
+}
+
+inline bool carried_by(const ws::EbattleScores& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::EbattleScores;
+}
+
+inline bool carried_by(const ws::EbattleScoresMatchlist& /*message*/,
+					   ws::Channel channel) noexcept {
+	return channel == ws::Channel::EbattleScores;
+}
+
+inline bool carried_by(const ws::CfbenchmarksValue& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::CfbenchmarksValue;
+}
+
+inline bool carried_by(const ws::CfbenchmarksIndexList& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::CfbenchmarksValue;
+}
+
+inline bool carried_by(const ws::CfbenchmarksValue5Hz& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::CfbenchmarksValue5hz;
+}
+
+inline bool carried_by(const ws::Cfbenchmarks5HzIndexList& /*message*/,
+					   ws::Channel channel) noexcept {
+	return channel == ws::Channel::CfbenchmarksValue5hz;
+}
+
+inline bool carried_by(const ws::PythValue& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::PythValue;
+}
+
+inline bool carried_by(const ws::PythUnderlyingList& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::PythValue;
+}
+
+inline bool carried_by(const ws::MarketMetadataUpdated& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::MarketLifecycleV2;
+}
+
+inline bool carried_by(const ws::MarketLifecycleV2& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::MarketLifecycleV2;
+}
+
+/// Whether a subscription to `channel` carries data frames of type `type`.
+inline bool carries_type(ws::Channel channel, std::string_view type) noexcept {
+	if (channel == ws::Channel::OrderbookDelta) {
+		return type == "orderbook_delta" || type == "orderbook_snapshot";
+	}
+	if (channel == ws::Channel::Ticker) {
+		return type == "ticker";
+	}
+	if (channel == ws::Channel::Trade) {
+		return type == "trade";
+	}
+	if (channel == ws::Channel::Fill) {
+		return type == "fill";
+	}
+	if (channel == ws::Channel::MarketPositions) {
+		return type == "market_position";
+	}
+	if (channel == ws::Channel::MarketLifecycleV2) {
+		return type == "event_fee_update" || type == "event_lifecycle" ||
+			   type == "market_lifecycle_v2";
+	}
+	if (channel == ws::Channel::MultivariateMarketLifecycle) {
+		return type == "event_lifecycle" || type == "multivariate_market_lifecycle";
+	}
+	if (channel == ws::Channel::Communications) {
+		return type == "batch_quote_accepted" || type == "batch_quote_created" ||
+			   type == "batch_quote_executed" || type == "quote_accepted" ||
+			   type == "quote_created" || type == "quote_executed" ||
+			   type == "rfq_batch_best_quotes" || type == "rfq_batch_created" ||
+			   type == "rfq_batch_deleted" || type == "rfq_batch_executed" ||
+			   type == "rfq_created" || type == "rfq_deleted";
+	}
+	if (channel == ws::Channel::OrderGroupUpdates) {
+		return type == "order_group_updates";
+	}
+	if (channel == ws::Channel::UserOrders) {
+		return type == "user_order";
+	}
+	if (channel == ws::Channel::CfbenchmarksValue) {
+		return type == "cfbenchmarks_value" || type == "cfbenchmarks_value_indexlist";
+	}
+	if (channel == ws::Channel::CfbenchmarksValue5hz) {
+		return type == "cfbenchmarks_value_5hz" || type == "cfbenchmarks_value_5hz_indexlist";
+	}
+	if (channel == ws::Channel::PythValue) {
+		return type == "pyth_value" || type == "pyth_value_underlying_list";
+	}
+	if (channel == ws::Channel::EbattleScores) {
+		return type == "ebattle_scores" || type == "ebattle_scores_matchlist";
+	}
+	return false;
+}
+
 } // namespace kalshi::detail
 
 namespace glz {

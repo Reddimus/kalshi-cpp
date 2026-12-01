@@ -506,10 +506,7 @@ Reaction SubscriptionRegistry::on_subscribed(const SubscribedFrame& frame) {
 			return reaction;
 		}
 		// Nothing here wants this subscription any more; end it.
-		const std::int64_t id = next_id();
-		commands_[id] = InFlight{Kind::Unsubscribe, 0};
-		reaction.frames.push_back(
-			render_command(Command<SidsWire>{id, "unsubscribe", {{frame.sid}}}));
+		reaction.frames.push_back(end_unowned(frame.sid));
 		return reaction;
 	}
 	if (const Entry* owner = find_by_sid(frame.sid); owner != nullptr && owner != entry) {
@@ -520,6 +517,23 @@ Reaction SubscriptionRegistry::on_subscribed(const SubscribedFrame& frame) {
 					"Server assigned sid " + std::to_string(frame.sid) + " to subscription " +
 						std::to_string(failed.id) + ", already owned by subscription " +
 						std::to_string(owner->handle.id),
+					frame.id,
+					frame.sid,
+					std::nullopt,
+					failed,
+					frame.sending_ts_ms};
+		return reaction;
+	}
+	// subscribe names one channel, so a confirmation of another is not this one.
+	if (const ws::Channel confirmed = parse_ws_channel(frame.channel);
+		confirmed != entry->handle.channel) {
+		const ws::Subscription failed = entry->handle;
+		erase(failed.id);
+		reaction.frames.push_back(end_unowned(frame.sid));
+		reaction.error =
+			WsError{0,
+					"Server confirmed subscription " + std::to_string(failed.id) + " on channel " +
+						frame.channel + ", not " + std::string{ws::to_string(failed.channel)},
 					frame.id,
 					frame.sid,
 					std::nullopt,
@@ -684,6 +698,20 @@ Reaction SubscriptionRegistry::on_data(WsMessage& message, bool resync) {
 					reaction.drop_data = true;
 					return;
 				}
+				if (!carried_by(update.msg, entry->handle.channel)) {
+					reaction.drop_data = true;
+					reaction.error =
+						WsError{0,
+								"Dropped a message of another channel on subscription " +
+									std::to_string(entry->handle.id) + " (" +
+									std::string{ws::to_string(entry->handle.channel)} + ")",
+								std::nullopt,
+								update.sid,
+								update.seq,
+								entry->handle,
+								update.sending_ts_ms};
+					return;
+				}
 				if (update.id) {
 					// Request actions such as get_snapshot get no `ok` and complete on the
 					// data frame; subscription-mutating updates still await their `ok` reply.
@@ -708,14 +736,26 @@ Reaction SubscriptionRegistry::on_data(WsMessage& message, bool resync) {
 
 Reaction SubscriptionRegistry::on_malformed(const MalformedFrame& frame, bool resync) {
 	Reaction reaction;
-	WsError error{0,
-				  "Could not parse a " + frame.type + " frame",
-				  std::nullopt,
-				  frame.sid,
-				  frame.seq,
-				  std::nullopt};
-	if (frame.sid) {
-		if (Entry* entry = find_by_sid(*frame.sid)) {
+	WsError error{0,		 "Could not parse a " + frame.type + " frame",
+				  frame.id,	 frame.sid,
+				  frame.seq, std::nullopt};
+	if (frame.type == "subscribed") {
+		// The sid is not yet any subscription's, so it attributes and resyncs nothing.
+		const std::map<std::int64_t, InFlight>::const_iterator command =
+			frame.id ? commands_.find(*frame.id) : commands_.end();
+		if (command != commands_.end() && command->second.kind == Kind::Subscribe) {
+			if (const Entry* entry = find(command->second.subscription)) {
+				error.subscription = entry->handle;
+			}
+		}
+	} else if (frame.sid) {
+		Entry* entry = find_by_sid(*frame.sid);
+		// A data frame of another channel's type is not this subscription's.
+		if (entry != nullptr && is_data_type(frame.type) &&
+			!carries_type(entry->handle.channel, frame.type)) {
+			entry = nullptr;
+		}
+		if (entry != nullptr) {
 			error.subscription = entry->handle;
 			if (frame.seq) {
 				// A seq the frame skipped is lost like one a valid frame skips. The
@@ -901,6 +941,12 @@ std::string SubscriptionRegistry::update_frame(Entry& entry,
 	commands_[id] = InFlight{Kind::Update, entry.handle.id, params, replay};
 	return render_command(
 		Command<UpdateSubscriptionWire>{id, "update_subscription", to_wire(entry.sid, params)});
+}
+
+std::string SubscriptionRegistry::end_unowned(std::int64_t sid) {
+	const std::int64_t id = next_id();
+	commands_[id] = InFlight{Kind::Unsubscribe, 0};
+	return render_command(Command<SidsWire>{id, "unsubscribe", {{sid}}});
 }
 
 std::string SubscriptionRegistry::unsubscribe_frame(Entry& entry) {

@@ -37,6 +37,16 @@ struct DataFrameEnvelope {
 struct PartialEnvelope {
 	std::optional<std::int64_t> sid;
 	std::optional<std::int64_t> seq;
+	std::optional<std::int64_t> id;
+};
+
+/// A `subscribed` frame keeps its sid in `msg`.
+struct PartialSubscribed {
+	std::optional<std::int64_t> id;
+	struct Msg {
+		std::optional<std::int64_t> sid;
+	};
+	std::optional<Msg> msg;
 };
 
 template <typename T>
@@ -67,6 +77,10 @@ struct IsStdArray : std::false_type {};
 template <typename T, std::size_t N>
 struct IsStdArray<std::array<T, N>> : std::true_type {};
 
+/// An enum whose `Unset` stands for the empty string on the wire.
+template <typename T>
+concept EnumWithUnset = std::is_enum_v<T> && requires { T::Unset; };
+
 template <typename T>
 concept ReflectedWsStruct =
 	std::is_aggregate_v<std::remove_cvref_t<T>> && glz::reflectable<std::remove_cvref_t<T>> &&
@@ -92,6 +106,15 @@ concept ReflectedWsStruct =
 	return first != '\0' && first != 'n';
 }
 
+/// Whether a raw JSON value is the empty string. No member of a message holds
+/// one as content: tickers, IDs, prices, counts, and timestamps are never empty.
+[[nodiscard]] inline bool is_empty_json_string(std::string_view raw) noexcept {
+	constexpr std::string_view kWhitespace = " \t\n\r";
+	const std::size_t first = raw.find_first_not_of(kWhitespace);
+	return first != std::string_view::npos && raw.substr(first, 2) == R"("")" &&
+		   raw.find_first_not_of(kWhitespace, first + 2) == std::string_view::npos;
+}
+
 template <ReflectedWsStruct T>
 [[nodiscard]] inline bool struct_has_non_default(T& value);
 
@@ -105,6 +128,10 @@ template <typename Field>
 		using Inner = std::remove_cvref_t<typename UnwrapOptional<Plain>::type>;
 		if constexpr (std::same_as<Inner, RawJson>) {
 			return raw_json_has_content(*field);
+		} else if constexpr (std::same_as<Inner, std::string>) {
+			return !field->empty();
+		} else if constexpr (EnumWithUnset<Inner>) {
+			return *field != Inner::Unset;
 		} else if constexpr (ReflectedWsStruct<Inner>) {
 			return struct_has_non_default(*field);
 		} else {
@@ -116,6 +143,8 @@ template <typename Field>
 		return !field.empty();
 	} else if constexpr (ReflectedWsStruct<Plain>) {
 		return struct_has_non_default(field);
+	} else if constexpr (EnumWithUnset<Plain>) {
+		return field != Plain{} && field != Plain::Unset;
 	} else {
 		return field != Plain{};
 	}
@@ -179,7 +208,7 @@ template <ReflectedWsStruct T>
 	}
 	for (const std::pair<const std::string, glz::raw_json_view>& entry : members) {
 		const char first = trimmed_first_char(entry.second.str);
-		if (first == '\0' || first == 'n') {
+		if (first == '\0' || first == 'n' || is_empty_json_string(entry.second.str)) {
 			continue;
 		}
 		if (json_member_is_recognized_non_null<T>(entry.first, entry.second.str, first)) {
@@ -189,6 +218,8 @@ template <ReflectedWsStruct T>
 	return false;
 }
 
+/// Whether `msg` carries a value for any member `T` knows. An explicit 0, false,
+/// or [] is a value; null and "" are not.
 template <ReflectedWsStruct T>
 [[nodiscard]] inline bool has_recognized_content(T& msg, std::string_view msg_json) {
 	if (struct_has_non_default(msg)) {
@@ -197,17 +228,29 @@ template <ReflectedWsStruct T>
 	return json_has_recognized_non_null<T>(msg_json);
 }
 
-/// Best-effort extraction of `sid` (>= 1) and `seq` (>= 1) from a malformed
-/// data or control frame so the registry can attach errors and resync streams.
-[[nodiscard]] inline PartialEnvelope partial_envelope(const std::string& json) {
+/// Best-effort extraction of `sid`, `seq`, and `id` (each >= 1) from a malformed
+/// frame so the registry can attach errors and resync streams. A `subscribed`
+/// frame's sid is the one in its `msg`.
+[[nodiscard]] inline PartialEnvelope partial_envelope(std::string_view type,
+													  const std::string& json) {
 	PartialEnvelope envelope;
-	(void)glz::read<kWsPartialOptions>(envelope, json);
-	if (envelope.sid && *envelope.sid < 1) {
-		envelope.sid.reset();
+	if (type == "subscribed") {
+		// A partial read would stop at the end of `msg`, before an `id` after it.
+		PartialSubscribed confirmation;
+		(void)glz::read<kWsReadOptions>(confirmation, json);
+		envelope.id = confirmation.id;
+		envelope.sid = confirmation.msg ? confirmation.msg->sid : std::nullopt;
+	} else {
+		(void)glz::read<kWsPartialOptions>(envelope, json);
 	}
-	if (envelope.seq && *envelope.seq < 1) {
-		envelope.seq.reset();
-	}
+	const auto drop_below_one = [](std::optional<std::int64_t>& value) {
+		if (value && *value < 1) {
+			value.reset();
+		}
+	};
+	drop_below_one(envelope.sid);
+	drop_below_one(envelope.seq);
+	drop_below_one(envelope.id);
 	return envelope;
 }
 

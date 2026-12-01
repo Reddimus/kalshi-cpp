@@ -48,11 +48,13 @@ struct ErrorFrame {
 
 /// A frame of a known type that did not match its schema, including a control
 /// frame without a member its schema requires or a data frame without a valid
-/// `sid` or object `msg`.
+/// `sid` or object `msg`. `sid`, `seq`, and `id` are kept when they can be read.
 struct MalformedFrame {
 	std::string type;
 	std::optional<std::int64_t> sid;
 	std::optional<std::int64_t> seq;
+	/// The command the frame answers. A `subscribed` frame names its subscribe here.
+	std::optional<std::int64_t> id;
 };
 
 using Frame = std::variant<std::monostate, WsMessage, SubscribedFrame, UnsubscribedFrame, OkFrame,
@@ -78,7 +80,7 @@ using Frame = std::variant<std::monostate, WsMessage, SubscribedFrame, Unsubscri
 [[nodiscard]] ws::Updated parse_updated(const std::string& msg);
 
 /// Reads the array in a list_subscriptions reply. std::nullopt unless `msg` is
-/// an array whose entries each carry a channel and a `sid` of at least 1.
+/// an array whose entries each carry a non-empty channel and a `sid` of at least 1.
 [[nodiscard]] std::optional<std::vector<ws::ListedSubscription>>
 parse_subscription_list(const std::string& msg);
 
