@@ -136,10 +136,10 @@ else()
     # fails the download instead of changing what is built. To update one, set
     # the version in the URL and the comment, download that URL over HTTPS,
     # and take the hash from `shasum -a 256`.
-    # Glaze v9.0.0 (commit d78832c82289c61a9315bfbc35332cec9f4e93ca)
+    # Glaze v9.1.0 (commit 43b175e7446862b84ed07b2e5f5138433777680e)
     FetchContent_Declare(glaze
-        URL https://github.com/stephenberry/glaze/archive/refs/tags/v9.0.0.tar.gz
-        URL_HASH SHA256=dd7b033c5bf6e4308615bb7834c541291d5b20f64121d9a68222a39414635517)
+        URL https://github.com/stephenberry/glaze/archive/refs/tags/v9.1.0.tar.gz
+        URL_HASH SHA256=55f8a675397c505f9bee6c160e1c26b0085868f185d04d7a7727531fdbff4bd4)
     FetchContent_MakeAvailable(glaze)
 endif()
 

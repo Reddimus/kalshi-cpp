@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The fetched Glaze moves to v9.1.0. Its string reader no longer allocates for padding, so
+  decoding a page of 1,000 markets makes 41% fewer allocations (17,013 to 10,013) and runs
+  9% fewer instructions. `KALSHI_USE_SYSTEM_GLAZE=ON` still accepts Glaze 8.3 or newer.
+
 ## [0.9.12] - 2026-12-01
 
 ### Added
