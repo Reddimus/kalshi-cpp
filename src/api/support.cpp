@@ -152,12 +152,11 @@ Error http_error(const HttpResponse& response, std::string_view operation) {
 	if (!text.empty()) {
 		message += ": " + text;
 	}
-	std::optional<std::chrono::seconds> retry_after =
-		parse_retry_after(response.header("Retry-After"));
-	if (!retry_after) {
-		retry_after = parse_retry_after(response.header("X-Retry-After"));
+	std::optional<std::string_view> delay = response.header("Retry-After");
+	if (!delay) {
+		delay = response.header("X-Retry-After");
 	}
-	return Error{code, std::move(message), status, std::move(api_code), retry_after};
+	return Error{code, std::move(message), status, std::move(api_code), parse_retry_after(delay)};
 }
 
 } // namespace detail

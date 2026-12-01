@@ -203,9 +203,13 @@ TEST(ApiSupport, ErrorsCarryTheServersRetryDelay) {
 	EXPECT_EQ(quote.api_code, "quote_timed_out");
 	EXPECT_EQ(quote.retry_after, std::chrono::seconds{30});
 
-	paused.headers.emplace_back("Retry-After", "4");
-	EXPECT_EQ(kalshi::detail::http_error(paused, "create_quote").retry_after,
+	// Retry-After wins when both are sent, even when it can't be read.
+	kalshi::HttpResponse both = paused;
+	both.headers.emplace_back("Retry-After", "4");
+	EXPECT_EQ(kalshi::detail::http_error(both, "create_quote").retry_after,
 			  std::chrono::seconds{4});
+	paused.headers.emplace_back("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT");
+	EXPECT_EQ(kalshi::detail::http_error(paused, "create_quote").retry_after, std::nullopt);
 }
 
 TEST(ApiSupport, UnexpectedBodiesAreParseErrors) {
@@ -252,6 +256,31 @@ TEST(ApiSupport, NullMembersAreDroppedWhereverTheyAppear) {
 	EXPECT_EQ(strip_null_members(R"({"map":{"AI":null,"X":["a"]},"t":true,"f":false,"z":0})"),
 			  R"({"map":{"X":["a"]},"t":true,"f":false,"z":0})");
 	EXPECT_EQ(strip_null_members("[null,{\"a\":null}]"), "[null,{}]");
+}
+
+TEST(ApiSupport, CombosKeepHowManyLegsMayMiss) {
+	const kalshi::Result<kalshi::RFQ> rfq = kalshi::detail::decode<kalshi::RFQ>(
+		response(200, R"({"id":"r1","mve_collection_ticker":"KXMVE","allowed_leg_misses":1})"));
+	ASSERT_TRUE(rfq.has_value()) << rfq.error().message;
+	EXPECT_EQ(rfq->allowed_leg_misses, 1);
+
+	const kalshi::Result<kalshi::Market> market = kalshi::detail::decode<kalshi::Market>(
+		response(200, R"({"ticker":"KXMVE-A","mve_collection_ticker":"KXMVE"})"));
+	ASSERT_TRUE(market.has_value()) << market.error().message;
+	EXPECT_EQ(market->allowed_leg_misses, std::nullopt);
+
+	kalshi::CreateQuoteRequest quote;
+	quote.rfq_id = "r1";
+	quote.yes_bid = "0.40";
+	quote.no_bid = "0.50";
+	quote.rest_remainder = false;
+	quote.allowed_leg_misses = 1;
+	EXPECT_NE(kalshi::detail::encode(quote).find(R"("allowed_leg_misses":1)"), std::string::npos);
+	ASSERT_TRUE(kalshi::detail::validate(quote).has_value());
+	quote.allowed_leg_misses = -1;
+	const kalshi::Result<void> negative = kalshi::detail::validate(quote);
+	ASSERT_FALSE(negative.has_value());
+	EXPECT_EQ(negative.error().code, kalshi::ErrorCode::InvalidRequest);
 }
 
 TEST(ApiSupport, NullsForNonNullableFieldsReadAsEmpty) {

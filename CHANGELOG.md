@@ -12,6 +12,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `allowed_leg_misses` on `Market`, `RFQ`, `CreateQuoteRequest`, and
     `CreateRFQBatchQuoteRequest`, and on the `rfq_created` and `rfq_batch_created` WebSocket
     messages. It is the number of a combo's legs that may lose while the combo still pays Yes.
+    A quote must state it when it is above 0. A combo without it has an unknown rule, not a
+    standard one.
   - The `failed` transfer status, `IntraExchangeInstanceTransferStatus::Failed`. It read as
     `Unknown` before.
   - `GetPositionsParams::sort_by`, which orders event positions by ticker.
