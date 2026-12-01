@@ -250,8 +250,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	/// Sessions started, under `mutex`.
 	std::uint64_t sessions{0};
 	/// Under `mutex`: the session observers may believe is live, because connect()
-	/// returned while it was up or it reported Connected or Reconnecting; 0 for
-	/// none. Its end owes them one Disconnected, whichever path claims it.
+	/// returned while it was up, it reported Connected or Reconnecting, or
+	/// disconnect() stopped it; 0 for none. Its end owes them one Disconnected,
+	/// whichever path claims it.
 	mutable std::uint64_t live_session{0};
 	std::atomic<bool> stopping{false};
 	bool aborted{false};				// caller or fatal session failure ended this session
@@ -511,13 +512,17 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 
 	/// Ends the session without waiting for the service thread, and returns
 	/// whether one was running. Subscriptions stay registered for the next
-	/// connect() unless `forget` is set. Calls no user code, so it is safe
-	/// under `lifecycle`.
-	bool stop(bool forget = false) {
+	/// connect() unless `forget` is set. With `owe_end`, as disconnect() asks, a
+	/// session it ends owes observers a Disconnected even if they heard nothing
+	/// of it yet. Calls no user code, so it is safe under `lifecycle`.
+	bool stop(bool forget = false, bool owe_end = false) {
 		bool was_up = false;
 		{
 			const std::lock_guard lock(mutex);
 			was_up = state != WsState::Disconnected;
+			if (was_up && owe_end) {
+				live_session = sessions;
+			}
 			stopping = true;
 			aborted = aborted || forget;
 			state = WsState::Disconnected;
@@ -575,7 +580,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	void disconnect() {
-		stop(true); // also interrupts a connect() in progress
+		stop(true, true); // also interrupts a connect() in progress
 		if (on_service_thread()) {
 			// The thread exits once this callback returns; connect() or ~Impl reaps it.
 			report(WsState::Disconnected);
@@ -585,7 +590,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		{
 			const std::lock_guard lifecycle_lock(lifecycle);
 			// A connect() may have started a new session before we got the lock.
-			stop(true);
+			stop(true, true);
 			reap();
 			ended = current_session();
 		}

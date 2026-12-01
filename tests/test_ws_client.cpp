@@ -689,6 +689,26 @@ TEST_F(WsClient, CallerThreadStateCallbacksMayDisconnectOrDestroyTheClient) {
 	EXPECT_EQ(ws, nullptr);
 }
 
+// disconnect() owes a Disconnected for any session it stops, even one still
+// connecting that observers have heard nothing of yet.
+TEST_F(WsClient, DisconnectDuringTheFirstConnectReportsDisconnected) {
+	Recorder recorder;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
+	recorder.attach(ws);
+	server.hold_handshakes(true);
+	std::future<kalshi::Result<void>> connecting =
+		std::async(std::launch::async, [&] { return ws.connect(); });
+	ASSERT_TRUE(server.wait_for_held_handshake());
+
+	ws.disconnect();
+	server.hold_handshakes(false);
+	EXPECT_FALSE(connecting.get().has_value());
+	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
+	const std::vector<kalshi::WsState> states = recorder.states_snapshot();
+	EXPECT_EQ(std::count(states.begin(), states.end(), kalshi::WsState::Disconnected), 1);
+	EXPECT_EQ(std::count(states.begin(), states.end(), kalshi::WsState::Connected), 0);
+}
+
 // A's Disconnected callback, on the caller's thread, disconnects B, whose network
 // thread is in a callback disconnecting A. Neither waits on a lock the other holds.
 TEST_F(WsClient, ClientsMayDisconnectEachOtherFromCallbacks) {
