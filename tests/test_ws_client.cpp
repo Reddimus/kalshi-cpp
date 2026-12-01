@@ -706,8 +706,10 @@ TEST_F(WsClient, ClientsMayDisconnectEachOtherFromCallbacks) {
 			return;
 		}
 		entered.set_value();
-		go_signal.wait();
-		a.disconnect();
+		// Bounded, so a failed assertion below cannot leave this thread waiting.
+		if (go_signal.wait_for(10s) == std::future_status::ready) {
+			a.disconnect();
+		}
 	});
 	a.on_state_change([&](kalshi::WsState state) {
 		if (state == kalshi::WsState::Disconnected) {
