@@ -66,14 +66,21 @@ std::string_view route_of(std::string_view path) noexcept {
 
 /// Matches a rule such as `/a/{id}/b` against a route_of() result such as
 /// `a/123/b`. The rule is read with route_of() too, so its leading slash or
-/// `/trade-api/v2` prefix is ignored.
+/// `/trade-api/v2` prefix is ignored. `{id}` and `:id` match one segment, and a
+/// final `*rest` matches one or more: GET /account/endpoint_costs writes paths
+/// as `/trade-api/v2/a/:id` and `/trade-api/v2/a/*rest`.
 bool route_matches(std::string_view rule, std::string_view route) noexcept {
 	rule = route_of(rule);
 	while (true) {
 		const std::string_view rule_segment = until(rule, '/');
 		const std::string_view route_segment = until(route, '/');
-		const bool wildcard =
-			rule_segment.size() > 2 && rule_segment.starts_with('{') && rule_segment.ends_with('}');
+		if (rule_segment.size() > 1 && rule_segment.front() == '*' &&
+			rule_segment.size() == rule.size()) {
+			return !route_segment.empty();
+		}
+		const bool wildcard = (rule_segment.size() > 2 && rule_segment.starts_with('{') &&
+							   rule_segment.ends_with('}')) ||
+							  (rule_segment.size() > 1 && rule_segment.front() == ':');
 		if (wildcard ? route_segment.empty() : rule_segment != route_segment) {
 			return false;
 		}
@@ -104,11 +111,12 @@ bool is_write_route(HttpMethod method, std::string_view route) noexcept {
 			return true;
 		}
 	}
-	constexpr std::array<std::string_view, 6> write_routes{
+	constexpr std::array<std::string_view, 7> write_routes{
 		"portfolio/positions/{ticker}/exit_trigger",
 		"communications/block-trade-proposals/{block_trade_proposal_id}/accept",
 		"weather_point_markets",
 		"concert_cancellation_markets",
+		"flight_disruption_markets",
 		"portfolio/target_balance_allocation",
 		"account/api_usage_level/upgrade",
 	};

@@ -21,6 +21,7 @@ target_link_libraries(kalshi_auth PUBLIC kalshi_core PRIVATE OpenSSL::Crypto)
 
 add_library(kalshi_http STATIC
     http/client.cpp
+    http/endpoint_costs.cpp
     http/rate_limit.cpp
     http/rate_limited_transport.cpp
     http/retry.cpp)

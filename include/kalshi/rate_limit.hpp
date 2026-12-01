@@ -59,22 +59,29 @@ private:
 	mutable Clock::time_point last_refill_;
 };
 
-/// Token cost of requests matching `method` and `path`. `{name}` segments in
-/// `path` match any single segment, as in `/portfolio/orders/{order_id}`.
+/// Token cost of requests matching `method` and `path`. `{name}` and `:name`
+/// segments in `path` match any single segment, as in
+/// `/portfolio/orders/{order_id}`, and a final `*name` segment matches the rest
+/// of the path, as GET /account/endpoint_costs writes them.
 struct EndpointCostRule {
 	HttpMethod method{HttpMethod::GET};
 	std::string path;
 	double cost{0.0};
 };
 
-/// Defaults match Kalshi's Basic tier. Use `rate_limit_config()` for your
-/// account's actual budgets.
+/// The token costs spec/openapi.yaml documents for operations that do not cost
+/// the default 10. GET /account/endpoint_costs lists the current costs.
+[[nodiscard]] std::vector<EndpointCostRule> documented_endpoint_costs();
+
+/// Defaults match Kalshi's Basic tier and documented endpoint costs. Use
+/// `rate_limit_config()` for your account's actual budgets and costs.
 struct RateLimitConfig {
 	TokenBucket::Config read{.capacity = 600.0, .refill_per_second = 200.0, .initial_tokens = {}};
 	TokenBucket::Config write{.capacity = 100.0, .refill_per_second = 100.0, .initial_tokens = {}};
 	/// Cost of requests without a matching rule. Kalshi's default is 10.
 	double default_cost{10.0};
-	std::vector<EndpointCostRule> costs;
+	/// The first rule matching a request sets its cost.
+	std::vector<EndpointCostRule> costs{documented_endpoint_costs()};
 	/// Longest wait for tokens before failing with ErrorCode::RateLimited. A
 	/// request that costs more than its bucket holds fails with InvalidRequest,
 	/// because Kalshi rejects it too; split large batches.
@@ -96,10 +103,10 @@ struct RateLimitConfig {
 /// so they are not rejected with 429.
 ///
 /// Writes follow Kalshi's Write bucket: order, order-group, exit-trigger, RFQ,
-/// and quote mutations, block-trade accepts, weather-point and concert
-/// market creation, target balance allocation, and API usage upgrades. Other
-/// requests use the Read budget, except GET /portfolio/balance, which has its
-/// own one-token-per-call bucket, intra-account transfers, which use
+/// and quote mutations, block-trade accepts, weather-point, concert, and
+/// flight market creation, target balance allocation, and API usage upgrades.
+/// Other requests use the Read budget, except GET /portfolio/balance, which has
+/// its own one-token-per-call bucket, intra-account transfers, which use
 /// `transfer`, and FCM position transfers, which use `fcm_transfer`. Batch
 /// requests cost their per-item cost
 /// times the number of items. Per-shard Write buckets are not modeled

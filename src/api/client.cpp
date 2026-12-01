@@ -56,6 +56,10 @@ RateLimitConfig rate_limit_config(const GetAccountApiLimitsResponse& limits,
 	if (costs.default_cost > 0) {
 		config.default_cost = static_cast<double>(costs.default_cost);
 	}
+	// A response replaces the documented costs, which may be out of date.
+	if (costs.default_cost > 0 || !costs.endpoint_costs.empty()) {
+		config.costs.clear();
+	}
 	for (const EndpointTokenCost& cost : costs.endpoint_costs) {
 		EndpointCostRule rule;
 		if (cost.method == "GET") {

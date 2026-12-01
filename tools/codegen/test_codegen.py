@@ -403,7 +403,7 @@ class SupportedSpec(unittest.TestCase):
         self.assertIn("if (item < 5 || item > 10)", header)
         self.assertIn("*value.count < 5 || *value.count > 20", header)
         self.assertIn("!(*value.ratio >= 0.0 && *value.ratio <= 1.0)", header)
-        self.assertIn("item.size() < 2U || item.size() > 4U", header)
+        self.assertIn("utf8_length(item) < 2U || utf8_length(item) > 4U", header)
 
     def test_unchecked_keywords_outside_requests_are_allowed(self) -> None:
         spec = copy.deepcopy(BASE)  # validate() only checks requests, so responses may use any keyword
@@ -439,17 +439,17 @@ class SupportedSpec(unittest.TestCase):
         gen = generate(spec)
         header = gen.validate_header()
         self.assertIn("!(value.latitude >= -90.0 && value.latitude <= 90.0)", header)
-        self.assertIn("value.code.size() < 3U || value.code.size() > 3U", header)
+        self.assertIn("utf8_length(value.code) < 3U || utf8_length(value.code) > 3U", header)
         self.assertIn("!is_in_charset(value.code, Charset::Letters)", header)
         self.assertIn("!is_in_charset(value.number, Charset::Digits)", header)
-        self.assertIn("value.number.size() > 4U", header)
+        self.assertIn("utf8_length(value.number) > 4U", header)
         self.assertIn("value.delta == 0", header)
         self.assertIn("value.minutes && (*value.minutes < 1)", header)
         self.assertIn("value.shard && (*value.shard < 0)", header)
         self.assertIn("value.day && !is_valid_date(*value.day)", header)
         self.assertIn("value.period != 1 && value.period != 60", header)
         self.assertIn("value.ids.size() > 4U", header)
-        self.assertIn("item.size() > 200U", header)
+        self.assertIn("utf8_length(item) > 200U", header)
         self.assertTrue(gen.default_is_invalid("GetThingParams"))  # period 0 is not 1 or 60
 
     def test_go_validator_tag_alone_makes_a_body_validated(self) -> None:

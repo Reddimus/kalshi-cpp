@@ -42,6 +42,15 @@ TEST(ApiSupport, QueryEncodesValuesAndSkipsUnsetOnes) {
 									  "&with_nested_markets=true&tickers=A&tickers=B%20C");
 }
 
+// A `+` in a query string decodes as a space, so an exponent's sign is escaped.
+TEST(ApiSupport, QueryEscapesTheSignOfAnExponent) {
+	kalshi::detail::Query query("/x");
+	query.add("big", 1e20);
+	query.add("small", 2.5e-7);
+	query.add("plain", 40.7128);
+	EXPECT_EQ(std::move(query).str(), "/x?big=1e%2B20&small=2.5e-07&plain=40.7128");
+}
+
 // A pointer converts to bool by a standard conversion, which beats the
 // user-defined conversion to std::string_view, so a string literal once sent
 // `key=true` (#130).
@@ -291,6 +300,17 @@ TEST(ApiSupport, ValidationRejectsMissingEnumsAndMalformedDecimals) {
 	kalshi::BatchCreateOrdersV2Request batch;
 	batch.orders = {order, bad_price};
 	EXPECT_FALSE(kalshi::detail::validate(batch).has_value());
+}
+
+// minLength and maxLength count characters, not UTF-8 bytes.
+TEST(ApiSupport, ValidationCountsCharactersNotBytes) {
+	std::string thirty;
+	for (int i = 0; i < 30; ++i) {
+		thirty += "\xE6\x9D\xB1"; // U+6771, three bytes
+	}
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::SearchConcertsParams{.q = thirty}));
+	EXPECT_FALSE(kalshi::detail::validate(kalshi::SearchConcertsParams{.q = "\xC3\xA9"})); // U+00E9
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::SearchConcertsParams{.q = "\xC3\xA9t"}));
 }
 
 // FixedPointCount: "Requests accept 0-2 decimal places ... the minimum granularity

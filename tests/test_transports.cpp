@@ -372,12 +372,58 @@ TEST(RateLimitedTransport, BatchesLargerThanTheBucketFailClearly) {
 	EXPECT_EQ(inner->calls, 0);
 }
 
+// The spec documents these costs; anything else costs the default 10.
+TEST(RateLimitedTransport, DefaultConfigChargesDocumentedCosts) {
+	using kalshi::HttpMethod;
+	const std::shared_ptr<ScriptedTransport> inner = std::make_shared<ScriptedTransport>();
+	const kalshi::RateLimitedTransport transport(inner, kalshi::RateLimitConfig{});
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/markets", ""), 10.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/portfolio/orders/o1", ""), 2.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::DEL, "/portfolio/events/orders/o1", ""), 2.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::POST, "/communications/quotes", "{}"), 2.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::POST, "/account/api_usage_level/upgrade", "{}"),
+					 30.0);
+
+	// 50 cancels cost 100 tokens, which the Basic Write bucket holds.
+	std::string body = R"({"orders":[)";
+	for (int i = 0; i < 50; ++i) {
+		body += std::string(i == 0 ? "" : ",") + R"({"order_id":"o"})";
+	}
+	body += "]}";
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::DEL, "/portfolio/events/orders/batched", body),
+					 100.0);
+	ASSERT_TRUE(transport.request(HttpMethod::DEL, "/portfolio/events/orders/batched", body));
+	EXPECT_EQ(inner->calls, 1);
+}
+
+// GET /account/endpoint_costs writes paths as `/trade-api/v2/a/:id` and `/a/*rest`.
+TEST(RateLimitedTransport, AccountCostsUseKalshisPathSyntax) {
+	using kalshi::HttpMethod;
+	kalshi::GetAccountEndpointCostsResponse costs;
+	costs.default_cost = 10;
+	costs.endpoint_costs = {
+		{"DELETE", "/trade-api/v2/portfolio/events/orders/:order_id", 3},
+		{"GET", "/trade-api/v2/cfbenchmarks/*endpoint", 50},
+	};
+	const kalshi::RateLimitedTransport transport(std::make_shared<ScriptedTransport>(),
+												 kalshi::rate_limit_config({}, costs));
+
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::DEL, "/portfolio/events/orders/abc", ""), 3.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::DEL, "/portfolio/events/orders/a/b", ""), 10.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/cfbenchmarks/x", ""), 50.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/cfbenchmarks/x/y?z=1", ""), 50.0);
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/cfbenchmarks", ""), 10.0);
+	// The account's list replaces the documented one.
+	EXPECT_DOUBLE_EQ(transport.cost(HttpMethod::GET, "/portfolio/orders/o1", ""), 10.0);
+}
+
 TEST(RateLimitedTransport, MissingAccountLimitsKeepBasicTierDefaults) {
 	const kalshi::RateLimitConfig config = kalshi::rate_limit_config(
 		kalshi::GetAccountApiLimitsResponse{}, kalshi::GetAccountEndpointCostsResponse{});
 	EXPECT_DOUBLE_EQ(config.read.refill_per_second, 200.0);
 	EXPECT_DOUBLE_EQ(config.write.capacity, 100.0);
 	EXPECT_DOUBLE_EQ(config.default_cost, 10.0);
+	EXPECT_EQ(config.costs.size(), kalshi::documented_endpoint_costs().size());
 }
 
 TEST(RateLimitedTransport, ConfigComesFromAccountLimits) {
@@ -441,6 +487,8 @@ TEST(RateLimitedTransport, WriteBucketFollowsKalshisOperationList) {
 											   "/communications/block-trade-proposals/p1/accept"));
 	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST, "/weather_point_markets"));
 	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST, "/concert_cancellation_markets"));
+	// "This endpoint is charged against your write budget."
+	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST, "/flight_disruption_markets"));
 	EXPECT_TRUE(
 		RateLimitedTransport::is_write(HttpMethod::POST, "/portfolio/target_balance_allocation"));
 	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST,

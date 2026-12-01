@@ -84,6 +84,15 @@ inline bool is_valid_date(std::string_view text) noexcept {
 	return month >= 1 && month <= 12 && day >= 1 && day <= last;
 }
 
+/// The characters in UTF-8 `text`, which the spec's length limits count.
+inline std::size_t utf8_length(std::string_view text) noexcept {
+	std::size_t length = 0;
+	for (const char ch : text) {
+		length += (static_cast<unsigned char>(ch) & 0xC0U) != 0x80U ? 1U : 0U;
+	}
+	return length;
+}
+
 /// Whether the decimal `text` has at most `places` digits after its point.
 inline bool has_at_most_places(std::string_view text, std::size_t places) noexcept {
 	const std::size_t point = text.find('.');
@@ -491,7 +500,7 @@ inline Result<void> validate(const CreateFlightDisruptionMarketRequest& value) {
 	if (value.carrier.empty()) {
 		return invalid("CreateFlightDisruptionMarketRequest", "carrier", "is required");
 	}
-	if (value.carrier.size() < 2U || value.carrier.size() > 2U) {
+	if (utf8_length(value.carrier) < 2U || utf8_length(value.carrier) > 2U) {
 		return invalid("CreateFlightDisruptionMarketRequest", "carrier",
 					   "length is outside its allowed range");
 	}
@@ -502,7 +511,7 @@ inline Result<void> validate(const CreateFlightDisruptionMarketRequest& value) {
 	if (value.flight_number.empty()) {
 		return invalid("CreateFlightDisruptionMarketRequest", "flight_number", "is required");
 	}
-	if (value.flight_number.size() > 4U) {
+	if (utf8_length(value.flight_number) > 4U) {
 		return invalid("CreateFlightDisruptionMarketRequest", "flight_number",
 					   "length is outside its allowed range");
 	}
@@ -513,7 +522,7 @@ inline Result<void> validate(const CreateFlightDisruptionMarketRequest& value) {
 	if (value.departure_airport.empty()) {
 		return invalid("CreateFlightDisruptionMarketRequest", "departure_airport", "is required");
 	}
-	if (value.departure_airport.size() < 3U || value.departure_airport.size() > 3U) {
+	if (utf8_length(value.departure_airport) < 3U || utf8_length(value.departure_airport) > 3U) {
 		return invalid("CreateFlightDisruptionMarketRequest", "departure_airport",
 					   "length is outside its allowed range");
 	}
@@ -524,7 +533,7 @@ inline Result<void> validate(const CreateFlightDisruptionMarketRequest& value) {
 	if (value.arrival_airport.empty()) {
 		return invalid("CreateFlightDisruptionMarketRequest", "arrival_airport", "is required");
 	}
-	if (value.arrival_airport.size() < 3U || value.arrival_airport.size() > 3U) {
+	if (utf8_length(value.arrival_airport) < 3U || utf8_length(value.arrival_airport) > 3U) {
 		return invalid("CreateFlightDisruptionMarketRequest", "arrival_airport",
 					   "length is outside its allowed range");
 	}
@@ -744,7 +753,7 @@ inline Result<void> validate(const CreateRFQBatchRequest& value) {
 		return invalid("CreateRFQBatchRequest", "target_cost_dollars",
 					   "is not a fixed-point decimal");
 	}
-	if (value.client_batch_id && (value.client_batch_id->size() > 64U)) {
+	if (value.client_batch_id && (utf8_length(*value.client_batch_id) > 64U)) {
 		return invalid("CreateRFQBatchRequest", "client_batch_id",
 					   "length is outside its allowed range");
 	}
@@ -1088,7 +1097,7 @@ inline Result<void> validate(const GetFlightsParams& value) {
 	if (value.carrier.empty()) {
 		return invalid("GetFlightsParams", "carrier", "is required");
 	}
-	if (value.carrier.size() < 2U || value.carrier.size() > 2U) {
+	if (utf8_length(value.carrier) < 2U || utf8_length(value.carrier) > 2U) {
 		return invalid("GetFlightsParams", "carrier", "length is outside its allowed range");
 	}
 	if (!is_in_charset(value.carrier, Charset::LettersAndDigits)) {
@@ -1097,7 +1106,7 @@ inline Result<void> validate(const GetFlightsParams& value) {
 	if (value.flight_number.empty()) {
 		return invalid("GetFlightsParams", "flight_number", "is required");
 	}
-	if (value.flight_number.size() > 4U) {
+	if (utf8_length(value.flight_number) > 4U) {
 		return invalid("GetFlightsParams", "flight_number", "length is outside its allowed range");
 	}
 	if (!is_in_charset(value.flight_number, Charset::Digits)) {
@@ -1205,7 +1214,7 @@ inline Result<void> validate(const GetMarketOrderbookParams& value) {
 
 inline Result<void> validate(const GetMarketOrderbooksParams& value) {
 	for (const std::string& item : value.tickers) {
-		if (item.size() > 200U) {
+		if (utf8_length(item) > 200U) {
 			return invalid("GetMarketOrderbooksParams", "tickers",
 						   "has an item whose length is outside its allowed range");
 		}
@@ -1501,7 +1510,7 @@ inline Result<void> validate(const SearchConcertsParams& value) {
 	if (value.q.empty()) {
 		return invalid("SearchConcertsParams", "q", "is required");
 	}
-	if (value.q.size() < 2U || value.q.size() > 80U) {
+	if (utf8_length(value.q) < 2U || utf8_length(value.q) > 80U) {
 		return invalid("SearchConcertsParams", "q", "length is outside its allowed range");
 	}
 	return {};
