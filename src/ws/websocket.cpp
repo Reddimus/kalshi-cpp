@@ -1,7 +1,5 @@
 #include "kalshi/websocket.hpp"
 
-#include "kalshi/detail/http_path.hpp"
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -25,6 +23,7 @@
 #include <variant>
 #include <vector>
 
+#include "../http_path.hpp"
 #include "callback_slot.hpp"
 #include "frames.hpp"
 #include "lws_tls_backend.hpp"

@@ -27,7 +27,8 @@ document: all 14 channels, `subscribe`, `unsubscribe`, `update_subscription`
 and `list_subscriptions`. [channels.md](channels.md) maps each channel to its
 message types.
 
-Every example frame in the AsyncAPI document parses in `tests/test_ws_messages.cpp`.
+Every example frame the server sends in the AsyncAPI document, data and replies
+alike, parses in `tests/test_ws_messages.cpp`.
 `tests/test_ws_client.cpp` runs the client against a local server to cover the
 handshake, acknowledgements, reconnects, and sequence gaps.
 

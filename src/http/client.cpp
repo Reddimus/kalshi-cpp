@@ -1,4 +1,3 @@
-#include "kalshi/detail/http_path.hpp"
 #include "kalshi/http_client.hpp"
 #include "kalshi/version.hpp"
 
@@ -9,6 +8,8 @@
 #include <memory>
 #include <mutex>
 #include <string>
+
+#include "../http_path.hpp"
 
 // CURLOPT_CURLU, and a libcurl that copies the URL handle it is given.
 #if LIBCURL_VERSION_NUM < 0x074100

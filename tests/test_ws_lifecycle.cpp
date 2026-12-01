@@ -1,7 +1,6 @@
 // WebSocketClient behavior that needs no server: URL validation, moved-from
 // objects, and concurrent calls.
 
-#include "kalshi/detail/http_path.hpp"
 #include "kalshi/signer.hpp"
 #include "kalshi/websocket.hpp"
 
@@ -14,6 +13,7 @@
 #include <vector>
 
 #include "callback_slot.hpp"
+#include "http_path.hpp"
 #include "reconnect.hpp"
 #include "test_signer_fixture.hpp"
 #include "ws_endpoint.hpp"

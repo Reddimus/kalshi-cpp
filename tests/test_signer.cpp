@@ -1,4 +1,3 @@
-#include "kalshi/detail/http_path.hpp"
 #include "kalshi/http_client.hpp"
 #include "kalshi/signer.hpp"
 
@@ -15,6 +14,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "http_path.hpp"
 
 #ifndef _WIN32
 #include <cerrno>

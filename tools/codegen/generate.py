@@ -72,6 +72,14 @@ AT_MOST_ONE_ALTERNATIVES = {
     ),
 }
 
+# An operation's documented token cost, in its `x-mint` note: "**Rate limit:** 2 tokens per
+# request" or, for a batch, "2 tokens per order in the batch". Notes on an operation's own bucket
+# state none.
+TOKEN_COST = re.compile(r"\*\*Rate limit:\*\*\s+(\d+) tokens? per (request|order in the batch)\b")
+# GetAccountEndpointCostsResponse.default_cost: "This is currently 10."
+DEFAULT_TOKEN_COST = 10
+CPP_HTTP_METHODS = {"GET": "GET", "POST": "POST", "PUT": "PUT", "DELETE": "DEL"}
+
 # A fixed-point schema's prose that limits every request's decimal places, as FixedPointCount's
 # "Requests accept 0-2 decimal places" does.
 REQUEST_PLACES = re.compile(r"\bRequests accept 0-(\d+) decimal places\b")
@@ -192,6 +200,7 @@ class Operation:
     empty_body: bool  # the operation takes an empty JSON object
     response_type: str | None  # None means Result<void>
     unwrap_member: str | None
+    token_cost: int | None = None  # per request or batch item, when the description states it
 
 
 class Generator:
@@ -514,6 +523,57 @@ class Generator:
                         inner_nested or element)
             return "RawJson", "raw", "", "", ""
         return self.primitive(schema), "string" if kind == "string" else "scalar", "", "", ""
+
+    @staticmethod
+    def token_cost(op_id: str, description: str) -> int | None:
+        costs = {int(cost) for cost, _ in TOKEN_COST.findall(description)}
+        if len(costs) > 1:
+            raise SystemExit(f"{op_id}: its description states more than one token cost: {sorted(costs)}")
+        return costs.pop() if costs else None
+
+    def shadowed_fixed_routes(self) -> list[tuple[str, str]]:
+        """(method, path) of fixed paths that another operation's path parameter also matches."""
+        def segments(path: str) -> list[str]:
+            return path.strip("/").split("/")
+
+        found = set()
+        for op in self.operations:
+            fixed = segments(op.path)
+            for other in self.operations:
+                pattern = segments(other.path)
+                if other is op or other.http_method != op.http_method or len(pattern) != len(fixed):
+                    continue
+                shadows = False
+                for want, have in zip(pattern, fixed):
+                    if want.startswith("{"):
+                        shadows = shadows or not have.startswith("{")
+                    elif want != have:
+                        break
+                else:
+                    if shadows:
+                        if any(part.startswith("{") for part in fixed):
+                            raise SystemExit(f"{op.operation_id}: {op.path} overlaps {other.path}; "
+                                             "is_shadowed_fixed_route() compares only fixed paths")
+                        found.add((op.http_method, op.path))
+        return sorted(found, key=lambda item: (item[1], item[0]))
+
+    def endpoint_costs_source(self) -> str:
+        """The documented token costs that differ from the default, and the fixed paths a cost
+        rule's path parameter must not match."""
+        rules = [op for op in self.operations
+                 if op.token_cost is not None and op.token_cost != DEFAULT_TOKEN_COST]
+        out = [BANNER, '#include "kalshi/rate_limit.hpp"\n\n#include <string_view>\n#include <vector>\n\n'
+               '#include "endpoint_costs.hpp"\n\nnamespace kalshi {\n\n',
+               "std::vector<EndpointCostRule> documented_endpoint_costs() {\n\treturn {\n"]
+        for op in sorted(rules, key=lambda o: (o.path, o.http_method)):
+            out.append(f'\t\t{{HttpMethod::{CPP_HTTP_METHODS[op.http_method]}, "{op.path}", {op.token_cost}.0}},\n')
+        out.append("\t};\n}\n\nnamespace detail {\n\n"
+                   "bool is_shadowed_fixed_route(HttpMethod method, std::string_view route) noexcept {\n")
+        checks = [f'(method == HttpMethod::{CPP_HTTP_METHODS[method]} && route == "{path.lstrip("/")}")'
+                  for method, path in self.shadowed_fixed_routes()]
+        out.append(f"\treturn {' || '.join(checks) if checks else 'false'};\n}}\n\n"
+                   "} // namespace detail\n\n} // namespace kalshi\n")
+        return "".join(out)
 
     def request_places(self, alias: str) -> int | None:
         """The most decimal places a request may send for the fixed-point `alias`.
@@ -961,6 +1021,7 @@ class Generator:
             empty_body=empty_body,
             response_type=response_type,
             unwrap_member=unwrap_member,
+            token_cost=self.token_cost(op_id, op.get("x-mint", {}).get("content", "")),
         ))
 
     # ----- emission --------------------------------------------------------
@@ -1301,6 +1362,33 @@ class Generator:
                "\tif (month == 2) {\n\t\tlast = leap ? 29 : 28;\n"
                "\t} else if (month == 4 || month == 6 || month == 9 || month == 11) {\n\t\tlast = 30;\n\t}\n"
                "\treturn month >= 1 && month <= 12 && day >= 1 && day <= last;\n}\n\n"
+               "/// The characters in `text`, which the spec's length limits count, as Go's\n"
+               "/// utf8.RuneCountInString counts them: each byte of invalid UTF-8 is one.\n"
+               "inline std::size_t utf8_length(std::string_view text) noexcept {\n"
+               "\tconst auto byte = [text](std::size_t index) {\n"
+               "\t\treturn index < text.size() ? static_cast<unsigned char>(text[index]) : 0U;\n"
+               "\t};\n"
+               "\tconst auto in = [](unsigned value, unsigned low, unsigned high) {\n"
+               "\t\treturn value >= low && value <= high;\n"
+               "\t};\n"
+               "\tstd::size_t length = 0;\n"
+               "\tfor (std::size_t index = 0; index < text.size(); ++length) {\n"
+               "\t\tconst unsigned lead = byte(index);\n"
+               "\t\tconst unsigned second = byte(index + 1);\n"
+               "\t\tstd::size_t width = 1;\n"
+               "\t\tif (in(lead, 0xC2U, 0xDFU) && in(second, 0x80U, 0xBFU)) {\n"
+               "\t\t\twidth = 2;\n"
+               "\t\t} else if (in(lead, 0xE0U, 0xEFU) && in(byte(index + 2), 0x80U, 0xBFU) &&\n"
+               "\t\t\t\t   in(second, lead == 0xE0U ? 0xA0U : 0x80U, lead == 0xEDU ? 0x9FU : 0xBFU)) {\n"
+               "\t\t\twidth = 3;\n"
+               "\t\t} else if (in(lead, 0xF0U, 0xF4U) && in(byte(index + 2), 0x80U, 0xBFU) &&\n"
+               "\t\t\t\t   in(byte(index + 3), 0x80U, 0xBFU) &&\n"
+               "\t\t\t\t   in(second, lead == 0xF0U ? 0x90U : 0x80U, lead == 0xF4U ? 0x8FU : 0xBFU)) {\n"
+               "\t\t\twidth = 4;\n"
+               "\t\t}\n"
+               "\t\tindex += width;\n"
+               "\t}\n"
+               "\treturn length;\n}\n\n"
                "/// Whether the decimal `text` has at most `places` digits after its point.\n"
                "inline bool has_at_most_places(std::string_view text, std::size_t places) noexcept {\n"
                "\tconst std::size_t point = text.find('.');\n"
@@ -1355,7 +1443,8 @@ class Generator:
                     cond = f"{access} && ({' || '.join(bounds)})" if opt else " || ".join(bounds)
                     out.append(f'\tif ({cond}) {{\n\t\treturn invalid("{name}", "{m.json_name}", "is outside its allowed range");\n\t}}\n')
                 if m.min_length is not None or m.max_length is not None:
-                    size_expr = f"{access}->size()" if opt else f"{access}.size()"
+                    # minLength, maxLength, and go-validator's min/max count characters.
+                    size_expr = f"utf8_length(*{access})" if opt else f"utf8_length({access})"
                     bounds = []
                     if m.min_length is not None and (not m.required or m.min_length > 1):
                         bounds.append(f"{size_expr} < {m.min_length}U")
@@ -1394,9 +1483,9 @@ class Generator:
                 if m.item_min_length is not None or m.item_max_length is not None:
                     bounds = []
                     if m.item_min_length is not None:
-                        bounds.append(f"item.size() < {m.item_min_length}U")
+                        bounds.append(f"utf8_length(item) < {m.item_min_length}U")
                     if m.item_max_length is not None:
-                        bounds.append(f"item.size() > {m.item_max_length}U")
+                        bounds.append(f"utf8_length(item) > {m.item_max_length}U")
                     rng = f"*{access}" if opt else access
                     guard_open = f"\tif ({access}) {{\n" if opt else ""
                     guard_close = "\t}\n" if opt else ""
@@ -1569,6 +1658,7 @@ def outputs(gen: Generator, ws: WsGenerator) -> dict[Path, str]:
         ROOT / "include" / "kalshi" / "api.hpp": render_api(gen.api_declarations()),
         ROOT / "src" / "models" / "json_meta.hpp": gen.json_meta_header(),
         ROOT / "src" / "api" / "validate.hpp": gen.validate_header(),
+        ROOT / "src" / "http" / "endpoint_costs.cpp": gen.endpoint_costs_source(),
         ROOT / "tests" / "test_operation_routes.cpp": gen.routes_test(),
         ROOT / "docs" / "operations.md": gen.operations_doc(),
         ROOT / "include" / "kalshi" / "ws_models.hpp": ws.models_header(),

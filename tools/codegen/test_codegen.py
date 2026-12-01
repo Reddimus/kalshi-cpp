@@ -247,6 +247,25 @@ class SupportedSpec(unittest.TestCase):
         self.assertIn("detail::validate(body)", gen.operations_source("things", [quote]))
         self.assertFalse(gen.default_is_invalid("Quote"))  # an empty list holds no bad strings
 
+    def test_fixed_paths_that_a_path_parameter_matches_are_listed(self) -> None:
+        spec = copy.deepcopy(BASE)
+        spec["paths"]["/things/latest"] = {"get": {"operationId": "GetLatestThing", "tags": ["things"],
+                                                   "responses": {"200": json_content(ref("GetThingResponse"))}}}
+        gen = generate(spec)
+        self.assertEqual(gen.shadowed_fixed_routes(), [("GET", "/things/latest")])
+        self.assertIn('(method == HttpMethod::GET && route == "things/latest")', gen.endpoint_costs_source())
+        spec["paths"]["/things/latest/{n}"] = {"get": {
+            "operationId": "GetLatestThings", "tags": ["things"],
+            "parameters": [{"name": "n", "in": "path", "required": True, "schema": {"type": "string"}}],
+            "responses": {"200": json_content(ref("GetThingResponse"))}}}
+        spec["paths"]["/things/{id}/{part}"] = {"get": {
+            "operationId": "GetThingPart", "tags": ["things"],
+            "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}},
+                           {"name": "part", "in": "path", "required": True, "schema": {"type": "string"}}],
+            "responses": {"200": json_content(ref("GetThingResponse"))}}}
+        with self.assertRaisesRegex(SystemExit, "compares only fixed paths"):
+            generate(spec).shadowed_fixed_routes()
+
     def test_request_decimal_places_follow_an_unconditional_rule(self) -> None:
         spec = copy.deepcopy(BASE)
         schemas = spec["components"]["schemas"]
@@ -403,7 +422,7 @@ class SupportedSpec(unittest.TestCase):
         self.assertIn("if (item < 5 || item > 10)", header)
         self.assertIn("*value.count < 5 || *value.count > 20", header)
         self.assertIn("!(*value.ratio >= 0.0 && *value.ratio <= 1.0)", header)
-        self.assertIn("item.size() < 2U || item.size() > 4U", header)
+        self.assertIn("utf8_length(item) < 2U || utf8_length(item) > 4U", header)
 
     def test_unchecked_keywords_outside_requests_are_allowed(self) -> None:
         spec = copy.deepcopy(BASE)  # validate() only checks requests, so responses may use any keyword
@@ -439,17 +458,17 @@ class SupportedSpec(unittest.TestCase):
         gen = generate(spec)
         header = gen.validate_header()
         self.assertIn("!(value.latitude >= -90.0 && value.latitude <= 90.0)", header)
-        self.assertIn("value.code.size() < 3U || value.code.size() > 3U", header)
+        self.assertIn("utf8_length(value.code) < 3U || utf8_length(value.code) > 3U", header)
         self.assertIn("!is_in_charset(value.code, Charset::Letters)", header)
         self.assertIn("!is_in_charset(value.number, Charset::Digits)", header)
-        self.assertIn("value.number.size() > 4U", header)
+        self.assertIn("utf8_length(value.number) > 4U", header)
         self.assertIn("value.delta == 0", header)
         self.assertIn("value.minutes && (*value.minutes < 1)", header)
         self.assertIn("value.shard && (*value.shard < 0)", header)
         self.assertIn("value.day && !is_valid_date(*value.day)", header)
         self.assertIn("value.period != 1 && value.period != 60", header)
         self.assertIn("value.ids.size() > 4U", header)
-        self.assertIn("item.size() > 200U", header)
+        self.assertIn("utf8_length(item) > 200U", header)
         self.assertTrue(gen.default_is_invalid("GetThingParams"))  # period 0 is not 1 or 60
 
     def test_go_validator_tag_alone_makes_a_body_validated(self) -> None:

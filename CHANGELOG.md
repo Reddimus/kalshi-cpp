@@ -6,6 +6,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `documented_endpoint_costs()` lists the endpoint token costs spec/openapi.yaml documents.
+  It is generated from the spec, and `RateLimitConfig::costs` now defaults to it.
+
 ### Changed
 
 - Request validation rejects contract counts with more than 2 decimal places, as
@@ -13,8 +18,25 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `subscribed` confirmation naming a different channel than the one subscribed now fails
   that subscription with an error and unsubscribes the server's sid
   ([#160](https://github.com/Reddimus/kalshi-cpp/issues/160)).
+- `kalshi/detail/http_path.hpp` is no longer installed. It was only ever an implementation
+  detail.
 
 ### Fixed
+
+- `RateLimitConfig{}` charged every request the default 10 tokens, although the spec
+  documents lower and higher costs. For example, it rejected batch cancels of more than 10
+  orders locally, which Kalshi charges 2 tokens per order.
+- `rate_limit_config()` now matches the account's endpoint costs, which Kalshi writes as
+  `/a/:id` and `/a/*rest`. Before, every rule with a path parameter was ignored. The
+  account's list also replaces the documented costs instead of adding to them, and, as in
+  Kalshi's router, a fixed path such as `GET /portfolio/orders/queue_positions` is never
+  charged as a path parameter's operation.
+- `POST /flight_disruption_markets` draws from the Write budget, as the spec says.
+- Request validation counts the characters of length-limited strings rather than their
+  UTF-8 bytes. Before, a 30-character CJK concert search was rejected, while a
+  1-character one was sent.
+- A numeric query value with an exponent escapes its `+`, which a query string would read
+  as a space.
 
 - A data frame on the sid of a subscription to another channel is dropped with an error
   instead of being delivered. Neither it nor a malformed frame of that other channel moves

@@ -45,7 +45,8 @@ private:
 };
 
 /// Builds a RateLimitedTransport config from `get_account_api_limits()` and
-/// `get_account_endpoint_costs()`.
+/// `get_account_endpoint_costs()`. The account's endpoint costs replace the
+/// documented ones; an empty `costs` keeps them.
 [[nodiscard]] RateLimitConfig rate_limit_config(const GetAccountApiLimitsResponse& limits,
 												const GetAccountEndpointCostsResponse& costs);
 

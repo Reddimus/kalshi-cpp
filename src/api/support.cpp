@@ -85,8 +85,9 @@ void Query::append_number(std::string_view key, Number value) {
 	std::array<char, 32> buffer{};
 	const std::to_chars_result written =
 		std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
-	append(key,
-		   std::string_view{buffer.data(), static_cast<std::size_t>(written.ptr - buffer.data())});
+	// A double's exponent can carry a `+`, which a query string reads as a space.
+	append(key, percent_encode(std::string_view{
+					buffer.data(), static_cast<std::size_t>(written.ptr - buffer.data())}));
 }
 
 void Query::add(std::string_view key, std::int64_t value) {
