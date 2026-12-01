@@ -219,11 +219,10 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	detail::CallbackSlot<void(const WsError&)> error_callback;
 	detail::CallbackSlot<void(WsState)> state_callback;
 
-	/// Serializes connect() and disconnect() on callers' threads. The Disconnected
-	/// report either makes on its caller's thread runs under it, so the report comes
-	/// before any session another caller starts. Recursive, so that callback may
-	/// call disconnect() or destroy the client.
-	std::recursive_mutex lifecycle;
+	/// Serializes connect() and disconnect() on callers' threads. Never held
+	/// across user code: a callback that disconnects another client, whose own
+	/// callback disconnects this one, would otherwise deadlock.
+	std::mutex lifecycle;
 
 	mutable std::mutex mutex;
 	std::condition_variable changed;
@@ -232,6 +231,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	/// whichever path claims it first.
 	mutable std::atomic<WsState> reported{WsState::Disconnected};
 	const std::uint64_t serial{next_client_serial++};
+	/// Sessions started, under `mutex`. A caller's Disconnected report belongs to one.
+	std::uint64_t sessions{0};
 	std::atomic<bool> stopping{false};
 	bool aborted{false};				// caller or fatal session failure ended this session
 	std::optional<Error> connect_error; // why the first attempt failed
@@ -294,10 +295,24 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		state_callback.invoke(next);
 	}
 
-	/// Runs a claimed Disconnected report on a caller's thread, where connect()
-	/// fails as it does on the service thread. Callers hold `lifecycle` and a
-	/// reference to this Impl, which outlives a callback that destroys the client.
-	void report_on_caller() const {
+	/// The number of the session a caller's thread just ended.
+	[[nodiscard]] std::uint64_t current_session() const {
+		const std::lock_guard lock(mutex);
+		return sessions;
+	}
+
+	/// Reports, on a caller's thread, the Disconnected that ends session `ended`,
+	/// unless another path reported it or a newer session started since, which
+	/// reports its own states. connect() fails inside the callback, as it does on
+	/// the service thread. Touches no member after the callback, which may destroy
+	/// the client.
+	void report_ended(std::uint64_t ended) const {
+		{
+			const std::lock_guard lock(mutex); // sessions start under it
+			if (sessions != ended || !claim_disconnected()) {
+				return;
+			}
+		}
 		const std::uint64_t outer = reporting_client;
 		reporting_client = serial;
 		state_callback.invoke(WsState::Disconnected);
@@ -315,14 +330,17 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			return std::unexpected(
 				Error::network("connect() cannot run inside a WebSocket callback"));
 		}
-		const std::shared_ptr<const Impl> self = shared_from_this();
-		const std::lock_guard lifecycle_lock(lifecycle);
-		Result<void> result = connect_session();
+		Result<void> result;
+		std::uint64_t ended = 0;
+		{
+			const std::lock_guard lifecycle_lock(lifecycle);
+			result = connect_session();
+			ended = current_session();
+		}
 		// The session this replaced may have last reported Reconnecting. Its
-		// service thread and the failed one's are joined, and no other session
-		// can start while `lifecycle` is held.
-		if (!result && claim_disconnected()) {
-			report_on_caller();
+		// service thread and the failed one's are joined, so neither reports later.
+		if (!result) {
+			report_ended(ended);
 		}
 		return result;
 	}
@@ -401,6 +419,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		{
 			const std::lock_guard lock(mutex);
 			context = created;
+			++sessions;
 			stopping = false;
 			aborted = false;
 			state = WsState::Connecting;
@@ -528,13 +547,16 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			}
 			return;
 		}
-		const std::shared_ptr<const Impl> self = shared_from_this();
-		const std::lock_guard lifecycle_lock(lifecycle);
-		// A connect() may have started a new session before we got the lock.
-		was_up = stop(true) || was_up;
-		reap();
-		if (was_up && claim_disconnected()) {
-			report_on_caller();
+		std::uint64_t ended = 0;
+		{
+			const std::lock_guard lifecycle_lock(lifecycle);
+			// A connect() may have started a new session before we got the lock.
+			was_up = stop(true) || was_up;
+			reap();
+			ended = current_session();
+		}
+		if (was_up) {
+			report_ended(ended);
 		}
 	}
 

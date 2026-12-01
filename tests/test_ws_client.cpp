@@ -8,6 +8,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <future>
 #include <gtest/gtest.h>
 #include <map>
@@ -661,8 +662,7 @@ TEST_F(WsClient, ConnectFailsInsideStateCallbacksOnTheCallersThread) {
 	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
 }
 
-// Those caller-thread callbacks run under the client's lifecycle lock, which
-// they may reenter: disconnect() and destroying the client still work there.
+// disconnect() and destroying the client still work in those callbacks.
 TEST_F(WsClient, CallerThreadStateCallbacksMayDisconnectOrDestroyTheClient) {
 	std::atomic<int> disconnects{0};
 	std::unique_ptr<kalshi::WebSocketClient> ws =
@@ -687,6 +687,48 @@ TEST_F(WsClient, CallerThreadStateCallbacksMayDisconnectOrDestroyTheClient) {
 	});
 	ws->disconnect();
 	EXPECT_EQ(ws, nullptr);
+}
+
+// A's Disconnected callback, on the caller's thread, disconnects B, whose network
+// thread is in a callback disconnecting A. Neither waits on a lock the other holds.
+TEST_F(WsClient, ClientsMayDisconnectEachOtherFromCallbacks) {
+	WsTestServer other_server;
+	ASSERT_TRUE(other_server.running());
+	std::promise<void> go;
+	const std::shared_future<void> go_signal = go.get_future().share();
+	std::promise<void> entered;
+	std::future<void> entered_signal = entered.get_future();
+	std::atomic<bool> once{false};
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(server));
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), local(other_server));
+	b.on_error([&](const kalshi::WsError&) {
+		if (once.exchange(true)) {
+			return;
+		}
+		entered.set_value();
+		go_signal.wait();
+		a.disconnect();
+	});
+	a.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			go.set_value();
+			b.disconnect();
+		}
+	});
+	ASSERT_TRUE(a.connect().has_value());
+	ASSERT_TRUE(b.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	ASSERT_TRUE(other_server.wait_for_connections(1));
+	other_server.send(R"({"type":"error","id":99,"msg":{"code":1,"msg":"hold"}})");
+	ASSERT_EQ(entered_signal.wait_for(5s), std::future_status::ready);
+
+	std::future<void> done = std::async(std::launch::async, [&] { a.disconnect(); });
+	if (done.wait_for(10s) != std::future_status::ready) {
+		ADD_FAILURE() << "a.disconnect() and b.disconnect() deadlocked";
+		std::_Exit(1); // the deadlocked threads would hang the test binary
+	}
+	EXPECT_EQ(a.state(), kalshi::WsState::Disconnected);
+	EXPECT_EQ(b.state(), kalshi::WsState::Disconnected);
 }
 
 TEST_F(WsClient, ConnectionsThatDropAtOnceCountAsFailedAttempts) {
