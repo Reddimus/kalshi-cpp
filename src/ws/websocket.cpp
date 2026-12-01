@@ -227,12 +227,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	mutable std::mutex mutex;
 	std::condition_variable changed;
 	WsState state{WsState::Disconnected};
-	/// The state observers last heard. Each session reports Disconnected once,
-	/// whichever path claims it first.
-	mutable std::atomic<WsState> reported{WsState::Disconnected};
 	const std::uint64_t serial{next_client_serial++};
-	/// Sessions started, under `mutex`. A caller's Disconnected report belongs to one.
+	/// Sessions started, under `mutex`. Each reports Disconnected at most once.
 	std::uint64_t sessions{0};
+	/// The last session whose Disconnected was reported, under `mutex`.
+	mutable std::uint64_t ended_reported{0};
 	std::atomic<bool> stopping{false};
 	bool aborted{false};				// caller or fatal session failure ended this session
 	std::optional<Error> connect_error; // why the first attempt failed
@@ -277,41 +276,40 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 	}
 
-	/// Claims the Disconnected report that ends the session observers last heard of.
-	[[nodiscard]] bool claim_disconnected() const noexcept {
-		return reported.exchange(WsState::Disconnected) != WsState::Disconnected;
-	}
-
-	void report(WsState next) const {
-		if (next == WsState::Disconnected) {
-			if (!claim_disconnected()) {
-				return;
-			}
-		} else if (stopping) {
-			return;
-		} else {
-			reported = next;
+	/// Claims the Disconnected report that ends session `session`: false when
+	/// another path has reported it or a newer session has started, which
+	/// reports its own states. Takes `mutex`, under which sessions start.
+	[[nodiscard]] bool claim_end(std::uint64_t session) const {
+		const std::lock_guard lock(mutex);
+		if (session != sessions || ended_reported >= session) {
+			return false;
 		}
-		state_callback.invoke(next);
+		ended_reported = session;
+		return true;
 	}
 
-	/// The number of the session a caller's thread just ended.
+	/// The number of the session running now, or that ended last.
 	[[nodiscard]] std::uint64_t current_session() const {
 		const std::lock_guard lock(mutex);
 		return sessions;
 	}
 
-	/// Reports, on a caller's thread, the Disconnected that ends session `ended`,
-	/// unless another path reported it or a newer session started since, which
-	/// reports its own states. connect() fails inside the callback, as it does on
-	/// the service thread. Touches no member after the callback, which may destroy
-	/// the client.
+	/// Reports a state from the service thread. Never called under `mutex`.
+	void report(WsState next) const {
+		if (next == WsState::Disconnected ? !claim_end(current_session())
+										  : static_cast<bool>(stopping)) {
+			return;
+		}
+		state_callback.invoke(next);
+	}
+
+	/// Reports, on a caller's thread, the Disconnected that ends session `ended`
+	/// unless claim_end() refuses. connect() fails inside the callback, as it does
+	/// on the service thread. Touches no member after the callback, which may
+	/// destroy the client.
 	void report_ended(std::uint64_t ended) const {
-		{
-			const std::lock_guard lock(mutex); // sessions start under it
-			if (sessions != ended || !claim_disconnected()) {
-				return;
-			}
+		if (!claim_end(ended)) {
+			return;
 		}
 		const std::uint64_t outer = reporting_client;
 		reporting_client = serial;
@@ -331,29 +329,32 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				Error::network("connect() cannot run inside a WebSocket callback"));
 		}
 		Result<void> result;
+		bool replaced = false;
 		std::uint64_t ended = 0;
 		{
 			const std::lock_guard lifecycle_lock(lifecycle);
-			result = connect_session();
+			result = connect_session(replaced);
 			ended = current_session();
 		}
-		// The session this replaced may have last reported Reconnecting. Its
-		// service thread and the failed one's are joined, so neither reports later.
-		if (!result) {
+		// The session this replaced was still connecting or reconnecting, and its
+		// observers have heard no end to it. Its service thread and the failed
+		// one's are joined, so neither reports later.
+		if (!result && replaced) {
 			report_ended(ended);
 		}
 		return result;
 	}
 
-	/// connect() without the final report. Runs under `lifecycle`.
-	Result<void> connect_session() {
+	/// connect() without the final report. Runs under `lifecycle`. Sets
+	/// `replaced` when it stopped a session that had not ended.
+	Result<void> connect_session(bool& replaced) {
 		{
 			const std::lock_guard lock(mutex);
 			if (state == WsState::Connected) {
 				return {};
 			}
 		}
-		stop();
+		replaced = stop();
 		reap(); // a session that dropped or gave up
 
 		Result<detail::WsEndpoint> parsed = detail::parse_ws_endpoint(config.url);
