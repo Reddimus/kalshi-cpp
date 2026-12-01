@@ -61,7 +61,11 @@ public:
 	}
 
 	~WsTestServer() {
-		stop_ = true;
+		{
+			const std::lock_guard lock(mutex_);
+			stop_ = true; // also releases a held handshake
+		}
+		changed_.notify_all();
 		if (context_ != nullptr) {
 			lws_cancel_service(context_);
 			thread_.join();
@@ -126,6 +130,22 @@ public:
 		drop_on_connect_ = value;
 	}
 
+	/// Keeps new handshakes waiting, unanswered, while true. The server answers
+	/// nothing else meanwhile.
+	void hold_handshakes(bool value) {
+		{
+			const std::lock_guard lock(mutex_);
+			hold_ = value;
+		}
+		changed_.notify_all();
+	}
+
+	/// Waits until a handshake is being held.
+	bool wait_for_held_handshake(std::chrono::milliseconds timeout = std::chrono::seconds{5}) {
+		std::unique_lock lock(mutex_);
+		return changed_.wait_for(lock, timeout, [&] { return holding_; });
+	}
+
 	[[nodiscard]] std::map<std::string, std::string> headers() const {
 		const std::lock_guard lock(mutex_);
 		return headers_;
@@ -169,7 +189,13 @@ private:
 			case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION: {
 				bool reject = false;
 				{
-					const std::lock_guard lock(mutex_);
+					std::unique_lock lock(mutex_);
+					if (hold_) {
+						holding_ = true;
+						changed_.notify_all();
+						changed_.wait(lock, [&] { return !hold_ || stop_; });
+						holding_ = false;
+					}
 					reject = reject_;
 				}
 				if (!reject) {
@@ -286,6 +312,8 @@ private:
 	bool drop_{false};
 	bool reject_{false};
 	bool drop_on_connect_{false};
+	bool hold_{false};
+	bool holding_{false};
 };
 
 } // namespace kalshi::test
