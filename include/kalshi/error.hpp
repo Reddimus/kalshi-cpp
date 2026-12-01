@@ -37,6 +37,9 @@ struct Error {
 	/// How long the server asked you to wait before trying again, when it said: a
 	/// `Retry-After` header, or the `X-Retry-After` header of a 409 that pauses
 	/// your quoting. Unset for HTTP dates and for values of 2^31 seconds or more.
+	// The initializer keeps -Wmissing-field-initializers quiet for an Error built
+	// from its first four members.
+	// NOLINTNEXTLINE(readability-redundant-member-init)
 	std::optional<std::chrono::seconds> retry_after{};
 
 	[[nodiscard]] static Error network(std::string msg) {
