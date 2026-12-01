@@ -289,7 +289,7 @@ to_string(MultivariateMarketLifecycleEventType value) noexcept {
 	return "";
 }
 
-/// Deprecated.
+/// Deprecated. Use `outcome_side` (or `book_side`) instead.
 enum class OrderAction : std::uint8_t {
 	Unknown,	 ///< A value this SDK version does not know.
 	Buy,		 ///< `buy`
@@ -671,7 +671,7 @@ struct Fill {
 	std::int64_t exchange_index{};
 	/// If you were a taker on this fill
 	bool is_taker{};
-	/// Deprecated.
+	/// Deprecated. Use `outcome_side` (or `book_side`) instead.
 	kalshi::Side side{};
 	/// Deprecated - Unix timestamp for when the update happened (in seconds).
 	std::int64_t ts{};
@@ -683,11 +683,11 @@ struct Fill {
 	std::string count_fp;
 	/// Exchange fee paid for this fill in fixed-point dollars
 	std::string fee_cost;
-	/// Deprecated.
+	/// Deprecated. Use `outcome_side` (or `book_side`) instead.
 	OrderAction action{};
 	/// Fixed-point position after the fill (2 decimals)
 	std::string post_position_fp;
-	/// Deprecated.
+	/// Deprecated. Use `outcome_side` (or `book_side`) instead.
 	kalshi::Side purchased_side{};
 	/// The outcome side this fill positioned the user for.
 	kalshi::OutcomeSide outcome_side{};
@@ -702,7 +702,7 @@ struct LifecycleAdditionalMetadata {
 	std::string name;
 	std::string title;
 	std::string yes_sub_title;
-	/// Deprecated.
+	/// Deprecated. Use `yes_sub_title` instead.
 	std::string no_sub_title;
 	std::string rules_primary;
 	std::string rules_secondary;
@@ -1060,6 +1060,9 @@ struct RfqBatchCreated {
 	std::string creator_id;
 	/// Timestamp when the RFQ batch was created
 	std::string created_ts;
+	/// The number of selected legs that may lose while each child combo still pays Yes; every
+	/// child of a batch shares one value.
+	std::optional<std::int64_t> allowed_leg_misses;
 	/// Distinct legs across the batch's combos, each listed once
 	std::vector<RfqBatchCreatedLegsItem> legs;
 	/// The child RFQs, in the order they were requested
@@ -1127,6 +1130,9 @@ struct RfqCreated {
 	std::string created_ts;
 	/// Multivariate event collection ticker.
 	std::optional<std::string> mve_collection_ticker;
+	/// For an RFQ on a combo (`mve_collection_ticker` is set), the number of selected legs that
+	/// may lose while the combo still pays Yes.
+	std::optional<std::int64_t> allowed_leg_misses;
 	/// Selected legs for an MVE RFQ.
 	std::optional<std::vector<RfqCreatedMveSelectedLegsItem>> mve_selected_legs;
 	/// Identifier of the RFQ batch this RFQ is a child of.
@@ -1231,7 +1237,7 @@ struct Trade {
 	std::string no_price_dollars;
 	/// Fixed-point contracts traded (2 decimals)
 	std::string count_fp;
-	/// Deprecated.
+	/// Deprecated. Use `taker_outcome_side` (or `taker_book_side`) instead.
 	kalshi::Side taker_side{};
 	/// The outcome side the taker is positioned for.
 	kalshi::OutcomeSide taker_outcome_side{};
@@ -1278,9 +1284,9 @@ struct UserOrder {
 	std::int64_t exchange_index{};
 	/// Current order status
 	kalshi::OrderStatus status{};
-	/// Deprecated.
+	/// Deprecated. Use `outcome_side` (or `book_side`) instead.
 	kalshi::Side side{};
-	/// Deprecated.
+	/// Deprecated. Use `outcome_side` (or `book_side`) instead.
 	bool is_yes{};
 	/// The outcome side this order is positioned for.
 	kalshi::OutcomeSide outcome_side{};

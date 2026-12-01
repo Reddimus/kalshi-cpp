@@ -112,6 +112,30 @@ TEST(WsFrames, EnumValuesTheSpecAddsLaterReadAsUnknown) {
 	EXPECT_EQ(user_order->msg.status, kalshi::OrderStatus::Unknown);
 }
 
+TEST(WsFrames, CombosKeepHowManyLegsMayMiss) {
+	const kalshi::detail::Frame combo_frame = kalshi::detail::parse_frame(
+		R"({"type":"rfq_created","sid":3,"seq":1,"msg":{"id":"r1","mve_collection_ticker":"KXMVE","allowed_leg_misses":2}})");
+	const kalshi::ws::Update<kalshi::ws::RfqCreated>* combo =
+		as<kalshi::ws::Update<kalshi::ws::RfqCreated>>(combo_frame);
+	ASSERT_NE(combo, nullptr);
+	EXPECT_EQ(combo->msg.allowed_leg_misses, 2);
+
+	// Without the field, a combo's rule is unknown, not standard.
+	const kalshi::detail::Frame unknown_frame = kalshi::detail::parse_frame(
+		R"({"type":"rfq_created","sid":3,"seq":2,"msg":{"id":"r2","mve_collection_ticker":"KXMVE"}})");
+	const kalshi::ws::Update<kalshi::ws::RfqCreated>* unknown =
+		as<kalshi::ws::Update<kalshi::ws::RfqCreated>>(unknown_frame);
+	ASSERT_NE(unknown, nullptr);
+	EXPECT_EQ(unknown->msg.allowed_leg_misses, std::nullopt);
+
+	const kalshi::detail::Frame batch_frame = kalshi::detail::parse_frame(
+		R"({"type":"rfq_batch_created","sid":3,"seq":3,"msg":{"id":"b1","allowed_leg_misses":0}})");
+	const kalshi::ws::Update<kalshi::ws::RfqBatchCreated>* batch =
+		as<kalshi::ws::Update<kalshi::ws::RfqBatchCreated>>(batch_frame);
+	ASSERT_NE(batch, nullptr);
+	EXPECT_EQ(batch->msg.allowed_leg_misses, 0);
+}
+
 TEST(WsFrames, NullsForNonNullableFieldsReadAsEmpty) {
 	const kalshi::detail::Frame trade = kalshi::detail::parse_frame(
 		R"({"type":"trade","sid":11,"seq":2,"msg":{"trade_id":null,"market_ticker":"KXA","count_fp":"1.00"}})");

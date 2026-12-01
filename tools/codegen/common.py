@@ -78,6 +78,16 @@ def ref_name(ref: str) -> str:
     return ref.rsplit("/", 1)[-1]
 
 
+DEPRECATED_ONLY = re.compile(r"deprecated[.:!]?", re.IGNORECASE)
+
+
+def mark_deprecated(description: str, deprecated: bool) -> str:
+    """Says a field is deprecated when the spec marks it so but its description doesn't."""
+    if not deprecated or re.search(r"deprecat", description, re.IGNORECASE):
+        return description
+    return f"Deprecated. {description}".rstrip()
+
+
 def first_sentence(text: str | None) -> str:
     if not text:
         return ""
@@ -88,6 +98,10 @@ def first_sentence(text: str | None) -> str:
     text = " ".join(text.split())
     match = re.match(r"(.+?[.!?])(\s|$)", text)
     sentence = match.group(1) if match else text
+    if match and DEPRECATED_ONLY.fullmatch(sentence):  # keep what to use instead
+        rest = text[match.end():]
+        following = re.match(r"(.+?[.!?])(\s|$)", rest)
+        sentence = f"{sentence} {following.group(1) if following else rest}".rstrip()
     if len(sentence) <= 300:
         return sentence
     cut = sentence[:297]

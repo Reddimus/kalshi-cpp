@@ -3,6 +3,8 @@
 #include <array>
 #include <charconv>
 
+#include "../http/retry_after.hpp"
+
 namespace kalshi {
 
 namespace api_detail {
@@ -150,7 +152,11 @@ Error http_error(const HttpResponse& response, std::string_view operation) {
 	if (!text.empty()) {
 		message += ": " + text;
 	}
-	return Error{code, std::move(message), status, std::move(api_code)};
+	std::optional<std::string_view> delay = response.header("Retry-After");
+	if (!delay) {
+		delay = response.header("X-Retry-After");
+	}
+	return Error{code, std::move(message), status, std::move(api_code), parse_retry_after(delay)};
 }
 
 } // namespace detail

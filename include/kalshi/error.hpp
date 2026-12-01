@@ -1,7 +1,9 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -32,6 +34,13 @@ struct Error {
 	int http_status{0};
 	/// Kalshi's machine-readable error code, such as "market_not_found", when sent.
 	std::string api_code;
+	/// How long the server asked you to wait before trying again, when it said: a
+	/// `Retry-After` header, or the `X-Retry-After` header of a 409 that pauses
+	/// your quoting. Unset for HTTP dates and for values of 2^31 seconds or more.
+	// The initializer keeps -Wmissing-field-initializers quiet for an Error built
+	// from its first four members.
+	// NOLINTNEXTLINE(readability-redundant-member-init)
+	std::optional<std::chrono::seconds> retry_after{};
 
 	[[nodiscard]] static Error network(std::string msg) {
 		return {ErrorCode::NetworkError, std::move(msg), 0, {}};

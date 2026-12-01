@@ -691,6 +691,9 @@ inline Result<void> validate(const CreateQuoteRequest& value) {
 	if (!FixedPoint::parse(value.no_bid)) {
 		return invalid("CreateQuoteRequest", "no_bid", "is not a fixed-point decimal");
 	}
+	if (value.allowed_leg_misses && (*value.allowed_leg_misses < 0)) {
+		return invalid("CreateQuoteRequest", "allowed_leg_misses", "is outside its allowed range");
+	}
 	return {};
 }
 
@@ -750,6 +753,10 @@ inline Result<void> validate(const CreateRFQBatchQuoteRequest& value) {
 		if (Result<void> valid = validate(item); !valid) {
 			return valid;
 		}
+	}
+	if (value.allowed_leg_misses && (*value.allowed_leg_misses < 0)) {
+		return invalid("CreateRFQBatchQuoteRequest", "allowed_leg_misses",
+					   "is outside its allowed range");
 	}
 	return {};
 }
