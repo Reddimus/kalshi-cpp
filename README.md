@@ -159,6 +159,11 @@ kalshi::Result<void> connected = ws.connect();
 - Sequence gaps on sequenced channels invoke `on_error` and request fresh
   snapshots on `orderbook_delta`. See [docs/channels.md](docs/channels.md) for
   each channel's message types.
+- libwebsockets 4.3, which Ubuntu 24.04's `libwebsockets-dev` provides, leaks
+  one file descriptor per `connect()` call once that session ends, whether by
+  `disconnect()`, a failed connect, or destroying the client. Automatic
+  reconnects within a session leak nothing, and the 4.5 that vcpkg and Conan
+  install does not leak.
 
 ## Retries and rate limits
 
