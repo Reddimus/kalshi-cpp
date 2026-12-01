@@ -20,6 +20,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#160](https://github.com/Reddimus/kalshi-cpp/issues/160)).
 - `kalshi/detail/http_path.hpp` is no longer installed. It was only ever an implementation
   detail.
+- `connect()` now fails inside the state callback that `disconnect()` or a failed
+  `connect()` runs on the caller's thread, as it already did on the network thread.
 
 ### Fixed
 
@@ -40,9 +42,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `connect()` that fails while the client is reconnecting now reports `Disconnected`.
   Before, observers last heard `Reconnecting`, although the client had stopped and would
   not reconnect on its own.
-- A `disconnect()` racing with giving up on reconnecting, or with an internal failure, no
-  longer reports `Disconnected` twice.
-
+- Each session reports `Disconnected` once. A `disconnect()` racing with giving up on
+  reconnecting, an internal failure, or a failed `connect()` no longer reports it twice.
 - A data frame on the sid of a subscription to another channel is dropped with an error
   instead of being delivered. Neither it nor a malformed frame of that other channel moves
   the subscription's sequence or resyncs it

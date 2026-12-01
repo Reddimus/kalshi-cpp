@@ -608,6 +608,58 @@ TEST_F(WsClient, AFailedConnectWhileReconnectingReportsDisconnected) {
 	EXPECT_EQ(std::count(states.begin(), states.end(), kalshi::WsState::Disconnected), 1);
 }
 
+// disconnect() and a failed connect() report Disconnected on the caller's
+// thread. connect() fails inside that callback as it does on the network thread.
+TEST_F(WsClient, ConnectFailsInsideStateCallbacksOnTheCallersThread) {
+	kalshi::WsConfig config = local(server);
+	config.reconnect_delay = 200ms;
+	config.max_reconnect_delay = 200ms;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+	std::mutex mutex;
+	std::condition_variable changed;
+	std::vector<kalshi::WsState> states;
+	std::vector<std::string> inner;
+	ws.on_state_change([&](kalshi::WsState state) {
+		std::string error;
+		if (state == kalshi::WsState::Disconnected) {
+			const kalshi::Result<void> again = ws.connect();
+			error = again ? "connected" : again.error().message;
+		}
+		const std::lock_guard lock(mutex);
+		states.push_back(state);
+		if (!error.empty()) {
+			inner.push_back(std::move(error));
+		}
+		changed.notify_all();
+	});
+	const auto seen = [&](kalshi::WsState state) { // auto-ok: lambda
+		std::unique_lock lock(mutex);
+		return changed.wait_for(lock, 5s, [&] {
+			return std::find(states.begin(), states.end(), state) != states.end();
+		});
+	};
+
+	ASSERT_TRUE(ws.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	ws.disconnect();
+	ASSERT_TRUE(seen(kalshi::WsState::Disconnected));
+
+	ASSERT_TRUE(ws.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(2));
+	server.reject(true);
+	server.drop();
+	ASSERT_TRUE(seen(kalshi::WsState::Reconnecting));
+	EXPECT_FALSE(ws.connect().has_value());
+
+	const std::lock_guard lock(mutex);
+	ASSERT_EQ(inner.size(), 2U);
+	for (const std::string& error : inner) {
+		EXPECT_TRUE(has(error, "inside a WebSocket callback")) << error;
+	}
+	EXPECT_EQ(std::count(states.begin(), states.end(), kalshi::WsState::Disconnected), 2);
+	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
+}
+
 TEST_F(WsClient, ConnectionsThatDropAtOnceCountAsFailedAttempts) {
 	kalshi::WsConfig config = local(server);
 	config.max_reconnect_attempts = 2;
