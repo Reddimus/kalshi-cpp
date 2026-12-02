@@ -4451,8 +4451,10 @@ struct Settlement {
 	std::string settled_time;
 	/// Total fees paid in fixed point dollars.
 	FixedPointDollars fee_cost;
-	/// Payout of a single yes contract in cents.
+	/// DEPRECATED: Payout of a single yes contract in cents, rounded down to a whole cent.
 	std::optional<std::int64_t> value;
+	/// Exact payout of a single yes contract in fixed-point dollars.
+	std::optional<FixedPointDollars> value_dollars;
 };
 
 struct GetSettlementsResponse {

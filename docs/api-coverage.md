@@ -3,10 +3,10 @@
 ## REST
 
 `KalshiClient` has a method for every operation in Kalshi Predictions OpenAPI
-3.38.0: 145 operations across markets, events, series, portfolio, orders, order
+3.39.0: 145 operations across markets, events, series, portfolio, orders, order
 groups, RFQs and quotes, block trades, subaccounts, API keys, account limits,
 live data, milestones, multivariate collections, structured targets,
-on-request weather, concert, and flight markets, incentives, historical data,
+cover weather, concert, and flight markets, incentives, historical data,
 search, and FCM. [operations.md](operations.md) lists them all. Ten RFQ-batch
 operations, four event-contract exit-trigger operations, and three
 flight-disruption operations are present in the served spec but marked
@@ -22,7 +22,7 @@ the most used ones.
 ## WebSocket
 
 `WebSocketClient` handles every channel and command in Kalshi's AsyncAPI
-document: all 14 channels, `subscribe`, `unsubscribe`, `update_subscription`
+document: all 15 channels, `subscribe`, `unsubscribe`, `update_subscription`
 (markets, snapshots, CF Benchmarks indices, Pyth underlyings, eBattle matches),
 and `list_subscriptions`. [channels.md](channels.md) maps each channel to its
 message types.

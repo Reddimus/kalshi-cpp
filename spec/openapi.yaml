@@ -1,7 +1,7 @@
 openapi: 3.0.0
 info:
   title: Kalshi Trade API Manual Endpoints
-  version: 3.38.0
+  version: 3.39.0
   description: Manually defined OpenAPI spec for endpoints being migrated to spec-first approach
 
 servers:
@@ -4223,7 +4223,7 @@ paths:
       operationId: CreateWeatherPointMarket
       summary: Create Weather Point Market
       description: |
-        Returns the on-request weather market for a location, time window and
+        Returns the weather cover market for a location, time window and
         threshold, creating it if it doesn't exist yet. The same request always
         returns the same market, so call this before sending an RFQ for a
         market you haven't seen. `created` tells you whether the market is new.
@@ -4319,7 +4319,7 @@ paths:
       operationId: GetWeatherPointAvailability
       summary: Get Weather Point Market Availability
       description: |
-        Returns which on-request weather markets can be created: whether
+        Returns which weather cover markets can be created: whether
         creation is on, the NOAA MRMS domains a location may lie in, and the
         domains each offered variable may use. A variable missing from
         `variables` can't be created. `max_window_days` and
@@ -4347,7 +4347,7 @@ paths:
       operationId: CreateConcertCancellationMarket
       summary: Create Concert Cancellation Market
       description: |
-        Returns the on-request market on whether a concert is called off,
+        Returns the cover market on whether a concert is called off,
         creating it if it doesn't exist yet. A market is defined by the show
         (`jambase_event_id`), the date it is scheduled for and the `cover`:
         `postponed`, `cancelled` or `either`. The same request always returns
@@ -4432,7 +4432,7 @@ paths:
       operationId: GetConcertCancellationAvailability
       summary: Get Concert Cancellation Market Availability
       description: |
-        Returns which on-request concert markets are offered: whether they
+        Returns which concert cover markets are offered: whether they
         are listed, the covers offered, how far ahead a show may be
         scheduled, and the metros whose concerts
         `GET /concert_cancellation_markets/concerts` lists. A cover missing
@@ -4613,7 +4613,7 @@ paths:
       x-excluded: true
       summary: Create Flight Disruption Market
       description: |
-        Returns the on-request market on whether a flight is canceled or
+        Returns the cover market on whether a flight is canceled or
         delayed, creating it if it doesn't exist yet. A market is defined by
         the flight (`carrier`, `flight_number`, `departure_airport`,
         `arrival_airport` and `scheduled_date`), the `cover` (`cancelled`,
@@ -4700,7 +4700,7 @@ paths:
       x-excluded: true
       summary: Get Flight Disruption Market Availability
       description: |
-        Returns which on-request flight markets can be created: whether
+        Returns which flight cover markets can be created: whether
         creation is on, the covers and delay bases offered, the delay
         thresholds a market may use, how soon and how far ahead a flight may
         be scheduled, and the countries it may depart from. A cover missing
@@ -8131,7 +8131,13 @@ components:
         value:
           type: integer
           nullable: true
-          description: Payout of a single yes contract in cents.
+          deprecated: true
+          description: 'DEPRECATED: Payout of a single yes contract in cents, rounded down to a whole cent. Use `value_dollars` instead.'
+        value_dollars:
+          $ref: '#/components/schemas/FixedPointDollars'
+          nullable: true
+          x-omitempty: true
+          description: Exact payout of a single yes contract in fixed-point dollars. A scalar market can pay a fraction of a cent, which `value` drops. Omitted, like `value`, when the market has no recorded settlement value, which is not the same as a payout of `"0.0000"`.
 
     GetPortfolioRestingOrderTotalValueResponse:
       type: object

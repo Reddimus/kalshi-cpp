@@ -354,3 +354,17 @@ TEST(Operations, InvalidQueryParamsNeverReachTheTransport) {
 	ASSERT_TRUE(fcm.has_value()) << fcm.error().message;
 	EXPECT_EQ(f.transport->calls, 1);
 }
+
+TEST(Operations, GetSettlementsPreservesExactValueDollarsAndOmittedValues) {
+	Fixture f;
+	f.transport->response_body =
+		R"({"settlements":[{"ticker":"KXSCALAR-1","event_ticker":"KXSCALAR","market_result":"scalar","yes_count_fp":"1.00","yes_total_cost_dollars":"0.5000","no_count_fp":"0.00","no_total_cost_dollars":"0.0000","revenue":50,"settled_time":"2026-12-01T12:00:00Z","fee_cost":"0.0100","value":50,"value_dollars":"0.5025"},{"ticker":"KXVOID-1","event_ticker":"KXVOID","market_result":"void","yes_count_fp":"1.00","yes_total_cost_dollars":"0.5000","no_count_fp":"0.00","no_total_cost_dollars":"0.0000","revenue":0,"settled_time":"2026-12-01T12:00:00Z","fee_cost":"0.0000","value":null,"value_dollars":null}]})";
+	const kalshi::Result<kalshi::GetSettlementsResponse> result = f.client.get_settlements({});
+	ASSERT_TRUE(result) << result.error().message;
+	ASSERT_EQ(result->settlements.size(), 2U);
+	EXPECT_EQ(result->settlements[0].value, std::optional<std::int64_t>{50});
+	EXPECT_EQ(result->settlements[0].value_dollars,
+			  std::optional<kalshi::FixedPointDollars>{"0.5025"});
+	EXPECT_FALSE(result->settlements[1].value.has_value());
+	EXPECT_FALSE(result->settlements[1].value_dollars.has_value());
+}

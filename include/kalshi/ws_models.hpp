@@ -26,6 +26,7 @@ enum class Channel : std::uint8_t {
 	MarketPositions,			 ///< `market_positions`
 	MarketLifecycleV2,			 ///< `market_lifecycle_v2`
 	MultivariateMarketLifecycle, ///< `multivariate_market_lifecycle`
+	CoverMarketLifecycle,		 ///< `cover_market_lifecycle`
 	Communications,				 ///< `communications`
 	OrderGroupUpdates,			 ///< `order_group_updates`
 	UserOrders,					 ///< `user_orders`
@@ -51,6 +52,8 @@ enum class Channel : std::uint8_t {
 			return "market_lifecycle_v2";
 		case Channel::MultivariateMarketLifecycle:
 			return "multivariate_market_lifecycle";
+		case Channel::CoverMarketLifecycle:
+			return "cover_market_lifecycle";
 		case Channel::Communications:
 			return "communications";
 		case Channel::OrderGroupUpdates:
@@ -610,6 +613,34 @@ struct CfbenchmarksValue5Hz {
 	std::int64_t received_at{};
 	/// The raw CF Benchmarks JSON frame, as a string
 	std::string data;
+};
+
+/// Cover market lifecycle events (created, activated, deactivated, close_date_updated,
+/// determined, settled)
+struct CoverMarketLifecycle {
+	/// Unique identifier for markets.
+	std::string market_ticker;
+	/// Optional - This key will ONLY exist when the market is created.
+	std::optional<std::int64_t> exchange_index;
+	/// Optional - This key will ONLY exist when the market is created.
+	std::optional<std::int64_t> open_ts;
+	/// Optional - This key will ONLY exist when the market is created OR when the close date is
+	/// updated.
+	std::optional<std::int64_t> close_ts;
+	/// Optional - This key will ONLY exist when the market is determined.
+	std::optional<std::int64_t> determination_ts;
+	/// Optional - This key will ONLY exist when the market is settled.
+	std::optional<std::int64_t> settled_ts;
+	/// Optional - This key will ONLY exist when the market is determined.
+	std::optional<std::string> result;
+	/// Optional - This key will ONLY exist when the market is determined.
+	std::optional<std::string> settlement_value;
+	/// Optional - This key will ONLY exist when the market is paused/unpaused.
+	std::optional<bool> is_deactivated;
+	/// Field to annotate which of the event type this event is for
+	MultivariateMarketLifecycleEventType event_type{};
+	/// Optional - The market price level structure on creation
+	std::optional<LifecyclePriceLevelStructure> price_level_structure;
 };
 
 /// ebattleScores
@@ -1373,19 +1404,18 @@ struct SubscriptionList {
 };
 
 /// Everything WebSocketClient delivers to on_message.
-using Message =
-	std::variant<Update<OrderbookSnapshot>, Update<OrderbookDelta>, Update<Ticker>, Update<Trade>,
-				 Update<Fill>, Update<MarketPosition>, Update<EventLifecycle>,
-				 Update<EventFeeUpdate>, Update<MultivariateMarketLifecycle>, Update<RfqCreated>,
-				 Update<RfqDeleted>, Update<QuoteCreated>, Update<QuoteAccepted>,
-				 Update<QuoteExecuted>, Update<RfqBatchCreated>, Update<RfqBatchDeleted>,
-				 Update<BatchQuoteCreated>, Update<RfqBatchBestQuotes>, Update<BatchQuoteAccepted>,
-				 Update<RfqBatchExecuted>, Update<BatchQuoteExecuted>, Update<OrderGroupUpdates>,
-				 Update<UserOrder>, Update<EbattleScores>, Update<EbattleScoresMatchlist>,
-				 Update<CfbenchmarksValue>, Update<CfbenchmarksIndexList>,
-				 Update<CfbenchmarksValue5Hz>, Update<Cfbenchmarks5HzIndexList>, Update<PythValue>,
-				 Update<PythUnderlyingList>, Update<MarketMetadataUpdated>,
-				 Update<MarketLifecycleV2>, Subscribed, Unsubscribed, Updated, SubscriptionList>;
+using Message = std::variant<
+	Update<OrderbookSnapshot>, Update<OrderbookDelta>, Update<Ticker>, Update<Trade>, Update<Fill>,
+	Update<MarketPosition>, Update<EventLifecycle>, Update<EventFeeUpdate>,
+	Update<MultivariateMarketLifecycle>, Update<CoverMarketLifecycle>, Update<RfqCreated>,
+	Update<RfqDeleted>, Update<QuoteCreated>, Update<QuoteAccepted>, Update<QuoteExecuted>,
+	Update<RfqBatchCreated>, Update<RfqBatchDeleted>, Update<BatchQuoteCreated>,
+	Update<RfqBatchBestQuotes>, Update<BatchQuoteAccepted>, Update<RfqBatchExecuted>,
+	Update<BatchQuoteExecuted>, Update<OrderGroupUpdates>, Update<UserOrder>, Update<EbattleScores>,
+	Update<EbattleScoresMatchlist>, Update<CfbenchmarksValue>, Update<CfbenchmarksIndexList>,
+	Update<CfbenchmarksValue5Hz>, Update<Cfbenchmarks5HzIndexList>, Update<PythValue>,
+	Update<PythUnderlyingList>, Update<MarketMetadataUpdated>, Update<MarketLifecycleV2>,
+	Subscribed, Unsubscribed, Updated, SubscriptionList>;
 /// Kalshi's name for a WebSocket error code, or an empty string for codes this
 /// SDK version does not know.
 [[nodiscard]] constexpr std::string_view error_code_name(std::int64_t code) noexcept {
