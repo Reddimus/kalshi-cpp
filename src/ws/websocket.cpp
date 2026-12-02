@@ -222,7 +222,7 @@ private:
 
 /// Releases excess capacity after an unusually large frame so one 64 MiB
 /// snapshot does not pin heap memory for the lifetime of the client.
-constexpr std::size_t kBufferShrinkThreshold = 256U * 1024U;
+constexpr std::size_t kBufferShrinkThreshold = std::size_t{256} * 1024U;
 
 template <typename Buffer>
 void trim_buffer(Buffer& buffer) {
