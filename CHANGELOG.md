@@ -6,6 +6,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Follow Predictions OpenAPI 3.39.0 and the updated AsyncAPI contract:
+  - `Settlement::value_dollars`, the exact payout of a single Yes contract in fixed-point
+    dollars (with `Settlement::value` marked deprecated).
+  - `ws::Channel::CoverMarketLifecycle` (`cover_market_lifecycle`) and `ws::CoverMarketLifecycle`
+    (alongside `ws::EventLifecycle` on that channel) for cover-market lifecycle events.
+
 ## [0.10.0] - 2026-12-01
 
 ### Added

@@ -1905,14 +1905,17 @@ TEST(WsSubscriptions, EachChannelAcceptsOnlyItsOwnMessages) {
 	ASSERT_TRUE(registry.subscribe(Channel::MultivariateMarketLifecycle, {}, true, frames));
 	ASSERT_TRUE(registry.on_subscribed({id_of(frames.back()), "multivariate_market_lifecycle", 13})
 					.message);
+	ASSERT_TRUE(registry.subscribe(Channel::CoverMarketLifecycle, {}, true, frames));
+	ASSERT_TRUE(
+		registry.on_subscribed({id_of(frames.back()), "cover_market_lifecycle", 14}).message);
 
 	kalshi::ws::Update<kalshi::ws::Ticker> ticker;
 	ticker.sid = 11;
 	kalshi::WsMessage on_trades = ticker;
 	EXPECT_TRUE(registry.on_data(on_trades, false).drop_data);
 
-	// event_lifecycle belongs to both lifecycle channels.
-	for (const std::int64_t sid : {12, 13}) {
+	// event_lifecycle belongs to all three lifecycle channels.
+	for (const std::int64_t sid : {12, 13, 14}) {
 		kalshi::ws::Update<kalshi::ws::EventLifecycle> event;
 		event.sid = sid;
 		event.seq = 1;
@@ -1921,6 +1924,18 @@ TEST(WsSubscriptions, EachChannelAcceptsOnlyItsOwnMessages) {
 		EXPECT_FALSE(reaction.drop_data) << sid;
 		EXPECT_FALSE(reaction.error.has_value()) << sid;
 	}
+	kalshi::ws::Update<kalshi::ws::CoverMarketLifecycle> cover;
+	cover.sid = 14;
+	cover.seq = 2;
+	kalshi::WsMessage on_cover = cover;
+	const Reaction cover_reaction = registry.on_data(on_cover, false);
+	EXPECT_FALSE(cover_reaction.drop_data);
+	EXPECT_FALSE(cover_reaction.error.has_value());
+
+	cover.sid = 13;
+	kalshi::WsMessage cover_on_multivariate = cover;
+	EXPECT_TRUE(registry.on_data(cover_on_multivariate, false).drop_data);
+
 	kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated> metadata;
 	metadata.sid = 13;
 	metadata.seq = 2;

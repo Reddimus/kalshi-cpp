@@ -149,6 +149,19 @@ TEST(WsMessages, MultivariateMarketLifecycleExample0) {
 	EXPECT_EQ(update->msg.market_ticker, "KXMVE-TEST-EVENT-M1");
 }
 
+TEST(WsMessages, CoverMarketLifecycleExample0) {
+	const std::optional<kalshi::WsMessage> message = kalshi::detail::parse_message(
+		R"json({"type":"cover_market_lifecycle","sending_ts_ms":1669149841234,"sid":16,"seq":4,"msg":{"market_ticker":"KXRFQRAINHOURS-35242N101831W-26DEC0106Z-12H-G0","determination_ts":1796155200,"result":"no","settlement_value":"0.0000","event_type":"determined"}})json");
+	ASSERT_TRUE(message.has_value());
+	const kalshi::ws::Update<kalshi::ws::CoverMarketLifecycle>* update =
+		std::get_if<kalshi::ws::Update<kalshi::ws::CoverMarketLifecycle>>(&*message);
+	ASSERT_NE(update, nullptr);
+	EXPECT_EQ(update->sid, 16);
+	EXPECT_EQ(update->seq, 4);
+	EXPECT_EQ(update->sending_ts_ms, 1669149841234);
+	EXPECT_EQ(update->msg.market_ticker, "KXRFQRAINHOURS-35242N101831W-26DEC0106Z-12H-G0");
+}
+
 TEST(WsMessages, RfqCreatedExample0) {
 	const std::optional<kalshi::WsMessage> message = kalshi::detail::parse_message(
 		R"json({"type":"rfq_created","sending_ts_ms":1669149841234,"sid":15,"seq":11,"msg":{"id":"rfq_123","creator_id":"43fc3733603f4830a8c3b2986011a5f78d67b03b473dbfd3a3847abd85b63a51","market_ticker":"FED-23DEC-T3.00","event_ticker":"FED-23DEC","contracts_fp":"100.00","created_ts":"2024-12-01T10:00:00Z"}})json");
