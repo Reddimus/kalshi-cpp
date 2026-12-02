@@ -128,9 +128,11 @@ stateDiagram-v2
 ```
 
 - **Callbacks.** `on_message`, `on_error`, and `on_state_change` run on the
-  network thread. They may call client operations (including `subscribe`,
-  `unsubscribe`, `disconnect`, and the destructor; `connect()` returns
-  `NetworkError` if called from a callback), and should return quickly.
+  network thread, except the `Disconnected` state change from `disconnect()` or
+  a failed `connect()`, which runs on the caller's thread. They may call client
+  operations (including `subscribe`, `unsubscribe`, `disconnect`, and the
+  destructor; `connect()` returns `NetworkError` if called from a callback),
+  and should return quickly.
 - **Subscriptions.** `SubscriptionRegistry` gives each subscription a stable
   `ws::Subscription` handle while the server's `sid` changes across
   reconnects. Commands sent before the server confirms a subscription wait for
@@ -157,7 +159,7 @@ flowchart LR
     async["spec/asyncapi.yaml"] --> wsgen["tools/codegen/ws.py"]
     wsgen --> gen
     gen --> headers["include/kalshi/api.hpp<br/>models.hpp, ws_models.hpp"]
-    gen --> sources["src/api/operations/*.cpp<br/>src/api/validate.hpp, src/models/json_meta.hpp, src/ws/wire.hpp"]
+    gen --> sources["src/api/operations/*.cpp<br/>src/api/validate.hpp, src/http/endpoint_costs.cpp<br/>src/models/json_meta.hpp, src/ws/wire.hpp"]
     gen --> tests["tests/test_operation_routes.cpp<br/>tests/test_ws_messages.cpp"]
     gen --> docs["docs/operations.md<br/>docs/channels.md"]
 ```

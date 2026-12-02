@@ -154,7 +154,9 @@ kalshi::Result<void> connected = ws.connect();
 ```
 
 - `connect()` blocks until the connection opens or fails; callbacks run on the
-  network thread until `disconnect()` or destruction.
+  network thread until `disconnect()` or destruction (except the `Disconnected`
+  state change from `disconnect()` or a failed `connect()`, which runs on the
+  caller's thread).
 - On dropped connections, `WebSocketClient` reconnects, resubscribes, and keeps
   existing `ws::Subscription` handles valid.
 - Sequence gaps on sequenced channels invoke `on_error` and request fresh

@@ -709,3 +709,41 @@ TEST(HttpClientLoopback, ConcurrentSignedRequestsSerializeCleanly) {
 		EXPECT_EQ(result->status_code, 200);
 	}
 }
+
+TEST(HttpClientLoopback, RejectsNulBytesInUrlAndDoesNotFollowRedirectsOrKeepInterimHeaders) {
+	const LoopbackServer server(http_response(200, "{}"));
+	const kalshi::HttpClient client(config_for(server));
+	const kalshi::Result<kalshi::HttpResponse> nul_endpoint =
+		client.get(std::string_view{"/markets\0/extra", 15});
+	ASSERT_FALSE(nul_endpoint);
+	EXPECT_EQ(nul_endpoint.error().code, kalshi::ErrorCode::InvalidRequest);
+
+	const LoopbackServer redirect_server(
+		"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/steal\r\nContent-Length: 0\r\n"
+		"Connection: close\r\n\r\n");
+	const kalshi::HttpClient redirect_client(kalshi::test::make_signer(),
+											 config_for(redirect_server));
+	const kalshi::Result<kalshi::HttpResponse> redirected = redirect_client.get("/markets");
+	ASSERT_TRUE(redirected) << redirected.error().message;
+	EXPECT_EQ(redirected->status_code, 302);
+
+	const LoopbackServer interim_server(
+		"HTTP/1.1 100 Continue\r\nX-Interim: stale\r\n\r\n"
+		"HTTP/1.1 200 OK\r\nX-Final: kept\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+	const kalshi::HttpClient interim_client(config_for(interim_server));
+	const kalshi::Result<kalshi::HttpResponse> final_resp = interim_client.get("/markets");
+	ASSERT_TRUE(final_resp) << final_resp.error().message;
+	EXPECT_EQ(final_resp->status_code, 200);
+	bool saw_interim = false;
+	bool saw_final = false;
+	for (const std::pair<std::string, std::string>& header : final_resp->headers) {
+		if (header.first == "X-Interim" || header.first == "x-interim") {
+			saw_interim = true;
+		}
+		if ((header.first == "X-Final" || header.first == "x-final") && header.second == "kept") {
+			saw_final = true;
+		}
+	}
+	EXPECT_FALSE(saw_interim);
+	EXPECT_TRUE(saw_final);
+}

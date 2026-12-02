@@ -70,9 +70,9 @@ TEST(WsAllocationFailure, DisconnectWithPendingUpdateStopsWithoutAllocatingAgain
 	EXPECT_FALSE(ws.is_connected());
 	EXPECT_TRUE(ws.subscriptions().empty());
 	// The stopped worker can be reaped and the same client used again.
+	ws.on_state_change(nullptr);
 	ASSERT_TRUE(ws.connect().has_value());
 	EXPECT_TRUE(ws.is_connected());
-	ws.on_state_change(nullptr);
 	ws.disconnect();
 }
 

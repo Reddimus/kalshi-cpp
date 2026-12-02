@@ -14,6 +14,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `ws::Channel::CoverMarketLifecycle` (`cover_market_lifecycle`) and `ws::CoverMarketLifecycle`
     (alongside `ws::EventLifecycle` on that channel) for cover-market lifecycle events.
 
+### Changed
+
+- CMake (`CMakeLists.txt` and installed `kalshiConfig.cmake`) now enforces the documented
+  libcurl 7.65+ minimum at configure time.
+- The fetched Google Benchmark moves from v1.9.5 to v1.10.0.
+
 ### Fixed
 
 - `HttpClient::request()` now signs after acquiring its internal lock, preventing stale
@@ -34,7 +40,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     subscription's selector on `DeleteMarkets`, drain newly adopted callback-destroyed threads
     in `Orphans::~Orphans()`, retry `keep_openssl_initialized()` after transient context
     creation failure, check `stopping` in `on_frame()` and `on_failed()`, fix the `lws_write`
-    size comparison cast, and shrink oversized `rx`/`tx` buffers after large frames.
+    size comparison cast, shrink oversized `rx`/`tx` buffers after large frames, and read
+    malformed-frame envelopes with `kWsReadOptions` so non-positive `seq` values are always
+    dropped under GCC 15 `-O3`.
 - Request validation and codegen:
   - Reject `Enum::Unknown` on optional and vector enum members of request bodies.
   - Enforce spec prose rules for `GetWeatherIndexParams` (`from` requires `to`),
@@ -1339,6 +1347,21 @@ the 0.5 API; "Migrating from 0.5" below lists what changed.
 
 [Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.10.0...HEAD
 [0.10.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.12...v0.10.0
+[0.9.12]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.11...v0.9.12
+[0.9.11]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.10...v0.9.11
+[0.9.10]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.9...v0.9.10
+[0.9.9]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.8...v0.9.9
+[0.9.8]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.7...v0.9.8
+[0.9.7]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.6...v0.9.7
+[0.9.6]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.5...v0.9.6
+[0.9.5]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.4...v0.9.5
+[0.9.4]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.3...v0.9.4
+[0.9.3]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.2...v0.9.3
+[0.9.2]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.1...v0.9.2
+[0.9.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.0...v0.9.1
+[0.9.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.7.1...v0.8.0
+[0.7.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/Reddimus/kalshi-cpp/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.6.0...v0.6.1
@@ -1369,20 +1392,3 @@ the 0.5 API; "Migrating from 0.5" below lists what changed.
 [0.0.4]: https://github.com/Reddimus/kalshi-cpp/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/Reddimus/kalshi-cpp/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/Reddimus/kalshi-cpp/releases/tag/v0.0.2
-
-[0.7.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.7.0...v0.7.1
-
-[0.8.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.7.1...v0.8.0
-[0.9.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.8.0...v0.9.0
-[0.9.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.0...v0.9.1
-[0.9.2]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.1...v0.9.2
-[0.9.3]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.2...v0.9.3
-[0.9.4]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.3...v0.9.4
-[0.9.5]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.4...v0.9.5
-[0.9.6]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.5...v0.9.6
-[0.9.7]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.6...v0.9.7
-[0.9.8]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.7...v0.9.8
-[0.9.9]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.8...v0.9.9
-[0.9.10]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.9...v0.9.10
-[0.9.11]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.10...v0.9.11
-[0.9.12]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.11...v0.9.12

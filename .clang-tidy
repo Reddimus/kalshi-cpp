@@ -70,5 +70,5 @@ Checks: >
   cppcoreguidelines-slicing,
   cppcoreguidelines-virtual-class-destructor
 WarningsAsErrors: '*'
-HeaderFilterRegex: '.*/(include/kalshi(/detail)?|src(/api|/auth|/http|/models|/ws)?)/[^/]+$'
+HeaderFilterRegex: '.*/(include/kalshi|src(/api|/auth|/http|/models|/ws)?)/[^/]+$'
 FormatStyle: file

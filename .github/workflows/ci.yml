@@ -39,7 +39,7 @@ jobs:
           make build CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DKALSHI_WARNINGS_AS_ERRORS=ON -DKALSHI_BUILD_BENCHMARKS=ON"
       - name: Test
-        run: make test
+        run: ctest --test-dir build --output-on-failure --parallel "$(getconf _NPROCESSORS_ONLN)"
       # One iteration each, so a benchmark whose setup breaks fails here.
       # Timings are never checked.
       - name: Benchmark smoke run
@@ -73,7 +73,7 @@ jobs:
           make build CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DKALSHI_WARNINGS_AS_ERRORS=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3"
       - name: Test
-        run: make test
+        run: ctest --test-dir build --output-on-failure --parallel "$(getconf _NPROCESSORS_ONLN)"
 
   # Builds against the Glaze release that vcpkg ships (8.4), alongside the
   # FetchContent pin the other jobs use. The 8.3 floor is not built in CI.

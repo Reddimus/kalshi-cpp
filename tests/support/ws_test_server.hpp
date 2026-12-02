@@ -107,7 +107,24 @@ public:
 	/// Sends a frame to the current connection.
 	void send(std::string frame) {
 		const std::lock_guard lock(mutex_);
-		outgoing_.push_back(std::move(frame));
+		outgoing_.push_back(Outgoing{std::move(frame), LWS_WRITE_TEXT});
+		lws_cancel_service(context_);
+	}
+
+	/// Sends one text message split across multiple WebSocket fragments.
+	void send_fragments(std::vector<std::string> fragments) {
+		if (fragments.empty()) {
+			return;
+		}
+		const std::lock_guard lock(mutex_);
+		for (std::size_t i = 0; i < fragments.size(); ++i) {
+			const unsigned int first =
+				static_cast<unsigned int>(i == 0 ? LWS_WRITE_TEXT : LWS_WRITE_CONTINUATION);
+			const unsigned int fin =
+				i + 1 == fragments.size() ? 0U : static_cast<unsigned int>(LWS_WRITE_NO_FIN);
+			outgoing_.push_back(
+				Outgoing{std::move(fragments[i]), static_cast<lws_write_protocol>(first | fin)});
+		}
 		lws_cancel_service(context_);
 	}
 
@@ -208,8 +225,20 @@ private:
 			case LWS_CALLBACK_ESTABLISHED: {
 				std::map<std::string, std::string> seen;
 				for (const char* name : {"kalshi-access-key:", "kalshi-access-signature:",
-										 "kalshi-access-timestamp:", "origin:"}) {
+										 "kalshi-access-timestamp:"}) {
 					seen[name] = header(wsi, name);
+				}
+				// Origin is a built-in HTTP header token, not a custom header.
+				if (const int origin_len = lws_hdr_total_length(wsi, WSI_TOKEN_ORIGIN);
+					origin_len > 0) {
+					std::vector<char> buf(static_cast<std::size_t>(origin_len) + 1);
+					if (lws_hdr_copy(wsi, buf.data(), static_cast<int>(buf.size()),
+									 WSI_TOKEN_ORIGIN) > 0) {
+						seen["origin:"] =
+							std::string(buf.data(), static_cast<std::size_t>(origin_len));
+					}
+				} else {
+					seen["origin:"] = {};
 				}
 				std::array<char, 256> uri{};
 				if (lws_hdr_copy(wsi, uri.data(), static_cast<int>(uri.size()), WSI_TOKEN_GET_URI) >
@@ -251,7 +280,7 @@ private:
 				return 0;
 			}
 			case LWS_CALLBACK_SERVER_WRITEABLE: {
-				std::string frame;
+				Outgoing item;
 				bool more = false;
 				{
 					const std::lock_guard lock(mutex_);
@@ -267,14 +296,14 @@ private:
 					if (outgoing_.empty()) {
 						return 0;
 					}
-					frame = std::move(outgoing_.front());
+					item = std::move(outgoing_.front());
 					outgoing_.pop_front();
 					more = !outgoing_.empty();
 				}
-				std::vector<unsigned char> buffer(LWS_PRE + frame.size());
-				std::memcpy(buffer.data() + LWS_PRE, frame.data(), frame.size());
-				if (lws_write(wsi, buffer.data() + LWS_PRE, frame.size(), LWS_WRITE_TEXT) <
-					static_cast<int>(frame.size())) {
+				std::vector<unsigned char> buffer(LWS_PRE + item.payload.size());
+				std::memcpy(buffer.data() + LWS_PRE, item.payload.data(), item.payload.size());
+				if (lws_write(wsi, buffer.data() + LWS_PRE, item.payload.size(), item.protocol) <
+					static_cast<int>(item.payload.size())) {
 					return -1;
 				}
 				if (more) {
@@ -303,8 +332,13 @@ private:
 
 	mutable std::mutex mutex_;
 	std::condition_variable changed_;
+	struct Outgoing {
+		std::string payload;
+		lws_write_protocol protocol{LWS_WRITE_TEXT};
+	};
+
 	std::deque<std::string> received_;
-	std::deque<std::string> outgoing_;
+	std::deque<Outgoing> outgoing_;
 	std::string partial_;
 	std::map<std::string, std::string> headers_;
 	lws* client_{nullptr};

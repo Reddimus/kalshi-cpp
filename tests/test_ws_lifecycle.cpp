@@ -198,6 +198,13 @@ TEST(WsLifecycle, MovedFromCommandsReturnErrors) {
 	// NOLINTBEGIN(bugprone-use-after-move)
 	EXPECT_FALSE(a.subscribe(kalshi::ws::Channel::Ticker).has_value());
 	EXPECT_FALSE(a.unsubscribe({1, kalshi::ws::Channel::Ticker}).has_value());
+	EXPECT_FALSE(a.update_subscription(
+					  {1, kalshi::ws::Channel::Ticker},
+					  {.market_ticker = "KXA", .action = kalshi::ws::UpdateAction::AddMarkets})
+					 .has_value());
+	EXPECT_FALSE(a.add_markets({1, kalshi::ws::Channel::Ticker}, {"KXA"}).has_value());
+	EXPECT_FALSE(a.remove_markets({1, kalshi::ws::Channel::Ticker}, {"KXA"}).has_value());
+	EXPECT_FALSE(a.request_snapshot({1, kalshi::ws::Channel::OrderbookDelta}, {"KXA"}).has_value());
 	EXPECT_FALSE(a.list_subscriptions().has_value());
 	EXPECT_FALSE(a.connect().has_value());
 	EXPECT_TRUE(a.subscriptions().empty());

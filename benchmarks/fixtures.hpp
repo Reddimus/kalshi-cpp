@@ -240,21 +240,7 @@ inline kalshi::BatchCreateOrdersV2Request batch_create_request(int count) {
 /// Endpoint costs that differ from the default, from the rate-limit notes in
 /// spec/openapi.yaml.
 inline kalshi::RateLimitConfig rate_limits() {
-	using kalshi::HttpMethod;
-	kalshi::RateLimitConfig config;
-	config.costs = {
-		{HttpMethod::GET, "/trade-api/v2/portfolio/orders/{order_id}", 2.0},
-		{HttpMethod::DEL, "/trade-api/v2/portfolio/events/orders", 2.0},
-		{HttpMethod::DEL, "/trade-api/v2/portfolio/events/orders/batched", 2.0},
-		{HttpMethod::DEL, "/trade-api/v2/portfolio/events/orders/{order_id}", 2.0},
-		{HttpMethod::GET, "/trade-api/v2/communications/rfqs/{rfq_id}/quotes/{quote_id}", 2.0},
-		{HttpMethod::DEL, "/trade-api/v2/communications/rfqs/{rfq_id}/quotes/{quote_id}", 2.0},
-		{HttpMethod::POST, "/trade-api/v2/communications/quotes", 2.0},
-		{HttpMethod::GET, "/trade-api/v2/communications/quotes/{quote_id}", 2.0},
-		{HttpMethod::DEL, "/trade-api/v2/communications/quotes/{quote_id}", 2.0},
-		{HttpMethod::POST, "/trade-api/v2/account/api_usage_level/upgrade", 30.0},
-	};
-	return config;
+	return kalshi::RateLimitConfig{};
 }
 
 // WebSocket data frames, modeled on the AsyncAPI examples with live ticker

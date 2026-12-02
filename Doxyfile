@@ -17,7 +17,6 @@ INPUT                  = README.md \
                          include/kalshi \
                          build-docs/include/kalshi
 FILE_PATTERNS          = *.hpp *.md
-EXCLUDE                = include/kalshi/detail
 USE_MDFILE_AS_MAINPAGE = README.md
 STRIP_FROM_PATH        = include \
                          build-docs/include

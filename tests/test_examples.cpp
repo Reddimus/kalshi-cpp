@@ -79,4 +79,35 @@ TEST(OrderbookExample, InvalidUpdatesRequestRecoveryAndDeltasWaitForASnapshot) {
 	change = books.consume(delta);
 	EXPECT_FALSE(change.needs_snapshot);
 	EXPECT_EQ(change.book, nullptr);
+
+	// Side::No, Side::Unknown, negative delta on absent level, and negative snapshot values.
+	snapshot.msg.no_dollars_fp = std::vector<std::array<std::string, 2>>{{"0.6000", "2.00"}};
+	change = books.consume(snapshot);
+	ASSERT_NE(change.book, nullptr);
+	EXPECT_EQ(change.book->no.at(6000), 200);
+
+	delta.msg.side = kalshi::Side::No;
+	delta.msg.price_dollars = "0.6000";
+	delta.msg.delta_fp = "-2.00";
+	change = books.consume(delta);
+	ASSERT_NE(change.book, nullptr);
+	EXPECT_TRUE(change.book->no.empty());
+
+	// Negative delta on an absent level keeps the side empty without failing.
+	delta.msg.delta_fp = "-1.00";
+	change = books.consume(delta);
+	ASSERT_NE(change.book, nullptr);
+	EXPECT_TRUE(change.book->no.empty());
+
+	// Unknown side requests a snapshot.
+	ASSERT_NE(books.consume(snapshot).book, nullptr);
+	delta.msg.side = kalshi::Side::Unknown;
+	delta.msg.delta_fp = "1.00";
+	change = books.consume(delta);
+	EXPECT_TRUE(change.needs_snapshot);
+
+	// Negative snapshot quantity requests a snapshot.
+	snapshot.msg.no_dollars_fp = std::vector<std::array<std::string, 2>>{{"0.6000", "-1.00"}};
+	change = books.consume(snapshot);
+	EXPECT_TRUE(change.needs_snapshot);
 }

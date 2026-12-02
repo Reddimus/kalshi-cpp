@@ -189,13 +189,14 @@ TEST(TokenBucket, StartsFullAndSpendsFractionalCosts) {
 
 TEST(TokenBucket, RefillsContinuouslyWithoutLosingPartialTime) {
 	// Tokens accrue continuously: an empty bucket refills within its wait time
-	// and then stops at capacity.
+	// and then stops at capacity. Use a 100 ms refill window so normal OS
+	// scheduling pauses cannot exhaust it before try_acquire runs.
 	kalshi::TokenBucket bucket(
-		{.capacity = 10.0, .refill_per_second = 1000.0, .initial_tokens = 0.0});
+		{.capacity = 10.0, .refill_per_second = 100.0, .initial_tokens = 0.0});
 	EXPECT_FALSE(bucket.try_acquire(10.0));
-	EXPECT_LE(bucket.wait_time(10.0), 10ms);
-	EXPECT_TRUE(bucket.acquire_for(10.0, 200ms));
-	std::this_thread::sleep_for(50ms);
+	EXPECT_LE(bucket.wait_time(10.0), 100ms);
+	EXPECT_TRUE(bucket.acquire_for(10.0, 500ms));
+	std::this_thread::sleep_for(150ms);
 	EXPECT_DOUBLE_EQ(bucket.available(), 10.0); // capped at capacity
 }
 
@@ -842,4 +843,52 @@ TEST(Pagination, CollectPagesHandlesOptionalItemContainers) {
 		&kalshi::GetStructuredTargetsResponse::structured_targets);
 	ASSERT_TRUE(empty.has_value());
 	EXPECT_TRUE(empty->empty());
+
+	// Error on page 2 propagates immediately; max_pages = 0 stops without fetching.
+	int err_calls = 0;
+	const kalshi::Result<std::vector<kalshi::StructuredTarget>> failed = kalshi::collect_pages(
+		[&](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
+			++err_calls;
+			if (err_calls == 1) {
+				return kalshi::GetStructuredTargetsResponse{
+					.structured_targets = std::vector<kalshi::StructuredTarget>{{.id = "t1"}},
+					.cursor = "c1"};
+			}
+			return std::unexpected(kalshi::Error::network("boom"));
+		},
+		&kalshi::GetStructuredTargetsResponse::structured_targets);
+	ASSERT_FALSE(failed.has_value());
+	EXPECT_EQ(failed.error().code, kalshi::ErrorCode::NetworkError);
+
+	int zero_calls = 0;
+	const kalshi::Result<std::vector<kalshi::StructuredTarget>> capped = kalshi::collect_pages(
+		[&](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
+			++zero_calls;
+			return kalshi::GetStructuredTargetsResponse{};
+		},
+		&kalshi::GetStructuredTargetsResponse::structured_targets, 0);
+	ASSERT_TRUE(capped.has_value());
+	EXPECT_TRUE(capped->empty());
+	EXPECT_EQ(zero_calls, 0);
+}
+
+TEST(Retry, NullInnerAndDisabledRetryFlagsReturnImmediately) {
+	const kalshi::RetryingTransport null_transport(nullptr, {});
+	const kalshi::Result<kalshi::HttpResponse> null_result = null_transport.get("/markets");
+	ASSERT_FALSE(null_result.has_value());
+	EXPECT_EQ(null_result.error().code, kalshi::ErrorCode::NetworkError);
+
+	const std::shared_ptr<ScriptedTransport> inner = std::make_shared<ScriptedTransport>();
+	inner->responses = {status(429), status(503), status(200)};
+	kalshi::RetryPolicy policy = fast_policy();
+	policy.retry_on_rate_limit = false;
+	policy.retry_on_server_error = false;
+	const kalshi::RetryingTransport transport(inner, policy);
+	const kalshi::Result<kalshi::HttpResponse> rate_limited = transport.get("/markets");
+	ASSERT_TRUE(rate_limited.has_value());
+	EXPECT_EQ(rate_limited->status_code, 429);
+	const kalshi::Result<kalshi::HttpResponse> server_err = transport.get("/markets");
+	ASSERT_TRUE(server_err.has_value());
+	EXPECT_EQ(server_err->status_code, 503);
+	EXPECT_EQ(inner->calls, 2);
 }

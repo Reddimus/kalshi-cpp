@@ -244,22 +244,29 @@ TEST_F(WsClient, RefusedHandshakeFailsFastWithTheReason) {
 #ifndef _WIN32
 TEST_F(WsClient, ConnectTimesOutWhenTheHandshakeNeverFinishes) {
 	// A listening socket that never accepts completes TCP but never upgrades.
-	const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
-	ASSERT_GE(listener, 0);
+	struct SocketGuard {
+		int fd{-1};
+		~SocketGuard() {
+			if (fd >= 0) {
+				::close(fd);
+			}
+		}
+	};
+	const SocketGuard listener{::socket(AF_INET, SOCK_STREAM, 0)};
+	ASSERT_GE(listener.fd, 0);
 	sockaddr_in address{};
 	address.sin_family = AF_INET;
 	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	socklen_t length = sizeof(address);
-	ASSERT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&address), length), 0);
-	ASSERT_EQ(::listen(listener, 1), 0);
-	ASSERT_EQ(::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length), 0);
+	ASSERT_EQ(::bind(listener.fd, reinterpret_cast<sockaddr*>(&address), length), 0);
+	ASSERT_EQ(::listen(listener.fd, 1), 0);
+	ASSERT_EQ(::getsockname(listener.fd, reinterpret_cast<sockaddr*>(&address), &length), 0);
 
 	kalshi::WsConfig config;
 	config.url = "ws://127.0.0.1:" + std::to_string(ntohs(address.sin_port)) + "/ws";
 	config.connect_timeout = 300ms;
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
 	const kalshi::Result<void> result = ws.connect();
-	::close(listener);
 	ASSERT_FALSE(result.has_value());
 	EXPECT_TRUE(has(result.error().message, "Timed out")) << result.error().message;
 }
@@ -267,11 +274,17 @@ TEST_F(WsClient, ConnectTimesOutWhenTheHandshakeNeverFinishes) {
 
 #ifndef _WIN32
 TEST_F(WsClient, NetworkThreadBlocksSigpipe) {
-	// The network thread inherits this thread's mask, so start with SIGPIPE unblocked.
+	// The network thread inherits this thread's mask, so start with SIGPIPE unblocked
+	// and restore the previous mask on exit.
 	sigset_t pipe{};
+	sigset_t previous{};
 	sigemptyset(&pipe);
 	sigaddset(&pipe, SIGPIPE);
-	ASSERT_EQ(pthread_sigmask(SIG_UNBLOCK, &pipe, nullptr), 0);
+	ASSERT_EQ(pthread_sigmask(SIG_UNBLOCK, &pipe, &previous), 0);
+	struct SigmaskGuard {
+		sigset_t saved;
+		~SigmaskGuard() { pthread_sigmask(SIG_SETMASK, &saved, nullptr); }
+	} const restore_mask{previous};
 
 	std::promise<bool> blocked;
 	std::future<bool> result = blocked.get_future();
@@ -1247,7 +1260,16 @@ TEST_F(WsClient, RedirectedHandshakeDoesNotConnectOrReplayCredentials) {
 											  std::to_string(target_port) +
 											  "/steal\r\nContent-Length: 0\r\nConnection: close\r\n"
 											  "\r\n";
+#ifdef MSG_NOSIGNAL
+					(void)::send(client, reply.data(), static_cast<int>(reply.size()),
+								 MSG_NOSIGNAL);
+#else
+#ifdef SO_NOSIGPIPE
+					const int one = 1;
+					(void)::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
 					(void)::send(client, reply.data(), static_cast<int>(reply.size()), 0);
+#endif
 					close_fn(client);
 				}
 				close_fn(listener);
@@ -1310,4 +1332,33 @@ TEST_F(WsClient, ConcurrentConnectAndDisconnectAreSafe) {
 	}
 	ws.disconnect();
 	EXPECT_FALSE(ws.is_connected());
+}
+
+TEST_F(WsClient, MultiFragmentFramesReassembleAndRespectMaxMessageBytes) {
+	kalshi::WsConfig config = local(server);
+	config.auto_reconnect = false;
+	config.max_message_bytes = 256;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+	Recorder recorder;
+	recorder.attach(ws);
+	ASSERT_TRUE(ws.connect().has_value());
+	const kalshi::ws::Subscription trades =
+		subscribe_acked(ws, server, recorder, kalshi::ws::Channel::Trade, {}, 1);
+
+	const std::string trade =
+		R"({"type":"trade","sid":1,"seq":1,"msg":{"trade_id":"t1","market_ticker":"KXA","yes_price_dollars":"0.4000","no_price_dollars":"0.6000","count_fp":"2.00","taker_side":"yes","ts":1700000000}})";
+	ASSERT_LT(trade.size(), config.max_message_bytes);
+	server.send_fragments({trade.substr(0, 40), trade.substr(40, 60), trade.substr(100)});
+	const std::optional<kalshi::ws::Update<kalshi::ws::Trade>> update =
+		recorder.next<kalshi::ws::Update<kalshi::ws::Trade>>();
+	ASSERT_TRUE(update.has_value());
+	EXPECT_EQ(update->subscription, trades.id);
+	EXPECT_EQ(update->msg.market_ticker, "KXA");
+
+	// Two fragments whose combined size exceeds max_message_bytes must fail.
+	server.send_fragments({std::string(150, 'a'), std::string(150, 'b')});
+	const std::optional<kalshi::WsError> err = recorder.next_error();
+	ASSERT_TRUE(err.has_value());
+	EXPECT_TRUE(has(err->message, "max_message_bytes")) << err->message;
+	ws.disconnect();
 }

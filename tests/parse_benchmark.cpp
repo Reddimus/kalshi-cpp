@@ -52,15 +52,13 @@ int main(int argc, char** argv) {
 		warm_sink = warm_sink + warm.size();
 	}
 
-	std::chrono::nanoseconds glaze_total{0};
 	volatile std::size_t glaze_checksum = 0;
+	const std::chrono::steady_clock::time_point glaze_start = std::chrono::steady_clock::now();
 	for (int i = 0; i < kIterations; ++i) {
-		std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-		std::string out = kalshi::detail::encode(payload);
-		std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
-		glaze_total += (t1 - t0);
+		const std::string out = kalshi::detail::encode(payload);
 		glaze_checksum = glaze_checksum + out.size();
 	}
+	const std::chrono::nanoseconds glaze_total = std::chrono::steady_clock::now() - glaze_start;
 
 	if (glaze_checksum == 0) {
 		std::fprintf(stderr, "checksum is zero: encode() produced nothing\n");
@@ -86,13 +84,19 @@ int main(int argc, char** argv) {
 	const std::string kTradeFrame =
 		R"({"type":"trade","sid":7,"seq":1,"msg":{"trade_id":"5f0c2a91-7d3e-4b8a-a6f2-1c9e0b7d4a63","market_ticker":"KXNCAAFGAME-26SEP26NORHIL-NOR","yes_price_dollars":"0.4200","no_price_dollars":"0.5800","count_fp":"12.00","is_block_trade":false,"taker_side":"yes","taker_outcome_side":"yes","taker_book_side":"bid","ts":1788000000,"ts_ms":1788000000123}})";
 	const int kParseIterations = check_timing ? 10000 : 100;
-	std::chrono::nanoseconds parse_total{0};
+	// Warmup the WebSocket parser before measuring.
+	for (int i = 0; i < 100; ++i) {
+		const std::optional<kalshi::WsMessage> warm = kalshi::detail::parse_message(kTradeFrame);
+		if (!warm) {
+			std::fprintf(stderr, "WebSocket parser rejected the benchmark frame during warmup\n");
+			return 1;
+		}
+		warm_sink = warm_sink + static_cast<std::size_t>(warm->index());
+	}
 	volatile std::int64_t parse_checksum = 0;
+	const std::chrono::steady_clock::time_point parse_start = std::chrono::steady_clock::now();
 	for (int i = 0; i < kParseIterations; ++i) {
-		const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
 		const std::optional<kalshi::WsMessage> message = kalshi::detail::parse_message(kTradeFrame);
-		const std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
-		parse_total += t1 - t0;
 		if (!message) {
 			std::fprintf(stderr, "WebSocket parser rejected the benchmark frame\n");
 			return 1;
@@ -106,6 +110,7 @@ int main(int argc, char** argv) {
 		parse_checksum =
 			parse_checksum + trade->sid + static_cast<std::int64_t>(trade->msg.count_fp.size());
 	}
+	const std::chrono::nanoseconds parse_total = std::chrono::steady_clock::now() - parse_start;
 	if (parse_checksum == 0) {
 		std::fprintf(stderr, "WebSocket parser checksum is zero\n");
 		return 1;

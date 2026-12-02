@@ -241,7 +241,11 @@ template <ReflectedWsStruct T>
 		envelope.id = confirmation.id;
 		envelope.sid = confirmation.msg ? confirmation.msg->sid : std::nullopt;
 	} else {
-		(void)glz::read<kWsPartialOptions>(envelope, json);
+		// Use kWsReadOptions (not kWsPartialOptions): malformed frames are rare,
+		// kWsReadOptions applies JsonReadOptions's depth limit, recovers fields
+		// after `msg`, and avoids a GCC 15 -O3 misoptimization on partial reads
+		// into std::optional fields.
+		(void)glz::read<kWsReadOptions>(envelope, json);
 	}
 	const auto drop_below_one = [](std::optional<std::int64_t>& value) {
 		if (value && *value < 1) {
