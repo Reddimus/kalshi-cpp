@@ -4,12 +4,14 @@ Covers Kalshi's AsyncAPI 2.0.0 document (`spec/asyncapi.yaml`).
 Subscribe with `WebSocketClient::subscribe(ws::Channel::..., params)`; each message
 arrives in `on_message` as `ws::Update<T>`.
 
-Keep one `OrderbookDelta` handle per client. Use `add_markets` to extend it.
-A second `subscribe` returns `InvalidRequest` while an orderbook handle remains
-registered. Unsubscribing removes an unsent handle immediately; a rejected
-subscribe also removes its handle. Otherwise, wait for `Unsubscribed` or
-disconnect before replacing it. Updates are rejected while unsubscribe is
-pending; if the server rejects unsubscribe, retry the update on the same handle.
+Keep one handle per channel on a client; Kalshi allows at most one subscription
+per channel on a connection. Use `update_subscription` or `add_markets` to
+extend it. A second `subscribe` on the same channel returns `InvalidRequest`
+while the first handle remains registered. Unsubscribing removes an unsent
+handle immediately; a rejected subscribe also removes its handle. Otherwise,
+wait for `Unsubscribed` or disconnect before replacing it. Updates are rejected
+while unsubscribe is pending; if the server rejects unsubscribe, retry the
+update on the same handle.
 Terminal channel errors 10 and 25 also remove the handle; subscribe again
 from `on_error` when ready to resume.
 `market_id` and `market_ids` select markets only on `Ticker`; other channels

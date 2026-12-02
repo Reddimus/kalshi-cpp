@@ -1525,7 +1525,7 @@ struct BatchCancelOrdersV2ResponseOrdersItem {
 	/// The order ID identifying which order this entry corresponds to.
 	std::string order_id;
 	std::optional<std::string> client_order_id;
-	/// Number of contracts that were canceled (i.e.
+	/// Number of contracts that were canceled (i.e. the remaining count at time of cancellation).
 	FixedPointCount reduced_by;
 	/// Matching engine timestamp at which the cancellation was processed, as Unix epoch
 	/// milliseconds.
@@ -1800,7 +1800,7 @@ struct CancelOrderParams {
 struct CancelOrderV2Response {
 	std::string order_id;
 	std::optional<std::string> client_order_id;
-	/// Number of contracts that were canceled (i.e.
+	/// Number of contracts that were canceled (i.e. the remaining count at time of cancellation).
 	FixedPointCount reduced_by;
 	/// Matching engine timestamp at which the cancellation was processed, as Unix epoch
 	/// milliseconds.
@@ -2604,7 +2604,7 @@ struct EventLiveData {
 	RawJson details;
 	/// Present for crypto live data.
 	std::optional<bool> is_historical;
-	/// Chart range the client should default to (e.g.
+	/// Chart range the client should default to (e.g. `15min`, `1h`).
 	std::optional<std::string> default_range;
 	/// Chart range menu options.
 	std::optional<std::vector<std::string>> range_options;
@@ -3051,7 +3051,7 @@ struct GetEventForecastPercentilesHistoryResponse {
 
 /// Query parameters for `get_event_live_data`.
 struct GetEventLiveDataParams {
-	/// Optional chart range hint (e.g.
+	/// Optional chart range hint (e.g. `15min`, `1h`, `1d`).
 	std::optional<std::string> range;
 };
 
@@ -3722,13 +3722,13 @@ struct GetMarketIndexHistoryResponse {
 
 /// The index's regular publication session.
 struct MarketIndexSession {
-	/// IANA time zone of `open` and `close`, e.g.
+	/// IANA time zone of `open` and `close`, e.g. `America/New_York`.
 	std::string timezone;
 	/// Session open, `HH:MM` local time.
 	std::string open;
 	/// Session close, `HH:MM` local time.
 	std::string close;
-	/// Weekdays the session runs, e.g.
+	/// Weekdays the session runs, e.g. `mon`.
 	std::vector<std::string> days;
 	/// Holiday calendar applied on top of `days`: `us_equity` (US stock market holidays and 1:00
 	/// PM early closes).
@@ -3736,7 +3736,7 @@ struct MarketIndexSession {
 };
 
 struct MarketIndexLatest {
-	/// Data source of the value, e.g.
+	/// Data source of the value, e.g. `spdji` (S&P Dow Jones Indices) or `massive`.
 	std::string source;
 	MarketIndexStatus status{};
 	/// Latest index value.
@@ -3746,17 +3746,17 @@ struct MarketIndexLatest {
 };
 
 struct MarketIndex {
-	/// Stable index ID, e.g.
+	/// Stable index ID, e.g. `SP500` or `SP500-45`.
 	std::string id;
-	/// Index name, e.g.
+	/// Index name, e.g. `S&P 500 Information Technology`.
 	std::string name;
-	/// Index family, e.g.
+	/// Index family, e.g. `S&P 500 GICS Sectors`.
 	std::string family;
 	/// GICS sector code, for sector indexes only.
 	std::optional<std::string> gics_code;
 	/// GICS sector name, for sector indexes only.
 	std::optional<std::string> sector;
-	/// ISO 4217 currency of the index, e.g.
+	/// ISO 4217 currency of the index, e.g. `USD`.
 	std::string currency;
 	/// Unit of index values; always `index_points`.
 	std::string units;
@@ -4629,7 +4629,8 @@ struct Trade {
 	BookSide taker_book_side{};
 	/// Timestamp when this trade was executed
 	std::string created_time;
-	/// True if this trade was matched off-book as a block trade (e.g.
+	/// True if this trade was matched off-book as a block trade (e.g. via RFQ / negotiated block
+	/// proposal); false for trades that filled on the standard order book.
 	bool is_block_trade{};
 };
 
@@ -4644,7 +4645,7 @@ struct GetUserDataTimestampResponse {
 };
 
 struct WeatherIndexCalibrationStation {
-	/// Member station ID (e.g.
+	/// Member station ID (e.g. `KMIA1M`).
 	std::string station_id;
 	/// Base weight (weights sum to 1.0 across members).
 	double weight{};
@@ -4657,7 +4658,7 @@ struct WeatherIndexCalibrationStation {
 };
 
 struct WeatherIndexCalibration {
-	/// Configuration version (e.g.
+	/// Configuration version (e.g. `miami-temperature-v1.0-cal-20260831`).
 	std::string config_version;
 	/// When the record was published, unix milliseconds UTC.
 	std::optional<std::int64_t> published_at_ms;
@@ -4700,7 +4701,7 @@ struct GetWeatherIndexParams {
 };
 
 struct WeatherIndexStationReading {
-	/// Member station (e.g.
+	/// Member station (e.g. `KMIA1M`) or its official fallback ID.
 	std::string station_id;
 	/// Disposition: `ok` (accepted), `missing` (no eligible observation), `late` (received after
 	/// the deadline; diagnostic only), a QC rejection (`range`, `rate_spatial`, `extreme`), or
@@ -4741,7 +4742,7 @@ struct WeatherIndexPoint {
 struct GetWeatherIndexResponse {
 	/// Index city ID.
 	std::string city;
-	/// Index configuration version of the newest returned point (e.g.
+	/// Index configuration version of the newest returned point (e.g. `miami-temperature-v1.0`).
 	std::optional<std::string> config_version;
 	/// Always `fahrenheit`.
 	std::string units;
@@ -4932,6 +4933,7 @@ struct UpdateFCMSubtraderBlockedCategoriesRequest {
 	/// The subtrader whose blocked categories should be updated.
 	std::string subtrader_id;
 	/// A single event category to add to or remove from the blocked set, 1-100 characters (e.g.
+	/// "Politics").
 	std::string category;
 	/// True adds the category to the blocked set; false removes it.
 	bool blocked{};

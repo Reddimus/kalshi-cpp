@@ -680,3 +680,32 @@ TEST(HttpClientLoopback, NonPositiveTimeoutsAreRejectedInsteadOfDisablingTheTime
 		EXPECT_FALSE(sent) << "the request was sent";
 	}
 }
+
+TEST(HttpClientLoopback, EmptyPostAndDeleteBodiesSendZeroContentLength) {
+	const LoopbackServer server(http_response(200, "{}"));
+	const kalshi::HttpClient client(config_for(server));
+	for (const kalshi::HttpMethod method : {kalshi::HttpMethod::POST, kalshi::HttpMethod::DEL}) {
+		const kalshi::Result<kalshi::HttpResponse> result =
+			client.request(method, "/portfolio/orders", std::string_view{});
+		ASSERT_TRUE(result) << result.error().message;
+		EXPECT_EQ(result->status_code, 200);
+		EXPECT_TRUE(server.last().body.empty());
+	}
+}
+
+TEST(HttpClientLoopback, ConcurrentSignedRequestsSerializeCleanly) {
+	const LoopbackServer server(http_response(200, "{}"));
+	const kalshi::HttpClient client(kalshi::test::make_signer(), config_for(server));
+	std::vector<std::future<kalshi::Result<kalshi::HttpResponse>>> futures;
+	futures.reserve(4);
+	for (int i = 0; i < 4; ++i) {
+		futures.push_back(std::async(std::launch::async, [&client, i] {
+			return client.get("/markets/" + std::to_string(i));
+		}));
+	}
+	for (std::future<kalshi::Result<kalshi::HttpResponse>>& future : futures) {
+		const kalshi::Result<kalshi::HttpResponse> result = future.get();
+		ASSERT_TRUE(result) << result.error().message;
+		EXPECT_EQ(result->status_code, 200);
+	}
+}

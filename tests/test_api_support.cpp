@@ -724,7 +724,10 @@ TEST(ApiSupport, ValidationEnforcesSpecValidatorTags) {
 	EXPECT_FALSE(valid_with(flight, [](Flight& r) { r.arrival_airport = "L0N"; }));
 	EXPECT_FALSE(valid_with(flight, [](Flight& r) { r.delay_minutes = 0; }));
 	EXPECT_FALSE(valid_with(flight, [](Flight& r) { r.delay_minutes = -5; }));
-	EXPECT_TRUE(valid_with(flight, [](Flight& r) { r.delay_minutes = std::nullopt; }));
+	EXPECT_TRUE(valid_with(flight, [](Flight& r) {
+		r.cover = kalshi::FlightCover::Cancelled;
+		r.delay_minutes = std::nullopt;
+	}));
 
 	EXPECT_TRUE(kalshi::detail::validate(
 		kalshi::CreateConcertCancellationMarketRequest{.jambase_event_id = "1",
@@ -1064,4 +1067,110 @@ TEST(ApiSupport, ValidationEnforcesOrderGroupApiKeyEventAndBlockTradeRules) {
 	EXPECT_TRUE(kalshi::detail::validate(kalshi::GetEventParams{.with_nested_markets = true}));
 	EXPECT_FALSE(kalshi::detail::validate(
 		kalshi::GetEventParams{.exclude_markets = true, .with_nested_markets = true}));
+}
+
+TEST(ApiSupport, ValidationRejectsUnknownOptionalAndVectorEnumsOnRequestBodies) {
+	EXPECT_FALSE(kalshi::detail::validate(kalshi::SetTargetBalanceAllocationRequest{
+		.resting_margin_reservation = kalshi::RestingMarginReservation::Unknown}));
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::SetTargetBalanceAllocationRequest{
+		.resting_margin_reservation = kalshi::RestingMarginReservation::Max}));
+
+	EXPECT_FALSE(kalshi::detail::validate(
+		kalshi::GenerateApiKeyRequest{.name = "key", .key_type = kalshi::ApiKeyType::Unknown}));
+	EXPECT_FALSE(kalshi::detail::validate(kalshi::GenerateApiKeyRequest{
+		.name = "key",
+		.scopes = std::vector<kalshi::ApiKeyScope>{kalshi::ApiKeyScope::Read,
+												   kalshi::ApiKeyScope::Unknown}}));
+	EXPECT_FALSE(kalshi::detail::validate(
+		kalshi::CreateApiKeyRequest{.name = "key",
+									.public_key = "pem",
+									.scopes = std::vector<kalshi::ApiKeyScope>{
+										kalshi::ApiKeyScope::Read, kalshi::ApiKeyScope::Unknown}}));
+	EXPECT_FALSE(kalshi::detail::validate(kalshi::SetEventContractExitTriggerRequest{
+		.kind = kalshi::Kind::Unknown, .stop_loss_price = "0.20"}));
+}
+
+TEST(ApiSupport, ValidationEnforcesWeatherConcertFlightAndFcmProseRules) {
+	// GetWeatherIndexParams: `from` requires `to`.
+	EXPECT_FALSE(kalshi::detail::validate(kalshi::GetWeatherIndexParams{.from = 1000}));
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::GetWeatherIndexParams{.from = 1000, .to = 2000}));
+
+	// GetConcertsParams: `date_to` must not precede `date_from`.
+	EXPECT_FALSE(kalshi::detail::validate(kalshi::GetConcertsParams{
+		.metro_id = "jambase:1", .date_from = "2026-06-10", .date_to = "2026-06-09"}));
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::GetConcertsParams{
+		.metro_id = "jambase:1", .date_from = "2026-06-10", .date_to = "2026-06-10"}));
+
+	// CreateFCMPositionTransferRequest: position_centicount must be whole contracts.
+	const kalshi::CreateFCMPositionTransferRequest fcm{"src", "dst", "KXA", 200, 5000};
+	EXPECT_TRUE(kalshi::detail::validate(fcm));
+	EXPECT_FALSE(valid_with(
+		fcm, [](kalshi::CreateFCMPositionTransferRequest& r) { r.position_centicount = 150; }));
+
+	// CreateFlightDisruptionMarketRequest: delay_minutes required for delayed/either, omitted for
+	// cancelled.
+	const kalshi::CreateFlightDisruptionMarketRequest flight{.carrier = "AA",
+															 .flight_number = "100",
+															 .departure_airport = "JFK",
+															 .arrival_airport = "LAX",
+															 .scheduled_date = "2026-07-01",
+															 .cover = kalshi::FlightCover::Delayed,
+															 .delay_minutes = 60};
+	EXPECT_TRUE(kalshi::detail::validate(flight));
+	EXPECT_FALSE(valid_with(
+		flight, [](kalshi::CreateFlightDisruptionMarketRequest& r) { r.delay_minutes.reset(); }));
+	EXPECT_FALSE(valid_with(flight, [](kalshi::CreateFlightDisruptionMarketRequest& r) {
+		r.cover = kalshi::FlightCover::Cancelled;
+	}));
+	EXPECT_TRUE(valid_with(flight, [](kalshi::CreateFlightDisruptionMarketRequest& r) {
+		r.cover = kalshi::FlightCover::Cancelled;
+		r.delay_minutes.reset();
+	}));
+
+	// CreateWeatherPointMarketRequest: floor_value/cap_value match strike_type and order.
+	const kalshi::CreateWeatherPointMarketRequest weather{
+		.latitude = 40.7,
+		.longitude = -74.0,
+		.variable = kalshi::WeatherPointVariable::MaxTemp,
+		.strike_type = kalshi::WeatherPointStrikeType::Between,
+		.floor_value = 70,
+		.cap_value = 80,
+		.date = "2026-07-01",
+		.start_hour = 0,
+		.end_hour = 24,
+		.timezone = "America/New_York"};
+	EXPECT_TRUE(kalshi::detail::validate(weather));
+	EXPECT_FALSE(
+		valid_with(weather, [](kalshi::CreateWeatherPointMarketRequest& r) { r.cap_value = 69; }));
+	EXPECT_FALSE(valid_with(weather, [](kalshi::CreateWeatherPointMarketRequest& r) {
+		r.strike_type = kalshi::WeatherPointStrikeType::Greater;
+	}));
+	EXPECT_TRUE(valid_with(weather, [](kalshi::CreateWeatherPointMarketRequest& r) {
+		r.strike_type = kalshi::WeatherPointStrikeType::Greater;
+		r.cap_value.reset();
+	}));
+	EXPECT_FALSE(valid_with(weather, [](kalshi::CreateWeatherPointMarketRequest& r) {
+		r.strike_type = kalshi::WeatherPointStrikeType::Less;
+	}));
+	EXPECT_TRUE(valid_with(weather, [](kalshi::CreateWeatherPointMarketRequest& r) {
+		r.strike_type = kalshi::WeatherPointStrikeType::Less;
+		r.floor_value.reset();
+	}));
+}
+
+TEST(ApiSupport, EscapedEnumStringsDecodeAndInvalidEscapesFail) {
+	const kalshi::Result<kalshi::CreateOrderV2Request> escaped = kalshi::detail::decode<
+		kalshi::CreateOrderV2Request>(kalshi::HttpResponse{
+		200,
+		R"({"ticker":"KXA","side":"bid","count":"1.00","price":"0.50","time_in_force":"good\u005ftill_canceled","self_trade_prevention_type":"taker_at_cross"})",
+		{}});
+	ASSERT_TRUE(escaped.has_value()) << escaped.error().message;
+	EXPECT_EQ(escaped->time_in_force, kalshi::TimeInForce::GoodTillCanceled);
+
+	const kalshi::Result<kalshi::CreateOrderV2Request> bad_escape = kalshi::detail::decode<
+		kalshi::CreateOrderV2Request>(kalshi::HttpResponse{
+		200,
+		R"({"ticker":"KXA","side":"bid","count":"1.00","price":"0.50","time_in_force":"good\qtill_canceled","self_trade_prevention_type":"taker_at_cross"})",
+		{}});
+	EXPECT_FALSE(bad_escape.has_value());
 }

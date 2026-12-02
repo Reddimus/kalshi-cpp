@@ -38,10 +38,11 @@ enum class MarketSelector : std::uint8_t { None, Tickers, Ids };
 /// WebSocketClient guards it with its mutex.
 class SubscriptionRegistry {
 public:
-	/// Adds a subscription, rejecting invalid intervals, duplicate orderbook handles,
-	/// market IDs outside the ticker channel, more than one market selector, empty
-	/// tickers or IDs, and shard parameters outside the spec's bounds. Frames to
-	/// send are appended only when connected.
+	/// Adds a subscription, rejecting invalid intervals or user filters,
+	/// duplicate handles on the same channel, market IDs outside the ticker
+	/// channel, more than one market selector, empty tickers or IDs, and shard
+	/// parameters outside the spec's bounds. Frames to send are appended only
+	/// when connected.
 	Result<ws::Subscription> subscribe(ws::Channel channel, ws::SubscribeParams params,
 									   bool connected, std::vector<std::string>& frames);
 	Result<void> unsubscribe(ws::Subscription subscription, std::vector<std::string>& frames);
@@ -112,6 +113,9 @@ private:
 		/// update_subscription calls to send once the server confirms: those
 		/// made while Pending, and those a lost connection left unanswered.
 		std::vector<ws::UpdateSubscriptionParams> held;
+		/// One-shot list queries (indexlist/underlying_list/matchlist) queued
+		/// before connect() to run once the initial subscription confirms.
+		std::vector<ws::UpdateSubscriptionParams> queued_queries;
 		bool unsubscribe_held{false};
 		/// Has used a market filter. Once every market is removed, it is
 		/// not resubscribed, which would stream every market instead.

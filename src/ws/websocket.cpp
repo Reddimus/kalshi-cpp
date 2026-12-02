@@ -121,18 +121,21 @@ void trust_default_verify_paths_only(SSL_CTX* tls) noexcept {
 /// destroyed keeps that count above zero. The static pointer keeps it
 /// reachable, so leak checkers do not report it.
 void keep_openssl_initialized() {
-	static lws_context* const keeper = [] {
-		static const std::array<lws_protocols, 2> protocols{{
-			{"kalshi-keeper", lws_callback_http_dummy, 0, 0, 0, nullptr, 0},
-			{nullptr, nullptr, 0, 0, 0, nullptr, 0},
-		}};
-		lws_context_creation_info info{};
-		info.port = CONTEXT_PORT_NO_LISTEN;
-		info.protocols = protocols.data();
-		info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
-		return lws_create_context(&info);
-	}();
-	(void)keeper;
+	static std::mutex mutex;
+	static lws_context* keeper = nullptr;
+	const std::lock_guard lock(mutex);
+	if (keeper != nullptr) {
+		return;
+	}
+	static const std::array<lws_protocols, 2> protocols{{
+		{"kalshi-keeper", lws_callback_http_dummy, 0, 0, 0, nullptr, 0},
+		{nullptr, nullptr, 0, 0, 0, nullptr, 0},
+	}};
+	lws_context_creation_info info{};
+	info.port = CONTEXT_PORT_NO_LISTEN;
+	info.protocols = protocols.data();
+	info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+	keeper = lws_create_context(&info);
 }
 
 // Clients are told apart on a thread by serial, not pointer, so a callback that
@@ -177,7 +180,10 @@ public:
 
 	~Orphans() {
 		try {
-			reap();
+			// Another service thread can destroy its own client and adopt itself
+			// while we are joining an earlier orphan, so drain until empty.
+			while (reap()) {
+			}
 		} catch (...) { // NOLINT(bugprone-empty-catch): process exit has no one to report to
 		}
 	}
@@ -187,20 +193,24 @@ public:
 		threads_.push_back(std::move(thread));
 	}
 
-	/// Joins every adopted thread except the calling one.
-	void reap() {
+	/// Joins every adopted thread except the calling one. Returns true if any
+	/// thread was joined.
+	bool reap() {
 		std::vector<std::thread> threads;
 		{
 			const std::lock_guard lock(mutex_);
 			threads.swap(threads_);
 		}
+		bool joined_any = false;
 		for (std::thread& thread : threads) {
 			if (thread.get_id() == std::this_thread::get_id()) {
 				adopt(std::move(thread));
 			} else if (thread.joinable()) {
 				thread.join();
+				joined_any = true;
 			}
 		}
+		return joined_any;
 	}
 
 private:
@@ -209,6 +219,18 @@ private:
 	std::mutex mutex_;
 	std::vector<std::thread> threads_;
 };
+
+/// Releases excess capacity after an unusually large frame so one 64 MiB
+/// snapshot does not pin heap memory for the lifetime of the client.
+constexpr std::size_t kBufferShrinkThreshold = std::size_t{256} * 1024U;
+
+template <typename Buffer>
+void trim_buffer(Buffer& buffer) {
+	buffer.clear();
+	if (buffer.capacity() > kBufferShrinkThreshold) {
+		buffer.shrink_to_fit();
+	}
+}
 
 } // namespace
 
@@ -817,7 +839,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					return stopping ? -1 : 0;
 				}
 				if (config.max_message_bytes != 0 && len > config.max_message_bytes - rx.size()) {
-					rx.clear();
+					trim_buffer(rx);
 					deliver(WsError{0, "WebSocket message exceeds max_message_bytes"});
 					return -1;
 				}
@@ -825,7 +847,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				if (lws_is_final_fragment(connection) != 0 &&
 					lws_remaining_packet_payload(connection) == 0) {
 					on_frame(connection);
-					rx.clear();
+					trim_buffer(rx);
 				}
 				return 0;
 			case LWS_CALLBACK_CLIENT_WRITEABLE:
@@ -905,7 +927,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		{
 			const std::lock_guard lock(mutex);
 			first = !established;
-			if (first) {
+			if (first && !stopping) {
 				connect_error = Error::network("WebSocket connection failed: " + reason);
 			}
 		}
@@ -982,7 +1004,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		std::memcpy(tx.data() + LWS_PRE, frame.data(), frame.size());
 		const int written =
 			lws_write(connection, tx.data() + LWS_PRE, frame.size(), LWS_WRITE_TEXT);
-		if (written < static_cast<int>(frame.size())) {
+		trim_buffer(tx);
+		if (written < 0 || static_cast<std::size_t>(written) < frame.size()) {
 			deliver(WsError{0, "Failed to write to the WebSocket", std::nullopt, std::nullopt,
 							std::nullopt, std::nullopt});
 			return -1; // drop the connection; reconnecting resends the subscriptions
@@ -999,6 +1022,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		std::optional<WsMessage> data;
 		{
 			const std::lock_guard lock(mutex);
+			if (stopping) {
+				return;
+			}
 			if (WsMessage* message = std::get_if<WsMessage>(&frame)) {
 				reaction = registry.on_data(*message, config.resync_on_gap);
 				if (!reaction.drop_data) {

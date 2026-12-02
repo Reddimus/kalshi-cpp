@@ -54,11 +54,11 @@ struct ErrorWire {
 };
 
 struct UpdatedWire {
-	std::vector<std::string> market_tickers;
-	std::vector<std::string> market_ids;
-	std::vector<std::string> index_ids;
-	std::vector<std::string> underlying_tickers;
-	std::vector<std::string> match_ids;
+	std::optional<std::vector<std::string>> market_tickers;
+	std::optional<std::vector<std::string>> market_ids;
+	std::optional<std::vector<std::string>> index_ids;
+	std::optional<std::vector<std::string>> underlying_tickers;
+	std::optional<std::vector<std::string>> match_ids;
 };
 
 } // namespace frame_wire
@@ -126,10 +126,11 @@ Frame parse_frame(const std::string& json) {
 			wire.id,		   wire.sid, wire.seq, wire.msg.code, std::move(wire.msg.msg),
 			wire.sending_ts_ms};
 	}
-	if (std::optional<WsMessage> message = parse_data_frame(type, json)) {
+	bool known_type = false;
+	if (std::optional<WsMessage> message = parse_data_frame(type, json, &known_type)) {
 		return std::move(*message);
 	}
-	if (is_data_type(type)) {
+	if (known_type) {
 		return malformed_with_envelope(type, json);
 	}
 	return {};
@@ -139,7 +140,7 @@ std::optional<WsMessage> parse_message(const std::string& json) {
 	return parse_data_frame(envelope_type(json), json);
 }
 
-ws::Updated parse_updated(const std::string& msg) {
+ParsedUpdated parse_updated_fields(const std::string& msg) {
 	if (msg.empty()) {
 		return {};
 	}
@@ -154,13 +155,25 @@ ws::Updated parse_updated(const std::string& msg) {
 			return {};
 		}
 	}
-	return ws::Updated{{},
-					   std::move(wire.market_tickers),
-					   std::move(wire.market_ids),
-					   std::move(wire.index_ids),
-					   std::move(wire.underlying_tickers),
-					   std::nullopt,
-					   std::move(wire.match_ids)};
+	ParsedUpdated parsed;
+	parsed.has_market_tickers = wire.market_tickers.has_value();
+	parsed.has_market_ids = wire.market_ids.has_value();
+	parsed.has_index_ids = wire.index_ids.has_value();
+	parsed.has_underlying_tickers = wire.underlying_tickers.has_value();
+	parsed.has_match_ids = wire.match_ids.has_value();
+	parsed.updated = ws::Updated{
+		{},
+		wire.market_tickers ? std::move(*wire.market_tickers) : std::vector<std::string>{},
+		wire.market_ids ? std::move(*wire.market_ids) : std::vector<std::string>{},
+		wire.index_ids ? std::move(*wire.index_ids) : std::vector<std::string>{},
+		wire.underlying_tickers ? std::move(*wire.underlying_tickers) : std::vector<std::string>{},
+		std::nullopt,
+		wire.match_ids ? std::move(*wire.match_ids) : std::vector<std::string>{}};
+	return parsed;
+}
+
+ws::Updated parse_updated(const std::string& msg) {
+	return parse_updated_fields(msg).updated;
 }
 
 std::optional<std::vector<ws::ListedSubscription>> parse_subscription_list(const std::string& msg) {

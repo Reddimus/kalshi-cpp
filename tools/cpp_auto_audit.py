@@ -39,9 +39,11 @@ DECL_SPECIFIER = "(?:" + "|".join(sorted(DECL_SPECIFIERS)) + ")"
 AUTO_KEYWORD = r"(?:\bdecltype\s*\(\s*auto\s*\)|\bauto\b)"
 AUTO_DECLARATOR = rf"{AUTO_KEYWORD}(?:\s*(?:[\*&]|{DECL_SPECIFIER}\b))*\s*"
 STRUCTURED_BINDING = re.compile(AUTO_DECLARATOR + r"\[")
+CONCEPT_PREFIX = r"(?:(?!operator\b)(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\s*<[^;{}()]*>)?\s+)"
 DECLARATION_AUTO = re.compile(
     r"^\s*(?:}\s*)?(?:(?:else\s+)?if(?:\s+constexpr)?\s*\(\s*|(?:for|while|switch)\s*\(\s*)?"
     + rf"(?:{DECL_SPECIFIER}\s+)*"
+    + rf"(?:{CONCEPT_PREFIX})?"
     + AUTO_DECLARATOR
     + rf"(?:(?!{DECL_SPECIFIER}\b)\w+\b(?!\s*[,)])|\[)"
 )
@@ -224,35 +226,43 @@ def direct_iterator_return(body: list[str], declaration: str) -> bool:
     # in a body or an iterator comparison whose result is a bool.
     if not body or body[0] != "return" or body[-1] != ";":
         return False
-    expression = body[1:-1]
+    return iterator_expression(body[1:-1], declaration)
 
-    def closing_paren(tokens: list[str], start: int) -> int | None:
-        depth = 0
-        for index in range(start, len(tokens)):
-            if tokens[index] == "(":
-                depth += 1
-            elif tokens[index] == ")":
-                depth -= 1
-                if depth == 0:
-                    return index
-        return None
 
-    while (
-        expression
-        and expression[0] == "("
-        and closing_paren(expression, 0) == len(expression) - 1
-    ):
-        expression = expression[1:-1]
-    if "(" not in expression:
+def is_auto_function_declaration(
+    line: str, source: str | None = None, offset: int = 0
+) -> bool:
+    """Whether a line matching ``DECLARATION_AUTO`` is a function with an ``auto`` return type."""
+    declarator = DECLARATION_AUTO.search(line)
+    if declarator is None:
         return False
-    opening = expression.index("(")
-    callee = "".join(expression[:opening])
-    if not re.fullmatch(r"(?:[A-Za-z_]\w*(?:::|\.|->))*[A-Za-z_]\w*", callee):
+    position = len(line) - len(line[declarator.end():].lstrip())
+    if position >= len(line) or line[position] != "(":
         return False
-    return (
-        closing_paren(expression, opening) == len(expression) - 1
-        and iterator_callee(callee, declaration)
+    stream = (
+        token[0]
+        for token in CPP_TOKEN.finditer(source if source is not None else line, offset + position + 1)
+        if token.lastgroup != "skip"
     )
+    depth = 1
+    param_tokens = 0
+    for token in stream:
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        param_tokens += 1
+    else:
+        return False
+    following = next(stream, None)
+    if following == "-" and next(stream, None) == ">":
+        return True
+    if following in {"{", "const", "volatile", "noexcept", "override", "final", "requires", "&", "="}:
+        return True
+    # `auto f();` has an empty parameter list and is always a function declaration in C++.
+    return param_tokens == 0 and following == ";"
 
 
 def lambda_initializer_allowed(
@@ -260,12 +270,16 @@ def lambda_initializer_allowed(
 ) -> bool | None:
     """Return None for another initializer, otherwise apply lambda/iterator rules."""
     declarator = DECLARATION_AUTO.search(line)
-    equals = line.find("=", declarator.end() if declarator else 0)
-    if equals < 0:
+    if declarator is None:
         return None
+    position = len(line) - len(line[declarator.end():].lstrip())
+    if position >= len(line) or line[position] not in "={(":
+        return None
+    opener = line[position]
+    outer_closer = GROUP_PAIRS.get(opener)
     tokens = (
         token[0]
-        for token in CPP_TOKEN.finditer(source if source is not None else line, offset + equals + 1)
+        for token in CPP_TOKEN.finditer(source if source is not None else line, offset + position + 1)
         if token.lastgroup != "skip"
     )
     first = next(tokens, None)
@@ -278,8 +292,8 @@ def lambda_initializer_allowed(
 
     pairs = {"[": "]", "(": ")", "{": "}"}
 
-    def consume_group(opener: str, contents: list[str] | None = None) -> bool:
-        stack = [">" if opener == "<" else pairs[opener]]
+    def consume_group(open_tok: str, contents: list[str] | None = None) -> bool:
+        stack = [">" if open_tok == "<" else pairs[open_tok]]
         for token in tokens:
             if token in pairs:
                 stack.append(pairs[token])
@@ -331,9 +345,15 @@ def lambda_initializer_allowed(
                     following = next(tokens, None)
                 else:
                     break
-            if parentheses or following not in {None, ";", ",", ")", "}"}:
+            if parentheses:
                 return False
-            return not invoked or direct_iterator_return(body, line[:equals])
+            if outer_closer is not None:
+                if following != outer_closer:
+                    return False
+                following = next(tokens, None)
+            if following not in {None, ";", ",", ")", "}"}:
+                return False
+            return not invoked or direct_iterator_return(body, line[:position])
         if token in {"(", "["} or (first_header_token and token == "<"):
             if not consume_group(token):
                 return False
@@ -445,6 +465,8 @@ def is_allowed_auto(
         return True
     if not DECLARATION_AUTO.search(stripped):
         return True
+    if is_auto_function_declaration(line, source, offset):
+        return True
     if STRUCTURED_BINDING.search(stripped.partition("=")[0]):
         return True
     lambda_allowed = lambda_initializer_allowed(line, source, offset)
@@ -458,37 +480,49 @@ def is_allowed_auto(
     )
 
 
-def starts_declarator(tokens: list[str], start: int) -> bool:
-    """Whether ``tokens[start:]`` open a declarator, such as ``b =``, ``*p{``, or ``&r(``.
-
-    A comma in template arguments, as in ``std::pair<int, int>``, is followed by
-    a type, not a name and its initializer, so it does not start one.
-    """
-    index = start
-    while index < len(tokens) and tokens[index] in {"*", "&", "const", "volatile"}:
-        index += 1
-    return (
-        index + 1 < len(tokens)
-        and re.fullmatch(r"[A-Za-z_]\w*", tokens[index]) is not None
-        and tokens[index] not in {"typename", "class", "struct", "enum"}  # `typename = void`
-        and tokens[index + 1] in {"=", "{", "("}
-    )
-
-
 def later_declarators(line: str, source: str | None = None, offset: int = 0) -> list[str]:
     """The declarators after the first in an ``auto`` declaration, each as its own declaration.
 
     ``auto a = x, b = y;`` gives ``auto b = y ;``. Reading from ``source`` lets the
-    declaration continue on later lines.
+    declaration continue on later lines, scanning lazily up to the end of the
+    statement so auditing stays linear in file size.
     """
     declarator = DECLARATION_AUTO.search(line)
     if declarator is None:
         return []
     text = source if source is not None else line
-    tokens = [token[0] for token in CPP_TOKEN.finditer(text, offset + declarator.end()) if token.lastgroup != "skip"]
+    stream = (
+        token[0]
+        for token in CPP_TOKEN.finditer(text, offset + declarator.end())
+        if token.lastgroup != "skip"
+    )
+    buffered: list[str] = []
+
+    def next_token() -> str | None:
+        if buffered:
+            return buffered.pop(0)
+        return next(stream, None)
+
+    def peek_starts_declarator() -> bool:
+        # Read just past any leading cv/ref/pointer qualifiers plus name + opener.
+        while True:
+            idx = 0
+            while idx < len(buffered) and buffered[idx] in {"*", "&", "const", "volatile"}:
+                idx += 1
+            if idx + 1 < len(buffered):
+                return (
+                    re.fullmatch(r"[A-Za-z_]\w*", buffered[idx]) is not None
+                    and buffered[idx] not in {"typename", "class", "struct", "enum"}
+                    and buffered[idx + 1] in {"=", "{", "("}
+                )
+            tok = next(stream, None)
+            if tok is None:
+                return False
+            buffered.append(tok)
+
     closers: list[str] = []
     pieces: list[list[str]] = []
-    for index, token in enumerate(tokens):
+    while (token := next_token()) is not None:
         if token in GROUP_PAIRS:
             closers.append(GROUP_PAIRS[token])
         elif token in GROUP_PAIRS.values():
@@ -498,7 +532,7 @@ def later_declarators(line: str, source: str | None = None, offset: int = 0) -> 
                 return []
         elif not closers and token == ";":
             break
-        elif not closers and token == "," and starts_declarator(tokens, index + 1):
+        elif not closers and token == "," and peek_starts_declarator():
             pieces.append([])
             continue
         if pieces:

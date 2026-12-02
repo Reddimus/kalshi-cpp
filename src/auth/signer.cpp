@@ -229,7 +229,8 @@ Result<Signer> Signer::from_pem(std::string_view api_key_id, std::string_view pe
 	ERR_clear_error();
 	const BioPtr bio{BIO_new_mem_buf(pem_key.data(), static_cast<int>(pem_key.size()))};
 	if (!bio) {
-		return std::unexpected(signing_error("Failed to allocate a key buffer"));
+		return std::unexpected(
+			Error{ErrorCode::InvalidKey, openssl_error("Failed to allocate a key buffer")});
 	}
 	PkeyPtr key{PEM_read_bio_PrivateKey(bio.get(), nullptr, no_passphrase, nullptr)};
 	if (!key) {
