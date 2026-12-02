@@ -67,6 +67,6 @@ if(KALSHI_ENABLE_SANITIZERS OR KALSHI_ENABLE_THREAD_SANITIZER OR KALSHI_ENABLE_C
     add_test(NAME kalshi_parse_benchmark COMMAND kalshi_parse_benchmark --no-timing)
 else()
     add_test(NAME kalshi_parse_benchmark COMMAND kalshi_parse_benchmark
-        $<$<CONFIG:Debug>:--no-timing>)
+        $<$<OR:$<CONFIG:Debug>,$<CONFIG:>>:--no-timing>)
 endif()
 set_tests_properties(kalshi_parse_benchmark PROPERTIES TIMEOUT 30)

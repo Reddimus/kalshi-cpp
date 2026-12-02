@@ -9,6 +9,7 @@ on:
       - "include/**"
       - "docs/**"
       - "*.md"
+      - "CMakeLists.txt"
       - "Doxyfile"
       - "Makefile"
       - "tools/project_version.sh"

@@ -231,6 +231,11 @@ BENCHMARK_CAPTURE(BM_WsParse, ticker, fixtures::kTickerFrame);
 
 void BM_SerializeBatchCreate(benchmark::State& state) {
 	const kalshi::BatchCreateOrdersV2Request payload = fixtures::batch_create_request(50);
+	const std::string sample = kalshi::detail::encode(payload);
+	if (sample.empty() || sample.find("\"orders\"") == std::string::npos) {
+		state.SkipWithError("batch serialization produced an unexpected body");
+		return;
+	}
 	const LoopReport loop;
 	for (auto _ : state) { // auto-ok: Google Benchmark loop idiom
 		std::string body = kalshi::detail::encode(payload);
@@ -262,19 +267,25 @@ void BM_RateLimitCost(benchmark::State& state) {
 BENCHMARK(BM_RateLimitCost)->Arg(20);
 
 std::string generate_pem(int key_type) {
-	EVP_PKEY* key = key_type == EVP_PKEY_RSA ? EVP_RSA_gen(2048)
-											 : EVP_PKEY_Q_keygen(nullptr, nullptr, "ED25519");
-	if (key == nullptr) {
+	using PkeyPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
+	using BioPtr = std::unique_ptr<BIO, decltype(&BIO_free)>;
+	const PkeyPtr key{key_type == EVP_PKEY_RSA ? EVP_RSA_gen(2048)
+											   : EVP_PKEY_Q_keygen(nullptr, nullptr, "ED25519"),
+					  &EVP_PKEY_free};
+	if (!key) {
 		throw std::runtime_error("key generation failed");
 	}
-	BIO* bio = BIO_new(BIO_s_mem());
-	PEM_write_bio_PrivateKey(bio, key, nullptr, nullptr, 0, nullptr, nullptr);
+	const BioPtr bio{BIO_new(BIO_s_mem()), &BIO_free};
+	if (!bio || PEM_write_bio_PrivateKey(bio.get(), key.get(), nullptr, nullptr, 0, nullptr,
+										 nullptr) != 1) {
+		throw std::runtime_error("PEM encoding failed");
+	}
 	char* data = nullptr;
-	const long size = BIO_get_mem_data(bio, &data);
-	std::string pem(data, static_cast<std::size_t>(size));
-	BIO_free(bio);
-	EVP_PKEY_free(key);
-	return pem;
+	const long size = BIO_get_mem_data(bio.get(), &data);
+	if (size <= 0 || data == nullptr) {
+		throw std::runtime_error("PEM buffer empty");
+	}
+	return std::string(data, static_cast<std::size_t>(size));
 }
 
 void BM_Sign(benchmark::State& state, int key_type) {

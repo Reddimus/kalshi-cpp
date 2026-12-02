@@ -117,7 +117,7 @@ configure_file(
     @ONLY)
 
 find_package(OpenSSL 3.0 REQUIRED)
-find_package(CURL REQUIRED)
+find_package(CURL 7.65 REQUIRED)
 include(cmake/KalshiWebsockets.cmake)
 kalshi_find_websockets(TRUE)
 
@@ -177,10 +177,10 @@ endif()
 
 if(KALSHI_BUILD_BENCHMARKS)
     include(FetchContent)
-    # Google Benchmark v1.9.5 (commit 192ef10025eb2c4cdd392bc502f0c852196baa48)
+    # Google Benchmark v1.10.0 (commit a6b4a9f00b36c19af9997d68a1cf6e0b5b3d032c)
     FetchContent_Declare(benchmark
-        URL https://github.com/google/benchmark/archive/refs/tags/v1.9.5.tar.gz
-        URL_HASH SHA256=9631341c82bac4a288bef951f8b26b41f69021794184ece969f8473977eaa340)
+        URL https://github.com/google/benchmark/archive/refs/tags/v1.10.0.tar.gz
+        URL_HASH SHA256=acc5c7c0fbed855c4aaa2d7c3c36fb82b0c15c28f4e151e3f679c2fc0aa404af)
     set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
     set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(benchmark)

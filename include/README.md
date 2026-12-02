@@ -19,6 +19,3 @@
 | `kalshi/fixed_point.hpp` | Exact decimal parsing |
 | `kalshi/raw_json.hpp` | `RawJson`, free-form JSON kept as text |
 | `kalshi/version.hpp` | `kalshi::VERSION`, set at configure time |
-
-Headers under `kalshi/detail/` support the implementation and tests. They are
-not a stable interface.

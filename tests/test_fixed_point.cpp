@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
 #include <string>
+#include <string_view>
 
 TEST(FixedPoint, PreservesWireRepresentation) {
 	const kalshi::Result<kalshi::FixedPoint> value = kalshi::FixedPoint::parse("0.5600");
@@ -61,4 +63,42 @@ TEST(FixedPoint, AMovedFromValueFailsToConvert) {
 	EXPECT_TRUE(short_val.wire().empty());
 	EXPECT_FALSE(short_val.scaled_integer(2).has_value());
 	// NOLINTEND(bugprone-use-after-move)
+}
+
+TEST(FixedPoint, HandlesInt64BoundariesScaleLimitsAndMalformedInputs) {
+	// INT64_MAX = 9223372036854775807, INT64_MIN = -9223372036854775808
+	const kalshi::Result<kalshi::FixedPoint> max_val =
+		kalshi::FixedPoint::parse("92233720368547758.07");
+	ASSERT_TRUE(max_val.has_value());
+	const kalshi::Result<std::int64_t> max_scaled = max_val->scaled_integer(2);
+	ASSERT_TRUE(max_scaled.has_value());
+	EXPECT_EQ(*max_scaled, std::numeric_limits<std::int64_t>::max());
+
+	const kalshi::Result<kalshi::FixedPoint> min_val =
+		kalshi::FixedPoint::parse("-92233720368547758.08");
+	ASSERT_TRUE(min_val.has_value());
+	const kalshi::Result<std::int64_t> min_scaled = min_val->scaled_integer(2);
+	ASSERT_TRUE(min_scaled.has_value());
+	EXPECT_EQ(*min_scaled, std::numeric_limits<std::int64_t>::min());
+
+	const kalshi::Result<kalshi::FixedPoint> over_max =
+		kalshi::FixedPoint::parse("92233720368547758.08");
+	ASSERT_TRUE(over_max.has_value());
+	EXPECT_FALSE(over_max->scaled_integer(2).has_value());
+
+	const kalshi::Result<kalshi::FixedPoint> under_min =
+		kalshi::FixedPoint::parse("-92233720368547758.09");
+	ASSERT_TRUE(under_min.has_value());
+	EXPECT_FALSE(under_min->scaled_integer(2).has_value());
+
+	const kalshi::Result<kalshi::FixedPoint> neg_zero = kalshi::FixedPoint::parse("-0.00");
+	ASSERT_TRUE(neg_zero.has_value());
+	const kalshi::Result<std::int64_t> zero_scaled = neg_zero->scaled_integer(2);
+	ASSERT_TRUE(zero_scaled.has_value());
+	EXPECT_EQ(*zero_scaled, 0);
+	EXPECT_FALSE(neg_zero->scaled_integer(19).has_value());
+
+	for (const std::string_view invalid : {"", "-", ".5", "+1.0", "1.2.3", " 1.0"}) {
+		EXPECT_FALSE(kalshi::FixedPoint::parse(invalid).has_value()) << invalid;
+	}
 }

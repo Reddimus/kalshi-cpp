@@ -27,6 +27,15 @@ void find_key_text(const void* block, std::size_t size) noexcept {
 	}
 }
 
+struct FreeObserverGuard {
+	explicit FreeObserverGuard(kalshi::test::FreeObserver observer) {
+		kalshi::test::set_free_observer(observer);
+	}
+	~FreeObserverGuard() { kalshi::test::set_free_observer(nullptr); }
+	FreeObserverGuard(const FreeObserverGuard&) = delete;
+	FreeObserverGuard& operator=(const FreeObserverGuard&) = delete;
+};
+
 TEST(SignerKeyFileMemory, FreedMemoryHoldsNoKeyBytes) {
 	const kalshi::test::ScratchDirectory scratch;
 	const std::string& pem = kalshi::test::private_key_pem();
@@ -40,9 +49,11 @@ TEST(SignerKeyFileMemory, FreedMemoryHoldsNoKeyBytes) {
 	// buffer if the read ever went through one. It does not see free(), so it
 	// would miss a C stdio buffer or OpenSSL's own buffers. from_pem_file()
 	// reads with read(2), or _read() on Windows, so it has no stdio buffer.
-	kalshi::test::set_free_observer(find_key_text);
-	const bool loaded = kalshi::Signer::from_pem_file("key", path).has_value();
-	kalshi::test::set_free_observer(nullptr);
+	bool loaded = false;
+	{
+		const FreeObserverGuard guard(find_key_text);
+		loaded = kalshi::Signer::from_pem_file("key", path).has_value();
+	}
 
 	EXPECT_TRUE(loaded);
 	EXPECT_EQ(blocks_freed_with_key_text, 0U);
@@ -56,9 +67,11 @@ TEST(SignerKeyFileMemory, RejectedFilesAreWipedToo) {
 	key_text = std::string_view{pem}.substr(pem.size() / 2, 48);
 	blocks_freed_with_key_text = 0;
 
-	kalshi::test::set_free_observer(find_key_text);
-	const bool loaded = kalshi::Signer::from_pem_file("key", path).has_value();
-	kalshi::test::set_free_observer(nullptr);
+	bool loaded = false;
+	{
+		const FreeObserverGuard guard(find_key_text);
+		loaded = kalshi::Signer::from_pem_file("key", path).has_value();
+	}
 
 	EXPECT_FALSE(loaded);
 	EXPECT_EQ(blocks_freed_with_key_text, 0U);
