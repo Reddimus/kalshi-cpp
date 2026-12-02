@@ -598,6 +598,33 @@ class AutoAuditTests(unittest.TestCase):
         result = self.audit()
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_auto_return_functions_and_direct_init_lambdas_are_allowed(self):
+        sources = [
+            "auto foo() -> int { return 1; }",
+            "constexpr auto foo(int x) { return x + 1; }",
+            "auto bar();",
+            "auto fn{[] { return 42; }};",
+            "auto fn([] { return 42; });",
+            "auto it = [&]() { return values.at(0).begin(); }();",
+        ]
+        for source in sources:
+            with self.subTest(source=source):
+                (self.root / "modern.cpp").write_text(source + "\n")
+                result = self.audit()
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_concept_constrained_auto_is_audited(self):
+        disallowed = [
+            "std::integral auto x = compute();",
+            "MyConcept<int> auto y = compute();",
+        ]
+        for source in disallowed:
+            with self.subTest(source=source):
+                (self.root / "concept.cpp").write_text(source + "\n")
+                result = self.audit()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("concept.cpp:1", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

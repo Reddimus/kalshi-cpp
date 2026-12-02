@@ -75,6 +75,21 @@ using Frame = std::variant<std::monostate, WsMessage, SubscribedFrame, Unsubscri
 /// Parses a data frame, for tests and benchmarks.
 [[nodiscard]] std::optional<WsMessage> parse_message(const std::string& json);
 
+/// Parsed lists from an update_subscription `ok` reply, together with whether
+/// the server explicitly included each key (distinguishing an explicit `[]`
+/// from a key omitted by `skip_ticker_ack`).
+struct ParsedUpdated {
+	ws::Updated updated;
+	bool has_market_tickers{false};
+	bool has_market_ids{false};
+	bool has_index_ids{false};
+	bool has_underlying_tickers{false};
+	bool has_match_ids{false};
+};
+
+/// Reads the lists in an update_subscription `ok` reply with presence flags.
+[[nodiscard]] ParsedUpdated parse_updated_fields(const std::string& msg);
+
 /// Reads the lists in an update_subscription `ok` reply. A reply without a
 /// readable `msg` gives empty lists, not an error.
 [[nodiscard]] ws::Updated parse_updated(const std::string& msg);

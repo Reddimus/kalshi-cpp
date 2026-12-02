@@ -6,6 +6,9 @@
 
 #include <glaze/core/feature_test.hpp>
 #include <glaze/glaze.hpp>
+#include <string>
+#include <string_view>
+#include <type_traits>
 
 // Another project may have declared an older Glaze through FetchContent first.
 #if !defined(glaze_v8_3_0_tuple)
@@ -20,6 +23,37 @@ struct JsonReadOptions : glz::opts {
 };
 
 inline constexpr JsonReadOptions kJsonReadOptions{{.error_on_unknown_keys = false}};
+
+/// Parses a JSON string into an enum without allocating when the string is
+/// unescaped, falling back to Glaze's std::string reader for escapes or control
+/// bytes so JSON validation matches it exactly.
+template <auto Opts, typename Enum, typename Parser>
+inline void parse_enum_string(Enum& value, Parser&& parser, auto&& ctx, auto&& it, auto&& end) {
+	using Iterator = std::decay_t<decltype(it)>;
+	const Iterator saved = it;
+	std::string_view raw{};
+	glz::parse<glz::JSON>::op<Opts>(raw, ctx, it, end);
+	if (bool(ctx.error)) {
+		return;
+	}
+	bool needs_unescape = false;
+	for (const char ch : raw) {
+		if (ch == '\\' || static_cast<unsigned char>(ch) < 0x20U) {
+			needs_unescape = true;
+			break;
+		}
+	}
+	if (!needs_unescape) {
+		value = parser(raw);
+		return;
+	}
+	it = saved;
+	std::string unescaped{};
+	glz::parse<glz::JSON>::op<Opts>(unescaped, ctx, it, end);
+	if (!bool(ctx.error)) {
+		value = parser(unescaped);
+	}
+}
 
 } // namespace kalshi::detail
 

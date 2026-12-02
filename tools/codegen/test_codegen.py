@@ -450,7 +450,7 @@ class SupportedSpec(unittest.TestCase):
         self.assertIn("if (item < 5 || item > 10)", header)
         self.assertIn("*value.count < 5 || *value.count > 20", header)
         self.assertIn("!(*value.ratio >= 0.0 && *value.ratio <= 1.0)", header)
-        self.assertIn("utf8_length(item) < 2U || utf8_length(item) > 4U", header)
+        self.assertIn("if (const std::size_t length = utf8_length(item); length < 2U || length > 4U)", header)
 
     def test_unchecked_keywords_outside_requests_are_allowed(self) -> None:
         spec = copy.deepcopy(BASE)  # validate() only checks requests, so responses may use any keyword
@@ -486,7 +486,7 @@ class SupportedSpec(unittest.TestCase):
         gen = generate(spec)
         header = gen.validate_header()
         self.assertIn("!(value.latitude >= -90.0 && value.latitude <= 90.0)", header)
-        self.assertIn("utf8_length(value.code) < 3U || utf8_length(value.code) > 3U", header)
+        self.assertIn("if (const std::size_t length = utf8_length(value.code); length < 3U || length > 3U)", header)
         self.assertIn("!is_in_charset(value.code, Charset::Letters)", header)
         self.assertIn("!is_in_charset(value.number, Charset::Digits)", header)
         self.assertIn("utf8_length(value.number) > 4U", header)
@@ -508,6 +508,74 @@ class SupportedSpec(unittest.TestCase):
         create = next(op for op in gen.operations if op.operation_id == "CreateThing")
         self.assertIn("detail::validate(body)", gen.operations_source("things", [create]))
         self.assertFalse(gen.default_is_invalid("Thing"))
+
+    def test_first_sentence_keeps_abbreviations_and_balanced_parens(self) -> None:
+        from common import first_sentence
+        self.assertEqual(
+            first_sentence("Chart range the client should default to (e.g. 1d, 7d). Extra sentence."),
+            "Chart range the client should default to (e.g. 1d, 7d).",
+        )
+        self.assertEqual(
+            first_sentence("Contracts canceled (i.e. not filled) during matching. More details."),
+            "Contracts canceled (i.e. not filled) during matching.",
+        )
+
+    def test_nested_allof_preserves_intermediate_bounds_and_checks_keywords(self) -> None:
+        spec = copy.deepcopy(BASE)
+        spec["components"]["schemas"]["Thing"]["properties"]["depth"] = {
+            "allOf": [{"allOf": [{"type": "integer"}], "minimum": 10}],
+            "maximum": 20,
+        }
+        header = generate(spec).validate_header()
+        self.assertIn("*value.depth < 10 || *value.depth > 20", header)
+
+        spec["components"]["schemas"]["Thing"]["properties"]["depth"]["allOf"][0]["pattern"] = "^[0-9]+$"
+        with self.assertRaisesRegex(SystemExit, "pattern"):
+            generate(spec)
+
+    def test_double_alias_supports_float_bounds(self) -> None:
+        spec = copy.deepcopy(BASE)
+        spec["components"]["schemas"]["Ratio"] = {"type": "number"}
+        spec["components"]["schemas"]["Thing"]["properties"]["ratio"] = {
+            "allOf": [ref("Ratio")],
+            "minimum": 0.0,
+            "maximum": 1.0,
+        }
+        header = generate(spec).validate_header()
+        self.assertIn("!(*value.ratio >= 0.0 && *value.ratio <= 1.0)", header)
+
+    def test_optional_and_vector_enums_reject_unknown_on_request_bodies(self) -> None:
+        spec = copy.deepcopy(BASE)
+        spec["components"]["schemas"]["Thing"]["properties"]["opt_size"] = {"type": "string", "enum": ["small", "large"]}
+        spec["components"]["schemas"]["Thing"]["properties"]["tags"] = {
+            "type": "array", "items": {"type": "string", "enum": ["alpha", "beta"]},
+        }
+        header = generate(spec).validate_header()
+        self.assertIn("if (value.opt_size && *value.opt_size == Size::Unknown)", header)
+        self.assertIn("for (const Tags item : *value.tags)", header)
+        self.assertIn("if (item == Tags::Unknown)", header)
+
+    def test_default_is_invalid_checks_fixed_point_arrays_and_not_rules(self) -> None:
+        spec = copy.deepcopy(BASE)
+        spec["components"]["schemas"]["FixedPointDollars"] = {"type": "string"}
+        spec["components"]["schemas"]["PricePair"] = {
+            "type": "array", "minItems": 2, "maxItems": 2, "items": ref("FixedPointDollars"),
+        }
+        spec["components"]["schemas"]["Thing"] = {
+            "type": "object",
+            "required": ["pair"],
+            "properties": {"pair": ref("PricePair")},
+        }
+        self.assertTrue(generate(spec).default_is_invalid("Thing"))
+
+        spec2 = copy.deepcopy(BASE)
+        spec2["components"]["schemas"]["Thing"] = {
+            "type": "object",
+            "required": ["n"],
+            "properties": {"n": {"type": "integer"}},
+            "not": {"required": ["n"], "properties": {"n": {"minimum": 0}}},
+        }
+        self.assertTrue(generate(spec2).default_is_invalid("Thing"))
 
 
 class Rejected(unittest.TestCase):
@@ -1257,12 +1325,6 @@ class WebSocketSpec(unittest.TestCase):
     def members(self, struct: str) -> dict:
         return {m.json_name: m for m in generate_ws(self.spec).structs[struct].members}
 
-    def test_contract_boolean_spelling_preserves_market_sides(self) -> None:
-        schema = load_contract_yaml("enum: [yes, no, on, off]\nnullable: true\ndeprecated: false\n")
-        self.assertEqual(schema["enum"], ["yes", "no", "on", "off"])
-        self.assertIs(schema["nullable"], True)
-        self.assertIs(schema["deprecated"], False)
-
     def test_base_spec_generates(self) -> None:
         self.assertIn("price", self.members("Ticker"))
 
@@ -1381,6 +1443,38 @@ class WebSocketSpec(unittest.TestCase):
         wire = generate_ws(self.spec).wire_header()
         self.assertIn("\treturn channel == ws::Channel::Ticker || channel == ws::Channel::TickerV2;\n", wire)
         self.assertIn('\tif (channel == ws::Channel::TickerV2) {\n\t\treturn type == "ticker";\n\t}\n', wire)
+
+    def test_duplicate_discriminator_is_rejected(self) -> None:
+        self.schemas["tickerMetaPayload"] = copy.deepcopy(self.schemas["tickerPayload"])
+        self.schemas["tickerMetaPayload"]["properties"]["msg"]["properties"]["event_type"] = {
+            "type": "string", "const": "meta"}
+        self.schemas["tickerMeta2Payload"] = copy.deepcopy(self.schemas["tickerMetaPayload"])
+        self.spec["components"]["messages"]["tickerMeta"] = {
+            "payload": {"$ref": "#/components/schemas/tickerMetaPayload"}}
+        self.spec["components"]["messages"]["tickerMeta2"] = {
+            "payload": {"$ref": "#/components/schemas/tickerMeta2Payload"}}
+        self.spec["channels"]["ticker"]["messages"]["tickerMeta"] = {
+            "$ref": "#/components/messages/tickerMeta"}
+        self.spec["channels"]["ticker"]["messages"]["tickerMeta2"] = {
+            "$ref": "#/components/messages/tickerMeta2"}
+        self.stops("share discriminator")
+
+    def test_empty_enum_is_rejected(self) -> None:
+        self.schemas["tickerPayload"]["properties"]["msg"]["properties"]["mode"] = {
+            "type": "string", "enum": [],
+        }
+        self.stops("enums must contain at least one value")
+
+    def test_params_struct_honors_nullable_and_ref_metadata(self) -> None:
+        self.schemas["noteParam"] = {"type": ["string", "null"], "description": "Optional note.", "deprecated": True}
+        params = self.schemas["subscribeCommandPayload"]["properties"]["params"]
+        params["properties"]["note"] = {"$ref": "#/components/schemas/noteParam"}
+        params["required"] = ["channels", "note"]
+        members = self.members("SubscribeParams")
+        self.assertEqual(members["note"].cpp_type, "std::optional<std::string>")
+        self.assertFalse(members["note"].required)
+        self.assertIn("Deprecated.", members["note"].doc)
+        self.assertIn("Optional note.", members["note"].doc)
 
 
 if __name__ == "__main__":

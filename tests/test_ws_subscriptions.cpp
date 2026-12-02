@@ -960,8 +960,9 @@ TEST(WsSubscriptions, EmptyListIdsAreRejected) {
 	}
 	EXPECT_TRUE(frames.empty());
 
-	ASSERT_TRUE(registry.subscribe(Channel::PythValue, {.underlying_tickers = {"Metal.XAU/USD"}},
-								   true, frames));
+	SubscriptionRegistry fresh_pyth;
+	ASSERT_TRUE(fresh_pyth.subscribe(Channel::PythValue, {.underlying_tickers = {"Metal.XAU/USD"}},
+									 true, frames));
 	ASSERT_TRUE(registry.update(
 		scores, {.action = UpdateAction::SubscribeMatches, .match_ids = {"m1"}}, true, frames));
 	EXPECT_EQ(frames.size(), 2U);
@@ -983,17 +984,20 @@ TEST(WsSubscriptions, ShardParametersFollowTheSpecsBounds) {
 	}
 	EXPECT_TRUE(frames.empty());
 
-	ASSERT_TRUE(registry.subscribe(Channel::Communications, {.shard_factor = 4, .shard_key = 3},
-								   true, frames));
-	ASSERT_TRUE(registry.subscribe(Channel::Communications, {.shard_factor = 100}, true, frames));
-	ASSERT_TRUE(registry.subscribe(Channel::Communications, {.shard_factor = 1, .shard_key = 0},
-								   true, frames));
+	for (const kalshi::ws::SubscribeParams& params : {
+			 kalshi::ws::SubscribeParams{.shard_factor = 4, .shard_key = 3},
+			 kalshi::ws::SubscribeParams{.shard_factor = 100},
+			 kalshi::ws::SubscribeParams{.shard_factor = 1, .shard_key = 0},
+		 }) {
+		SubscriptionRegistry one;
+		ASSERT_TRUE(one.subscribe(Channel::Communications, params, true, frames));
+	}
 	EXPECT_EQ(
 		frames,
 		(std::vector<std::string>{
 			R"({"id":2,"cmd":"subscribe","params":{"channels":["communications"],"shard_factor":4,"shard_key":3}})",
-			R"({"id":4,"cmd":"subscribe","params":{"channels":["communications"],"shard_factor":100}})",
-			R"({"id":6,"cmd":"subscribe","params":{"channels":["communications"],"shard_factor":1,"shard_key":0}})"}));
+			R"({"id":2,"cmd":"subscribe","params":{"channels":["communications"],"shard_factor":100}})",
+			R"({"id":2,"cmd":"subscribe","params":{"channels":["communications"],"shard_factor":1,"shard_key":0}})"}));
 }
 
 TEST(WsSubscriptions, UpdatesRejectContradictorySelectors) {
@@ -1027,79 +1031,88 @@ TEST(WsSubscriptions, UpdatesRejectContradictorySelectors) {
 // A subscription keeps the selector it was created with, so a resubscribe
 // never names markets both by ticker and by ID.
 TEST(WsSubscriptions, UpdatesKeepTheSubscriptionsSelectorKind) {
-	SubscriptionRegistry registry;
+	SubscriptionRegistry ticker_registry;
+	SubscriptionRegistry id_registry;
+	SubscriptionRegistry later_registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription by_ticker =
-		registry.subscribe(Channel::Ticker, {.market_tickers = {"A"}}, true, frames).value();
+		ticker_registry.subscribe(Channel::Ticker, {.market_tickers = {"A"}}, true, frames).value();
 	const kalshi::ws::Subscription by_id =
-		registry.subscribe(Channel::Ticker, {.market_id = "uuid-1"}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 4});
-	registry.on_subscribed({4, "ticker", 5});
+		id_registry.subscribe(Channel::Ticker, {.market_id = "uuid-1"}, true, frames).value();
+	ticker_registry.on_subscribed({2, "ticker", 4});
+	id_registry.on_subscribed({2, "ticker", 5});
 	frames.clear();
-	expect_invalid(registry.update(
+	expect_invalid(ticker_registry.update(
 		by_ticker, {.market_ids = {"uuid-2"}, .action = UpdateAction::AddMarkets}, true, frames));
-	expect_invalid(registry.update(
+	expect_invalid(id_registry.update(
 		by_id, {.market_ticker = "B", .action = UpdateAction::AddMarkets}, true, frames));
 	EXPECT_TRUE(frames.empty());
-	ASSERT_TRUE(registry.update(
+	ASSERT_TRUE(id_registry.update(
 		by_id, {.market_ids = {"uuid-2"}, .action = UpdateAction::AddMarkets}, true, frames));
-	registry.on_ok({5, 5});
+	id_registry.on_ok({3, 5});
 
 	// An unfiltered subscription not yet sent takes its selector from its first markets.
 	const kalshi::ws::Subscription later =
-		registry.subscribe(Channel::Ticker, {}, false, frames).value();
-	ASSERT_TRUE(registry.update(
+		later_registry.subscribe(Channel::Ticker, {}, false, frames).value();
+	ASSERT_TRUE(later_registry.update(
 		later, {.market_ids = {"uuid-3"}, .action = UpdateAction::AddMarkets}, false, frames));
-	expect_invalid(registry.update(
+	expect_invalid(later_registry.update(
 		later, {.market_tickers = {"C"}, .action = UpdateAction::AddMarkets}, false, frames));
 
 	frames.clear();
-	registry.on_disconnected();
-	registry.on_connected(frames);
+	ticker_registry.on_disconnected();
+	ticker_registry.on_connected(frames);
+	id_registry.on_disconnected();
+	id_registry.on_connected(frames);
+	later_registry.on_disconnected();
+	later_registry.on_connected(frames);
 	EXPECT_EQ(
 		frames,
 		(std::vector<std::string>{
-			R"({"id":7,"cmd":"subscribe","params":{"channels":["ticker"],"market_tickers":["A"]}})",
-			R"({"id":8,"cmd":"subscribe","params":{"channels":["ticker"],"market_ids":["uuid-1","uuid-2"]}})",
-			R"({"id":9,"cmd":"subscribe","params":{"channels":["ticker"],"market_ids":["uuid-3"]}})"}));
+			R"({"id":3,"cmd":"subscribe","params":{"channels":["ticker"],"market_tickers":["A"]}})",
+			R"({"id":4,"cmd":"subscribe","params":{"channels":["ticker"],"market_ids":["uuid-1","uuid-2"]}})",
+			R"({"id":2,"cmd":"subscribe","params":{"channels":["ticker"],"market_ids":["uuid-3"]}})"}));
 }
 
 // An `ok` reply may list markets both by ticker and by ID. Only the list in
 // the subscription's own selector replaces its markets.
 TEST(WsSubscriptions, UpdateRepliesReplaceOnlyTheSubscriptionsSelectorKind) {
-	SubscriptionRegistry registry;
+	SubscriptionRegistry ticker_registry;
+	SubscriptionRegistry id_registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription by_ticker =
-		registry.subscribe(Channel::Ticker, {.market_tickers = {"A"}}, true, frames).value();
+		ticker_registry.subscribe(Channel::Ticker, {.market_tickers = {"A"}}, true, frames).value();
 	const kalshi::ws::Subscription by_id =
-		registry.subscribe(Channel::Ticker, {.market_ids = {"uuid-1"}}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 4});
-	registry.on_subscribed({4, "ticker", 5});
-	ASSERT_TRUE(registry.update(
+		id_registry.subscribe(Channel::Ticker, {.market_ids = {"uuid-1"}}, true, frames).value();
+	ticker_registry.on_subscribed({2, "ticker", 4});
+	id_registry.on_subscribed({2, "ticker", 5});
+	ASSERT_TRUE(ticker_registry.update(
 		by_ticker, {.market_tickers = {"B"}, .action = UpdateAction::AddMarkets}, true, frames));
-	ASSERT_TRUE(registry.update(
+	ASSERT_TRUE(id_registry.update(
 		by_id, {.market_ids = {"uuid-2"}, .action = UpdateAction::AddMarkets}, true, frames));
-	ASSERT_TRUE(registry.update(
+	ASSERT_TRUE(id_registry.update(
 		by_id, {.market_ids = {"uuid-3"}, .action = UpdateAction::AddMarkets}, true, frames));
 
-	const Reaction both = registry.on_ok(
-		{5, 4, std::nullopt, R"({"market_tickers":["A","B"],"market_ids":["uuid-a","uuid-b"]})"});
+	const Reaction both = ticker_registry.on_ok(
+		{3, 4, std::nullopt, R"({"market_tickers":["A","B"],"market_ids":["uuid-a","uuid-b"]})"});
 	ASSERT_TRUE(both.message.has_value());
 	EXPECT_EQ(std::get<kalshi::ws::Updated>(*both.message).market_ids,
 			  (std::vector<std::string>{"uuid-a", "uuid-b"})); // reported as sent
-	registry.on_ok({6, 5, std::nullopt, R"({"market_tickers":["X","Y"]})"});
-	registry.on_ok(
-		{7, 5, std::nullopt,
+	id_registry.on_ok({3, 5, std::nullopt, R"({"market_tickers":["X","Y"]})"});
+	id_registry.on_ok(
+		{4, 5, std::nullopt,
 		 R"({"market_tickers":["X","Y","Z"],"market_ids":["uuid-1","uuid-2","uuid-3"]})"});
 
 	frames.clear();
-	registry.on_disconnected();
-	registry.on_connected(frames);
+	ticker_registry.on_disconnected();
+	ticker_registry.on_connected(frames);
+	id_registry.on_disconnected();
+	id_registry.on_connected(frames);
 	EXPECT_EQ(
 		frames,
 		(std::vector<std::string>{
-			R"({"id":8,"cmd":"subscribe","params":{"channels":["ticker"],"market_tickers":["A","B"]}})",
-			R"({"id":9,"cmd":"subscribe","params":{"channels":["ticker"],"market_ids":["uuid-1","uuid-2","uuid-3"]}})"}));
+			R"({"id":4,"cmd":"subscribe","params":{"channels":["ticker"],"market_tickers":["A","B"]}})",
+			R"({"id":5,"cmd":"subscribe","params":{"channels":["ticker"],"market_ids":["uuid-1","uuid-2","uuid-3"]}})"}));
 }
 
 // The server's subscriptions end with the connection, so an update it had not
@@ -1396,10 +1409,10 @@ TEST(WsSubscriptions, SidCollisionReportsErrorAndKeepsExistingOwner) {
 	const kalshi::ws::Subscription a =
 		registry.subscribe(Channel::Ticker, {.market_ticker = "A"}, true, frames).value();
 	const kalshi::ws::Subscription b =
-		registry.subscribe(Channel::Ticker, {.market_ticker = "B"}, true, frames).value();
+		registry.subscribe(Channel::Trade, {.market_ticker = "B"}, true, frames).value();
 	ASSERT_TRUE(registry.on_subscribed({2, "ticker", 4}).message.has_value());
 
-	const Reaction collision = registry.on_subscribed({4, "ticker", 4});
+	const Reaction collision = registry.on_subscribed({4, "trade", 4});
 	EXPECT_FALSE(collision.message.has_value());
 	ASSERT_TRUE(collision.error.has_value());
 	EXPECT_EQ(collision.error->subscription, b);
@@ -2038,4 +2051,79 @@ TEST(WsSubscriptions, MalformedConfirmationNamesTheSubscriptionItAnswers) {
 	// The subscribe still waits for its confirmation.
 	const Reaction confirmed = registry.on_subscribed({command, "ticker", 6});
 	ASSERT_TRUE(confirmed.message.has_value());
+}
+
+TEST(WsSubscriptions, RejectsDuplicateSubscribeOnEveryChannelAndUnknownUserFilter) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::Result<kalshi::ws::Subscription> ticker =
+		registry.subscribe(Channel::Ticker, {.market_ticker = "KXA"}, true, frames);
+	ASSERT_TRUE(ticker.has_value());
+	frames.clear();
+	const kalshi::Result<kalshi::ws::Subscription> duplicate =
+		registry.subscribe(Channel::Ticker, {.market_ticker = "KXB"}, true, frames);
+	ASSERT_FALSE(duplicate.has_value());
+	EXPECT_EQ(duplicate.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_TRUE(frames.empty());
+
+	// Unknown user_filter is rejected instead of serializing "".
+	const kalshi::Result<kalshi::ws::Subscription> bad_filter = registry.subscribe(
+		Channel::Communications, {.user_filter = kalshi::ws::UserFilter::Unknown}, true, frames);
+	ASSERT_FALSE(bad_filter.has_value());
+	EXPECT_EQ(bad_filter.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_TRUE(frames.empty());
+}
+
+TEST(WsSubscriptions, ExplicitEmptyOkListClearsServerPrunedMarkets) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription book =
+		registry.subscribe(Channel::OrderbookDelta, {.market_tickers = {"M1", "M2"}}, true, frames)
+			.value();
+	registry.on_subscribed({id_of(frames.back()), "orderbook_delta", 5});
+	frames.clear();
+
+	// M1 was pruned on the server; deleting M2 returns explicit [].
+	ASSERT_TRUE(registry.update(
+		book, {.market_tickers = {"M2"}, .action = UpdateAction::DeleteMarkets}, true, frames));
+	const std::int64_t cmd = id_of(frames.back());
+	registry.on_ok({cmd, 5, std::nullopt, R"({"market_tickers":[]})"});
+
+	// Reconnecting should not resubscribe to determined M1.
+	frames.clear();
+	registry.on_disconnected();
+	registry.on_connected(frames);
+	EXPECT_TRUE(frames.empty());
+
+	// Requesting a snapshot while connected with no active markets fails locally.
+	const kalshi::Result<void> snap = registry.update(
+		book, {.market_tickers = {"M1"}, .action = UpdateAction::GetSnapshot}, true, frames);
+	ASSERT_FALSE(snap.has_value());
+	EXPECT_EQ(snap.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_TRUE(frames.empty());
+}
+
+TEST(WsSubscriptions, PreConnectListQueryRunsAfterConfirmationAndUnsentDeleteLeavesSelectorFree) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription pyth =
+		registry.subscribe(Channel::PythValue, {}, false, frames).value();
+	ASSERT_TRUE(registry.update(pyth, {.action = UpdateAction::UnderlyingList}, false, frames));
+	registry.on_connected(frames);
+	ASSERT_EQ(frames.size(), 1U);
+	const Reaction ack = registry.on_subscribed({id_of(frames.back()), "pyth_value", 9});
+	ASSERT_EQ(ack.frames.size(), 1U);
+	EXPECT_NE(ack.frames[0].find(R"("action":"underlying_list")"), std::string::npos)
+		<< ack.frames[0];
+
+	// Deleting a ticker from an unfiltered unsent Ticker subscription does not lock its selector.
+	SubscriptionRegistry ticker_reg;
+	std::vector<std::string> ticker_frames;
+	const kalshi::ws::Subscription ticker =
+		ticker_reg.subscribe(Channel::Ticker, {}, false, ticker_frames).value();
+	ASSERT_TRUE(ticker_reg.update(ticker,
+								  {.market_ticker = "M1", .action = UpdateAction::DeleteMarkets},
+								  false, ticker_frames));
+	ASSERT_TRUE(ticker_reg.update(
+		ticker, {.market_id = "uuid-1", .action = UpdateAction::AddMarkets}, false, ticker_frames));
 }

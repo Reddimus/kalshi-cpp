@@ -165,6 +165,7 @@ class WsGenerator:
             if len(group) == 1:
                 continue
             defaults = []
+            seen_const: set[tuple[str, object]] = set()
             for message in group:
                 payload = self.schemas[ref_name(self.message_specs[message.key]["payload"]["$ref"])]
                 props = self.message_body(message.key, payload)["properties"]
@@ -172,6 +173,10 @@ class WsGenerator:
                 message.discriminator = const
                 if const is None:
                     defaults.append(message)
+                else:
+                    if const in seen_const:
+                        raise SystemExit(f"messages of type {type_value} share discriminator {const!r}")
+                    seen_const.add(const)
             if len(defaults) != 1:
                 # Without exactly one default, a new discriminator value would have
                 # nowhere to go and every such frame would fail to parse.
@@ -253,6 +258,8 @@ class WsGenerator:
         return "std::string", "string", "", nullable, ""
 
     def enum_for(self, values: list[str | int], schema_name: str | None, context: str, prop: str, doc: str) -> str:
+        if not values:
+            raise SystemExit(f"{context}: enums must contain at least one value")
         if not (all(isinstance(v, str) for v in values) or all(type(v) is int and 0 <= v <= 9223372036854775807 for v in values)):
             raise SystemExit(f"{context}: enums must contain strings or nonnegative int64 values; found {values}")
         known = frozenset(v for v in values if v != UNKNOWN_VALUE)
@@ -346,13 +353,14 @@ class WsGenerator:
         for key, prop in props.items():
             check_identifier(name, key)
             context = "UpdateAction" if name == "UpdateSubscriptionParams" and key == "action" else name + pascal(key)
-            cpp, kind, element, _, nested = self._type_of(prop, context, "" if key == "action" else key)
-            plain = key in required
-            if kind == "vector":
+            cpp, kind, element, nullable, nested = self._type_of(prop, context, "" if key == "action" else key)
+            plain = key in required and not nullable
+            if kind == "vector" and not nullable:
                 plain = True  # an empty list means "not set" and is left out
+            _, resolved_prop = self.resolve(prop, context)
             struct.members.append(Member(json_name=key, cpp_type=cpp if plain else f"std::optional<{cpp}>",
-                                         doc=mark_deprecated(prop.get("description", ""),
-                                                             bool(prop.get("deprecated"))),
+                                         doc=mark_deprecated(prop.get("description") or resolved_prop.get("description", ""),
+                                                             bool(prop.get("deprecated") or resolved_prop.get("deprecated"))),
                                          required=plain, base_kind=kind,
                                          element=element, nested_element=nested))
         return struct
@@ -391,7 +399,7 @@ class WsGenerator:
                 cpp = self.qualified(m.cpp_type)
                 if m.base_kind == "vector":
                     cpp = f"std::optional<{cpp}>"  # Kalshi rejects empty lists
-                init = "{}" if m.required and m.base_kind in ("scalar", "enum") else ""
+                init = "{}" if m.required and m.base_kind in ("scalar", "enum", "container") else ""
                 out.append(f"\t{cpp} {m.json_name}{init};\n")
             out.append("};\n\n")
             out.append(f"inline {wire} to_wire({extra_type} {extra}, const ws::{struct.name}& params) {{\n"
@@ -402,15 +410,18 @@ class WsGenerator:
                 else:
                     out.append(f"\twire.{m.json_name} = params.{m.json_name};\n")
             out.append("\treturn wire;\n}\n\n")
-        out.append("/// Parses a data frame whose envelope `type` is `type`.\n"
-                   "inline std::optional<WsMessage> parse_data_frame(std::string_view type, const std::string& json) {\n")
+        out.append("/// Parses a data frame whose envelope `type` is `type`. Sets `*known_type`\n"
+                   "/// when `type` is a known data frame type, even if parsing fails.\n"
+                   "inline std::optional<WsMessage> parse_data_frame(std::string_view type, const std::string& json,\n"
+                   "                                                 bool* known_type = nullptr) {\n")
         emitted: set[str] = set()
         for message in self.messages:
             if message.type in emitted:
                 continue
             group = [m for m in self.messages if m.type == message.type]
             emitted.add(message.type)
-            out.append(f'\tif (type == "{message.type}") {{\n')
+            out.append(f'\tif (type == "{message.type}") {{\n'
+                       "\t\tif (known_type != nullptr) {\n\t\t\t*known_type = true;\n\t\t}\n")
             if len(group) == 1:
                 req_seq = "true" if message.requires_seq else "false"
                 out.append(f"\t\treturn read_update<ws::{message.struct}, {req_seq}>(json);\n\t}}\n")
@@ -522,12 +533,14 @@ class WsGenerator:
                f"Covers Kalshi's AsyncAPI {version} document (`spec/asyncapi.yaml`).\n",
                "Subscribe with `WebSocketClient::subscribe(ws::Channel::..., params)`; each message\n"
                "arrives in `on_message` as `ws::Update<T>`.\n\n"
-               "Keep one `OrderbookDelta` handle per client. Use `add_markets` to extend it.\n"
-               "A second `subscribe` returns `InvalidRequest` while an orderbook handle remains\n"
-               "registered. Unsubscribing removes an unsent handle immediately; a rejected\n"
-               "subscribe also removes its handle. Otherwise, wait for `Unsubscribed` or\n"
-               "disconnect before replacing it. Updates are rejected while unsubscribe is\n"
-               "pending; if the server rejects unsubscribe, retry the update on the same handle.\n"
+               "Keep one handle per channel on a client; Kalshi allows at most one subscription\n"
+               "per channel on a connection. Use `update_subscription` or `add_markets` to\n"
+               "extend it. A second `subscribe` on the same channel returns `InvalidRequest`\n"
+               "while the first handle remains registered. Unsubscribing removes an unsent\n"
+               "handle immediately; a rejected subscribe also removes its handle. Otherwise,\n"
+               "wait for `Unsubscribed` or disconnect before replacing it. Updates are rejected\n"
+               "while unsubscribe is pending; if the server rejects unsubscribe, retry the\n"
+               "update on the same handle.\n"
                "Terminal channel errors 10 and 25 also remove the handle; subscribe again\n"
                "from `on_error` when ready to resume.\n"
                "`market_id` and `market_ids` select markets only on `Ticker`; other channels\n"
@@ -543,7 +556,6 @@ class WsGenerator:
                "reported and leaves the subscription in place. Snapshot requests are not.\n"
                "Set `update_interval_ms` to `V0`, `V100`, or `V1000`, or omit it for zero milliseconds.\n\n",
                "| Channel | `ws::Channel` | Messages |\n| --- | --- | --- |\n"]
-        from common import enumerator
         for channel in self.channels:
             types = ", ".join(f"`ws::{m.struct}`" for m in self.messages if channel in m.channels)
             out.append(f"| `{channel}` | `{enumerator(channel)}` | {types} |\n")

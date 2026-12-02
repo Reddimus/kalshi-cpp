@@ -417,105 +417,206 @@ inline UpdateSubscriptionWire to_wire(std::int64_t sid,
 	return wire;
 }
 
-/// Parses a data frame whose envelope `type` is `type`.
-inline std::optional<WsMessage> parse_data_frame(std::string_view type, const std::string& json) {
+/// Parses a data frame whose envelope `type` is `type`. Sets `*known_type`
+/// when `type` is a known data frame type, even if parsing fails.
+inline std::optional<WsMessage> parse_data_frame(std::string_view type, const std::string& json,
+												 bool* known_type = nullptr) {
 	if (type == "orderbook_snapshot") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::OrderbookSnapshot, true>(json);
 	}
 	if (type == "orderbook_delta") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::OrderbookDelta, true>(json);
 	}
 	if (type == "ticker") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::Ticker, false>(json);
 	}
 	if (type == "trade") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::Trade, true>(json);
 	}
 	if (type == "fill") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::Fill, false>(json);
 	}
 	if (type == "market_position") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::MarketPosition, false>(json);
 	}
 	if (type == "event_lifecycle") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::EventLifecycle, true>(json);
 	}
 	if (type == "event_fee_update") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::EventFeeUpdate, true>(json);
 	}
 	if (type == "multivariate_market_lifecycle") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::MultivariateMarketLifecycle, true>(json);
 	}
 	if (type == "cover_market_lifecycle") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::CoverMarketLifecycle, true>(json);
 	}
 	if (type == "rfq_created") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::RfqCreated, true>(json);
 	}
 	if (type == "rfq_deleted") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::RfqDeleted, true>(json);
 	}
 	if (type == "quote_created") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::QuoteCreated, true>(json);
 	}
 	if (type == "quote_accepted") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::QuoteAccepted, true>(json);
 	}
 	if (type == "quote_executed") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::QuoteExecuted, true>(json);
 	}
 	if (type == "rfq_batch_created") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::RfqBatchCreated, true>(json);
 	}
 	if (type == "rfq_batch_deleted") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::RfqBatchDeleted, true>(json);
 	}
 	if (type == "batch_quote_created") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::BatchQuoteCreated, true>(json);
 	}
 	if (type == "rfq_batch_best_quotes") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::RfqBatchBestQuotes, true>(json);
 	}
 	if (type == "batch_quote_accepted") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::BatchQuoteAccepted, true>(json);
 	}
 	if (type == "rfq_batch_executed") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::RfqBatchExecuted, true>(json);
 	}
 	if (type == "batch_quote_executed") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::BatchQuoteExecuted, true>(json);
 	}
 	if (type == "order_group_updates") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::OrderGroupUpdates, true>(json);
 	}
 	if (type == "user_order") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::UserOrder, false>(json);
 	}
 	if (type == "ebattle_scores") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::EbattleScores, true>(json);
 	}
 	if (type == "ebattle_scores_matchlist") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::EbattleScoresMatchlist, true>(json);
 	}
 	if (type == "cfbenchmarks_value") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::CfbenchmarksValue, true>(json);
 	}
 	if (type == "cfbenchmarks_value_indexlist") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::CfbenchmarksIndexList, true>(json);
 	}
 	if (type == "cfbenchmarks_value_5hz") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::CfbenchmarksValue5Hz, true>(json);
 	}
 	if (type == "cfbenchmarks_value_5hz_indexlist") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::Cfbenchmarks5HzIndexList, true>(json);
 	}
 	if (type == "pyth_value") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::PythValue, true>(json);
 	}
 	if (type == "pyth_value_underlying_list") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		return read_update<ws::PythUnderlyingList, true>(json);
 	}
 	if (type == "market_lifecycle_v2") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
 		if (msg_event_type(json) == "metadata_updated") {
 			return read_update<ws::MarketMetadataUpdated, true>(json);
 		}
@@ -749,9 +850,8 @@ template <>
 struct from<JSON, kalshi::ws::Channel> {
 	template <auto Opts>
 	static void op(kalshi::ws::Channel& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_ws_channel(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_ws_channel, ctx, it,
+												end);
 	}
 };
 
@@ -768,9 +868,8 @@ template <>
 struct from<JSON, kalshi::ws::CollateralReturnType> {
 	template <auto Opts>
 	static void op(kalshi::ws::CollateralReturnType& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_ws_collateral_return_type(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_ws_collateral_return_type, ctx, it, end);
 	}
 };
 
@@ -787,9 +886,8 @@ template <>
 struct from<JSON, kalshi::ws::FeeTypeOverride> {
 	template <auto Opts>
 	static void op(kalshi::ws::FeeTypeOverride& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_ws_fee_type_override(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_ws_fee_type_override,
+												ctx, it, end);
 	}
 };
 
@@ -806,9 +904,8 @@ template <>
 struct from<JSON, kalshi::ws::LastUpdateReason> {
 	template <auto Opts>
 	static void op(kalshi::ws::LastUpdateReason& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_ws_last_update_reason(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_ws_last_update_reason,
+												ctx, it, end);
 	}
 };
 
@@ -826,9 +923,8 @@ struct from<JSON, kalshi::ws::LifecyclePriceLevelStructure> {
 	template <auto Opts>
 	static void op(kalshi::ws::LifecyclePriceLevelStructure& value, auto&& ctx, auto&& it,
 				   auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_ws_lifecycle_price_level_structure(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_ws_lifecycle_price_level_structure, ctx, it, end);
 	}
 };
 
@@ -847,9 +943,8 @@ struct from<JSON, kalshi::ws::MarketLifecycleV2EventType> {
 	template <auto Opts>
 	static void op(kalshi::ws::MarketLifecycleV2EventType& value, auto&& ctx, auto&& it,
 				   auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_ws_market_lifecycle_v2_event_type(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_ws_market_lifecycle_v2_event_type, ctx, it, end);
 	}
 };
 
@@ -868,9 +963,8 @@ struct from<JSON, kalshi::ws::MultivariateMarketLifecycleEventType> {
 	template <auto Opts>
 	static void op(kalshi::ws::MultivariateMarketLifecycleEventType& value, auto&& ctx, auto&& it,
 				   auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_ws_multivariate_market_lifecycle_event_type(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_ws_multivariate_market_lifecycle_event_type, ctx, it, end);
 	}
 };
 
@@ -888,9 +982,8 @@ template <>
 struct from<JSON, kalshi::ws::OrderAction> {
 	template <auto Opts>
 	static void op(kalshi::ws::OrderAction& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_ws_order_action(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_ws_order_action, ctx,
+												it, end);
 	}
 };
 
@@ -908,9 +1001,8 @@ struct from<JSON, kalshi::ws::OrderGroupUpdatesEventType> {
 	template <auto Opts>
 	static void op(kalshi::ws::OrderGroupUpdatesEventType& value, auto&& ctx, auto&& it,
 				   auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_ws_order_group_updates_event_type(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_ws_order_group_updates_event_type, ctx, it, end);
 	}
 };
 
@@ -928,9 +1020,8 @@ template <>
 struct from<JSON, kalshi::ws::UpdateAction> {
 	template <auto Opts>
 	static void op(kalshi::ws::UpdateAction& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_ws_update_action(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_ws_update_action, ctx,
+												it, end);
 	}
 };
 
@@ -966,9 +1057,8 @@ template <>
 struct from<JSON, kalshi::ws::UserFilter> {
 	template <auto Opts>
 	static void op(kalshi::ws::UserFilter& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_ws_user_filter(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_ws_user_filter, ctx,
+												it, end);
 	}
 };
 

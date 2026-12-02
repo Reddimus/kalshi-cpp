@@ -70,8 +70,8 @@ bool is_all_mode_reply(const std::vector<std::string>& items) noexcept {
 }
 
 void reconcile_list(std::vector<std::string>& stored, const std::vector<std::string>& reply,
-					const std::vector<std::string>& delta, bool add) {
-	if (reply.empty()) {
+					bool has_reply, const std::vector<std::string>& delta, bool add) {
+	if (!has_reply) {
 		merge(stored, delta, std::nullopt, add);
 	} else if (is_all_mode_reply(reply)) {
 		// Servers in all-mode echo ["all"] while preserving explicit entries underneath.
@@ -291,6 +291,10 @@ Result<ws::Subscription> SubscriptionRegistry::subscribe(ws::Channel channel,
 									 0,
 									 {}});
 	}
+	if (params.user_filter && ws::to_string(*params.user_filter).empty()) {
+		return std::unexpected(
+			Error{ErrorCode::InvalidRequest, "SubscribeParams.user_filter must be known", 0, {}});
+	}
 	if (Result<void> shards = check_shards(params); !shards) {
 		return std::unexpected(std::move(shards.error()));
 	}
@@ -304,16 +308,16 @@ Result<ws::Subscription> SubscriptionRegistry::subscribe(ws::Channel channel,
 	if (!selector) {
 		return std::unexpected(std::move(selector.error()));
 	}
-	if (channel == ws::Channel::OrderbookDelta &&
-		std::any_of(entries_.begin(), entries_.end(),
-					[](const std::pair<const std::int64_t, Entry>& item) {
-						return item.second.handle.channel == ws::Channel::OrderbookDelta;
+	if (std::any_of(entries_.begin(), entries_.end(),
+					[channel](const std::pair<const std::int64_t, Entry>& item) {
+						return item.second.handle.channel == channel;
 					})) {
-		return std::unexpected(Error{ErrorCode::InvalidRequest,
-									 "An orderbook subscription already exists; use add_markets, "
-									 "or wait for unsubscribe confirmation",
-									 0,
-									 {}});
+		return std::unexpected(
+			Error{ErrorCode::InvalidRequest,
+				  "A subscription to channel " + std::string{ws::to_string(channel)} +
+					  " already exists; update it, or wait for unsubscribe confirmation",
+				  0,
+				  {}});
 	}
 	const ws::Subscription handle{next_id(), channel};
 	Entry& entry = entries_[handle.id];
@@ -392,7 +396,19 @@ Result<void> SubscriptionRegistry::update(ws::Subscription subscription,
 									 0,
 									 {}});
 	}
-	if (changes_markets && entry->selector == MarketSelector::None) {
+	if (entry->state == State::Unsent && !changes_subscription(params.action)) {
+		if (connected) {
+			return std::unexpected(invalid_request(
+				"Subscription has no active markets on the server; add markets first"));
+		}
+		if (params.action != ws::UpdateAction::GetSnapshot) {
+			entry->queued_queries.push_back(params);
+		}
+		return {};
+	}
+	if ((params.action == ws::UpdateAction::AddMarkets ||
+		 (params.action == ws::UpdateAction::DeleteMarkets && entry->filtered)) &&
+		entry->selector == MarketSelector::None) {
 		entry->selector = *selector;
 	}
 	switch (entry->state) {
@@ -464,11 +480,20 @@ std::vector<ws::Subscription> SubscriptionRegistry::on_disconnected() {
 	});
 	for (std::pair<const std::int64_t, Entry>& item : entries_) {
 		Entry& entry = item.second;
+		const bool was_sent = entry.state != State::Unsent;
 		entry.state = State::Unsent;
 		entry.sid = 0;
 		entry.last_seq.reset();
+		if (was_sent) {
+			entry.queued_queries.clear();
+		}
 		// Sent changes come before held ones, which were made later.
-		std::vector<ws::UpdateSubscriptionParams> pending = std::move(unconfirmed[item.first]);
+		std::vector<ws::UpdateSubscriptionParams> pending;
+		if (const std::map<std::int64_t, std::vector<ws::UpdateSubscriptionParams>>::iterator
+				found = unconfirmed.find(item.first);
+			found != unconfirmed.end()) {
+			pending = std::move(found->second);
+		}
 		for (ws::UpdateSubscriptionParams& params : entry.held) {
 			if (changes_subscription(params.action)) {
 				pending.push_back(std::move(params));
@@ -560,6 +585,10 @@ Reaction SubscriptionRegistry::on_subscribed(const SubscribedFrame& frame) {
 		reaction.frames.push_back(update_frame(*entry, params));
 	}
 	entry->held.clear();
+	for (const ws::UpdateSubscriptionParams& query : entry->queued_queries) {
+		reaction.frames.push_back(update_frame(*entry, query));
+	}
+	entry->queued_queries.clear();
 	reaction.message = ws::Subscribed{entry->handle, frame.sid, frame.sending_ts_ms};
 	return reaction;
 }
@@ -611,17 +640,19 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 	if (entry == nullptr) {
 		return reaction;
 	}
-	ws::Updated updated = parse_updated(frame.msg);
+	ParsedUpdated parsed = parse_updated_fields(frame.msg);
+	ws::Updated& updated = parsed.updated;
 	updated.subscription = entry->handle;
 	updated.sending_ts_ms = frame.sending_ts_ms;
 	if (command->update) {
-		// Reconcile confirmed lists from the reply where present; fall back to local
-		// merge only when the server omits them (e.g. skip_ticker_ack or empty lists).
+		// Reconcile confirmed lists from the reply whenever the server included
+		// them (even when empty, e.g. after server-pruned determined markets);
+		// fall back to local merge only when omitted (e.g. skip_ticker_ack).
 		const ws::UpdateSubscriptionParams& upd = *command->update;
-		if (entry->selector == MarketSelector::Tickers && !updated.market_tickers.empty()) {
+		if (entry->selector == MarketSelector::Tickers && parsed.has_market_tickers) {
 			entry->params.market_ticker.reset();
 			entry->params.market_tickers = updated.market_tickers;
-		} else if (entry->selector == MarketSelector::Ids && !updated.market_ids.empty()) {
+		} else if (entry->selector == MarketSelector::Ids && parsed.has_market_ids) {
 			entry->params.market_id.reset();
 			entry->params.market_ids = updated.market_ids;
 		} else if (upd.action == ws::UpdateAction::AddMarkets ||
@@ -630,18 +661,18 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 		}
 		if (upd.action == ws::UpdateAction::SubscribeIndices ||
 			upd.action == ws::UpdateAction::UnsubscribeIndices) {
-			reconcile_list(entry->params.index_ids, updated.index_ids, upd.index_ids,
-						   upd.action == ws::UpdateAction::SubscribeIndices);
+			reconcile_list(entry->params.index_ids, updated.index_ids, parsed.has_index_ids,
+						   upd.index_ids, upd.action == ws::UpdateAction::SubscribeIndices);
 		}
 		if (upd.action == ws::UpdateAction::SubscribeUnderlyings ||
 			upd.action == ws::UpdateAction::UnsubscribeUnderlyings) {
 			reconcile_list(entry->params.underlying_tickers, updated.underlying_tickers,
-						   upd.underlying_tickers,
+						   parsed.has_underlying_tickers, upd.underlying_tickers,
 						   upd.action == ws::UpdateAction::SubscribeUnderlyings);
 		}
 		if (upd.action == ws::UpdateAction::SubscribeMatches ||
 			upd.action == ws::UpdateAction::UnsubscribeMatches) {
-			reconcile_list(entry->match_ids, updated.match_ids, upd.match_ids,
+			reconcile_list(entry->match_ids, updated.match_ids, parsed.has_match_ids, upd.match_ids,
 						   upd.action == ws::UpdateAction::SubscribeMatches);
 		}
 	}

@@ -703,9 +703,7 @@ template <>
 struct from<JSON, kalshi::Action> {
 	template <auto Opts>
 	static void op(kalshi::Action& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_action(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_action, ctx, it, end);
 	}
 };
 
@@ -722,9 +720,8 @@ template <>
 struct from<JSON, kalshi::ApiKeyScope> {
 	template <auto Opts>
 	static void op(kalshi::ApiKeyScope& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_api_key_scope(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_api_key_scope, ctx, it,
+												end);
 	}
 };
 
@@ -741,9 +738,8 @@ template <>
 struct from<JSON, kalshi::ApiKeyType> {
 	template <auto Opts>
 	static void op(kalshi::ApiKeyType& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_api_key_type(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_api_key_type, ctx, it,
+												end);
 	}
 };
 
@@ -760,9 +756,8 @@ template <>
 struct from<JSON, kalshi::BookSide> {
 	template <auto Opts>
 	static void op(kalshi::BookSide& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_book_side(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_book_side, ctx, it,
+												end);
 	}
 };
 
@@ -779,9 +774,8 @@ template <>
 struct from<JSON, kalshi::ConcertCover> {
 	template <auto Opts>
 	static void op(kalshi::ConcertCover& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_concert_cover(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_concert_cover, ctx, it,
+												end);
 	}
 };
 
@@ -798,9 +792,8 @@ template <>
 struct from<JSON, kalshi::CreditHistoryStatus> {
 	template <auto Opts>
 	static void op(kalshi::CreditHistoryStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_credit_history_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_credit_history_status,
+												ctx, it, end);
 	}
 };
 
@@ -817,9 +810,8 @@ template <>
 struct from<JSON, kalshi::DepositStatus> {
 	template <auto Opts>
 	static void op(kalshi::DepositStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_deposit_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_deposit_status, ctx,
+												it, end);
 	}
 };
 
@@ -836,9 +828,8 @@ template <>
 struct from<JSON, kalshi::DepositType> {
 	template <auto Opts>
 	static void op(kalshi::DepositType& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_deposit_type(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_deposit_type, ctx, it,
+												end);
 	}
 };
 
@@ -856,9 +847,8 @@ struct from<JSON, kalshi::EventContractExitTriggerStatus> {
 	template <auto Opts>
 	static void op(kalshi::EventContractExitTriggerStatus& value, auto&& ctx, auto&& it,
 				   auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_event_contract_exit_trigger_status(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_event_contract_exit_trigger_status, ctx, it, end);
 	}
 };
 
@@ -876,9 +866,8 @@ template <>
 struct from<JSON, kalshi::ExchangeInstance> {
 	template <auto Opts>
 	static void op(kalshi::ExchangeInstance& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_exchange_instance(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_exchange_instance, ctx,
+												it, end);
 	}
 };
 
@@ -895,9 +884,8 @@ template <>
 struct from<JSON, kalshi::FeeType> {
 	template <auto Opts>
 	static void op(kalshi::FeeType& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_fee_type(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_fee_type, ctx, it,
+												end);
 	}
 };
 
@@ -914,9 +902,8 @@ template <>
 struct from<JSON, kalshi::FlightCover> {
 	template <auto Opts>
 	static void op(kalshi::FlightCover& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_flight_cover(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_flight_cover, ctx, it,
+												end);
 	}
 };
 
@@ -933,9 +920,8 @@ template <>
 struct from<JSON, kalshi::FlightDelayBasis> {
 	template <auto Opts>
 	static void op(kalshi::FlightDelayBasis& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_flight_delay_basis(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_flight_delay_basis,
+												ctx, it, end);
 	}
 };
 
@@ -952,9 +938,8 @@ template <>
 struct from<JSON, kalshi::GetEventsStatus> {
 	template <auto Opts>
 	static void op(kalshi::GetEventsStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_get_events_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_get_events_status, ctx,
+												it, end);
 	}
 };
 
@@ -972,9 +957,8 @@ struct from<JSON, kalshi::GetHistoricalMarketsMveFilter> {
 	template <auto Opts>
 	static void op(kalshi::GetHistoricalMarketsMveFilter& value, auto&& ctx, auto&& it,
 				   auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_get_historical_markets_mve_filter(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_get_historical_markets_mve_filter, ctx, it, end);
 	}
 };
 
@@ -991,9 +975,8 @@ template <>
 struct from<JSON, kalshi::GetIncentiveProgramsStatus> {
 	template <auto Opts>
 	static void op(kalshi::GetIncentiveProgramsStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_get_incentive_programs_status(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_get_incentive_programs_status, ctx, it, end);
 	}
 };
 
@@ -1010,9 +993,8 @@ template <>
 struct from<JSON, kalshi::GetIncentiveProgramsType> {
 	template <auto Opts>
 	static void op(kalshi::GetIncentiveProgramsType& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_get_incentive_programs_type(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_get_incentive_programs_type, ctx, it, end);
 	}
 };
 
@@ -1029,9 +1011,8 @@ template <>
 struct from<JSON, kalshi::GetMarketsMveFilter> {
 	template <auto Opts>
 	static void op(kalshi::GetMarketsMveFilter& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_get_markets_mve_filter(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_get_markets_mve_filter,
+												ctx, it, end);
 	}
 };
 
@@ -1048,9 +1029,8 @@ template <>
 struct from<JSON, kalshi::GetMarketsStatus> {
 	template <auto Opts>
 	static void op(kalshi::GetMarketsStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_get_markets_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_get_markets_status,
+												ctx, it, end);
 	}
 };
 
@@ -1068,9 +1048,8 @@ struct from<JSON, kalshi::GetMultivariateEventCollectionsStatus> {
 	template <auto Opts>
 	static void op(kalshi::GetMultivariateEventCollectionsStatus& value, auto&& ctx, auto&& it,
 				   auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_get_multivariate_event_collections_status(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_get_multivariate_event_collections_status, ctx, it, end);
 	}
 };
 
@@ -1088,9 +1067,8 @@ template <>
 struct from<JSON, kalshi::GetPositionsSortBy> {
 	template <auto Opts>
 	static void op(kalshi::GetPositionsSortBy& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_get_positions_sort_by(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_get_positions_sort_by,
+												ctx, it, end);
 	}
 };
 
@@ -1108,9 +1086,8 @@ struct from<JSON, kalshi::IncentiveProgramIncentiveType> {
 	template <auto Opts>
 	static void op(kalshi::IncentiveProgramIncentiveType& value, auto&& ctx, auto&& it,
 				   auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_incentive_program_incentive_type(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_incentive_program_incentive_type, ctx, it, end);
 	}
 };
 
@@ -1128,9 +1105,8 @@ struct from<JSON, kalshi::IncentiveScheduleIncentiveType> {
 	template <auto Opts>
 	static void op(kalshi::IncentiveScheduleIncentiveType& value, auto&& ctx, auto&& it,
 				   auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_incentive_schedule_incentive_type(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_incentive_schedule_incentive_type, ctx, it, end);
 	}
 };
 
@@ -1149,9 +1125,8 @@ struct from<JSON, kalshi::IntraExchangeInstanceTransferStatus> {
 	template <auto Opts>
 	static void op(kalshi::IntraExchangeInstanceTransferStatus& value, auto&& ctx, auto&& it,
 				   auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_intra_exchange_instance_transfer_status(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_intra_exchange_instance_transfer_status, ctx, it, end);
 	}
 };
 
@@ -1169,9 +1144,7 @@ template <>
 struct from<JSON, kalshi::Kind> {
 	template <auto Opts>
 	static void op(kalshi::Kind& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_kind(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_kind, ctx, it, end);
 	}
 };
 
@@ -1188,9 +1161,8 @@ template <>
 struct from<JSON, kalshi::MarketIndexStatus> {
 	template <auto Opts>
 	static void op(kalshi::MarketIndexStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_market_index_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_market_index_status,
+												ctx, it, end);
 	}
 };
 
@@ -1207,9 +1179,8 @@ template <>
 struct from<JSON, kalshi::MarketResult> {
 	template <auto Opts>
 	static void op(kalshi::MarketResult& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_market_result(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_market_result, ctx, it,
+												end);
 	}
 };
 
@@ -1226,9 +1197,8 @@ template <>
 struct from<JSON, kalshi::MarketStatus> {
 	template <auto Opts>
 	static void op(kalshi::MarketStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_market_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_market_status, ctx, it,
+												end);
 	}
 };
 
@@ -1245,9 +1215,8 @@ template <>
 struct from<JSON, kalshi::MarketType> {
 	template <auto Opts>
 	static void op(kalshi::MarketType& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_market_type(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_market_type, ctx, it,
+												end);
 	}
 };
 
@@ -1264,9 +1233,8 @@ template <>
 struct from<JSON, kalshi::OrderStatus> {
 	template <auto Opts>
 	static void op(kalshi::OrderStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_order_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_order_status, ctx, it,
+												end);
 	}
 };
 
@@ -1283,9 +1251,8 @@ template <>
 struct from<JSON, kalshi::OrderType> {
 	template <auto Opts>
 	static void op(kalshi::OrderType& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_order_type(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_order_type, ctx, it,
+												end);
 	}
 };
 
@@ -1302,9 +1269,8 @@ template <>
 struct from<JSON, kalshi::OutcomeSide> {
 	template <auto Opts>
 	static void op(kalshi::OutcomeSide& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_outcome_side(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_outcome_side, ctx, it,
+												end);
 	}
 };
 
@@ -1321,9 +1287,8 @@ template <>
 struct from<JSON, kalshi::QuoteStatus> {
 	template <auto Opts>
 	static void op(kalshi::QuoteStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_quote_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_quote_status, ctx, it,
+												end);
 	}
 };
 
@@ -1340,9 +1305,8 @@ template <>
 struct from<JSON, kalshi::RFQBatchQuoteStatus> {
 	template <auto Opts>
 	static void op(kalshi::RFQBatchQuoteStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_rfq_batch_quote_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_rfq_batch_quote_status,
+												ctx, it, end);
 	}
 };
 
@@ -1359,9 +1323,8 @@ template <>
 struct from<JSON, kalshi::RFQBatchStatus> {
 	template <auto Opts>
 	static void op(kalshi::RFQBatchStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_rfq_batch_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_rfq_batch_status, ctx,
+												it, end);
 	}
 };
 
@@ -1378,9 +1341,8 @@ template <>
 struct from<JSON, kalshi::RFQStatus> {
 	template <auto Opts>
 	static void op(kalshi::RFQStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_rfq_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_rfq_status, ctx, it,
+												end);
 	}
 };
 
@@ -1397,9 +1359,8 @@ template <>
 struct from<JSON, kalshi::RestingMarginReservation> {
 	template <auto Opts>
 	static void op(kalshi::RestingMarginReservation& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_resting_margin_reservation(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_resting_margin_reservation, ctx, it, end);
 	}
 };
 
@@ -1416,9 +1377,8 @@ template <>
 struct from<JSON, kalshi::SelfTradePreventionType> {
 	template <auto Opts>
 	static void op(kalshi::SelfTradePreventionType& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_self_trade_prevention_type(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_self_trade_prevention_type, ctx, it, end);
 	}
 };
 
@@ -1435,9 +1395,8 @@ template <>
 struct from<JSON, kalshi::SettlementBoundsType> {
 	template <auto Opts>
 	static void op(kalshi::SettlementBoundsType& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_settlement_bounds_type(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_settlement_bounds_type,
+												ctx, it, end);
 	}
 };
 
@@ -1454,9 +1413,8 @@ template <>
 struct from<JSON, kalshi::SettlementMarketResult> {
 	template <auto Opts>
 	static void op(kalshi::SettlementMarketResult& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_settlement_market_result(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_settlement_market_result, ctx, it, end);
 	}
 };
 
@@ -1473,9 +1431,8 @@ template <>
 struct from<JSON, kalshi::SettlementStatus> {
 	template <auto Opts>
 	static void op(kalshi::SettlementStatus& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_settlement_status(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_settlement_status, ctx,
+												it, end);
 	}
 };
 
@@ -1492,9 +1449,7 @@ template <>
 struct from<JSON, kalshi::Side> {
 	template <auto Opts>
 	static void op(kalshi::Side& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_side(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_side, ctx, it, end);
 	}
 };
 
@@ -1511,9 +1466,8 @@ template <>
 struct from<JSON, kalshi::StrikeType> {
 	template <auto Opts>
 	static void op(kalshi::StrikeType& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_strike_type(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_strike_type, ctx, it,
+												end);
 	}
 };
 
@@ -1530,9 +1484,8 @@ template <>
 struct from<JSON, kalshi::TimeInForce> {
 	template <auto Opts>
 	static void op(kalshi::TimeInForce& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_time_in_force(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_time_in_force, ctx, it,
+												end);
 	}
 };
 
@@ -1549,9 +1502,8 @@ template <>
 struct from<JSON, kalshi::TriggeredLeg> {
 	template <auto Opts>
 	static void op(kalshi::TriggeredLeg& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_triggered_leg(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_triggered_leg, ctx, it,
+												end);
 	}
 };
 
@@ -1568,9 +1520,7 @@ template <>
 struct from<JSON, kalshi::Unit> {
 	template <auto Opts>
 	static void op(kalshi::Unit& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_unit(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_unit, ctx, it, end);
 	}
 };
 
@@ -1587,9 +1537,8 @@ template <>
 struct from<JSON, kalshi::UserFilter> {
 	template <auto Opts>
 	static void op(kalshi::UserFilter& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_user_filter(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_user_filter, ctx, it,
+												end);
 	}
 };
 
@@ -1606,9 +1555,8 @@ template <>
 struct from<JSON, kalshi::WeatherPointStrikeType> {
 	template <auto Opts>
 	static void op(kalshi::WeatherPointStrikeType& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_weather_point_strike_type(text);
+		kalshi::detail::parse_enum_string<Opts>(
+			value, kalshi::detail::parse_weather_point_strike_type, ctx, it, end);
 	}
 };
 
@@ -1625,9 +1573,8 @@ template <>
 struct from<JSON, kalshi::WeatherPointVariable> {
 	template <auto Opts>
 	static void op(kalshi::WeatherPointVariable& value, auto&& ctx, auto&& it, auto&& end) {
-		std::string text{};
-		parse<JSON>::op<Opts>(text, ctx, it, end);
-		value = kalshi::detail::parse_weather_point_variable(text);
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_weather_point_variable,
+												ctx, it, end);
 	}
 };
 

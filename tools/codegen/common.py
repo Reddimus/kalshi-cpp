@@ -79,6 +79,7 @@ def ref_name(ref: str) -> str:
 
 
 DEPRECATED_ONLY = re.compile(r"deprecated[.:!]?", re.IGNORECASE)
+ABBREVIATIONS = re.compile(r"(?:^|[\s(])(?:e\.g|i\.e|etc|vs|approx)\.$", re.IGNORECASE)
 
 
 def mark_deprecated(description: str, deprecated: bool) -> str:
@@ -86,6 +87,22 @@ def mark_deprecated(description: str, deprecated: bool) -> str:
     if not deprecated or re.search(r"deprecat", description, re.IGNORECASE):
         return description
     return f"Deprecated. {description}".rstrip()
+
+
+def _sentence_end(text: str, start: int = 0) -> int | None:
+    """Index just after the first sentence terminator at or after `start`."""
+    fallback: int | None = None
+    for match in re.finditer(r"[.!?](?=\s|$)", text[start:]):
+        end = start + match.end()
+        prefix = text[start:end]
+        if ABBREVIATIONS.search(prefix):
+            continue
+        if prefix.count("(") > prefix.count(")"):
+            if fallback is None:
+                fallback = end
+            continue
+        return end
+    return fallback
 
 
 def first_sentence(text: str | None) -> str:
@@ -96,12 +113,15 @@ def first_sentence(text: str | None) -> str:
     # A summary that introduces a list ends where the list starts.
     text = re.split(r":\s*\n\s*[-*] ", text, maxsplit=1)[0]
     text = " ".join(text.split())
-    match = re.match(r"(.+?[.!?])(\s|$)", text)
-    sentence = match.group(1) if match else text
-    if match and DEPRECATED_ONLY.fullmatch(sentence):  # keep what to use instead
-        rest = text[match.end():]
-        following = re.match(r"(.+?[.!?])(\s|$)", rest)
-        sentence = f"{sentence} {following.group(1) if following else rest}".rstrip()
+    end = _sentence_end(text)
+    sentence = text[:end] if end is not None else text
+    if end is not None and DEPRECATED_ONLY.fullmatch(sentence):  # keep what to use instead
+        rest_start = end
+        while rest_start < len(text) and text[rest_start].isspace():
+            rest_start += 1
+        next_end = _sentence_end(text, rest_start)
+        following = text[rest_start:next_end] if next_end is not None else text[rest_start:]
+        sentence = f"{sentence} {following}".rstrip()
     if len(sentence) <= 300:
         return sentence
     cut = sentence[:297]
@@ -255,14 +275,20 @@ def emit_enum_parser(enum: EnumType, qualified: str, prefix: str = "") -> str:
 def emit_enum_adapter(enum: EnumType, qualified: str, parser: str) -> str:
     """Glaze adapter that reads unknown strings as Unknown."""
     numeric = bool(enum.values) and all(type(v) is int for v in enum.values)
-    read_type = "std::int64_t" if numeric else "std::string"
     write_value = f"static_cast<std::int64_t>(value)" if numeric else f"{qualified.rsplit('::', 1)[0]}::to_string(value)"
     write_type = "std::int64_t" if numeric else "std::string_view"
+    if numeric:
+        from_body = (
+            "\t\tstd::int64_t text{};\n"
+            "\t\tparse<JSON>::op<Opts>(text, ctx, it, end);\n"
+            f"\t\tvalue = {parser}(text);\n"
+        )
+    else:
+        from_body = f"\t\tkalshi::detail::parse_enum_string<Opts>(value, {parser}, ctx, it, end);\n"
     return (
         f"template <>\nstruct from<JSON, {qualified}> {{\n\ttemplate <auto Opts>\n"
         f"\tstatic void op({qualified}& value, auto&& ctx, auto&& it, auto&& end) {{\n"
-        f"\t\t{read_type} text{{}};\n\t\tparse<JSON>::op<Opts>(text, ctx, it, end);\n"
-        f"\t\tvalue = {parser}(text);\n\t}}\n}};\n\n"
+        f"{from_body}\t}}\n}};\n\n"
         f"template <>\nstruct to<JSON, {qualified}> {{\n\ttemplate <auto Opts>\n"
         f"\tstatic void op(const {qualified}& value, auto&& ctx, auto&&... args) {{\n"
         f"\t\tconst {write_type} text = {write_value};\n"

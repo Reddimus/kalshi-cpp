@@ -451,6 +451,13 @@ inline Result<void> validate(const CreateApiKeyRequest& value) {
 	if (value.public_key.empty()) {
 		return invalid("CreateApiKeyRequest", "public_key", "is required");
 	}
+	if (value.scopes) {
+		for (const ApiKeyScope item : *value.scopes) {
+			if (item == ApiKeyScope::Unknown) {
+				return invalid("CreateApiKeyRequest", "scopes", "has an unknown value");
+			}
+		}
+	}
 	if (value.subaccount && (*value.subaccount < 0 || *value.subaccount > 63)) {
 		return invalid("CreateApiKeyRequest", "subaccount", "is outside its allowed range");
 	}
@@ -506,6 +513,10 @@ inline Result<void> validate(const CreateFCMPositionTransferRequest& value) {
 		return invalid("CreateFCMPositionTransferRequest", "price_centicents",
 					   "is outside its allowed range");
 	}
+	if (value.position_centicount % 100 != 0) {
+		return invalid("CreateFCMPositionTransferRequest", "position_centicount",
+					   "must be a whole number of contracts");
+	}
 	return {};
 }
 
@@ -520,7 +531,7 @@ inline Result<void> validate(const CreateFlightDisruptionMarketRequest& value) {
 	if (value.carrier.empty()) {
 		return invalid("CreateFlightDisruptionMarketRequest", "carrier", "is required");
 	}
-	if (utf8_length(value.carrier) < 2U || utf8_length(value.carrier) > 2U) {
+	if (const std::size_t length = utf8_length(value.carrier); length < 2U || length > 2U) {
 		return invalid("CreateFlightDisruptionMarketRequest", "carrier",
 					   "length is outside its allowed range");
 	}
@@ -542,7 +553,8 @@ inline Result<void> validate(const CreateFlightDisruptionMarketRequest& value) {
 	if (value.departure_airport.empty()) {
 		return invalid("CreateFlightDisruptionMarketRequest", "departure_airport", "is required");
 	}
-	if (utf8_length(value.departure_airport) < 3U || utf8_length(value.departure_airport) > 3U) {
+	if (const std::size_t length = utf8_length(value.departure_airport);
+		length < 3U || length > 3U) {
 		return invalid("CreateFlightDisruptionMarketRequest", "departure_airport",
 					   "length is outside its allowed range");
 	}
@@ -553,7 +565,7 @@ inline Result<void> validate(const CreateFlightDisruptionMarketRequest& value) {
 	if (value.arrival_airport.empty()) {
 		return invalid("CreateFlightDisruptionMarketRequest", "arrival_airport", "is required");
 	}
-	if (utf8_length(value.arrival_airport) < 3U || utf8_length(value.arrival_airport) > 3U) {
+	if (const std::size_t length = utf8_length(value.arrival_airport); length < 3U || length > 3U) {
 		return invalid("CreateFlightDisruptionMarketRequest", "arrival_airport",
 					   "length is outside its allowed range");
 	}
@@ -571,9 +583,22 @@ inline Result<void> validate(const CreateFlightDisruptionMarketRequest& value) {
 	if (value.cover == FlightCover::Unknown) {
 		return invalid("CreateFlightDisruptionMarketRequest", "cover", "is required");
 	}
+	if (value.delay_basis && *value.delay_basis == FlightDelayBasis::Unknown) {
+		return invalid("CreateFlightDisruptionMarketRequest", "delay_basis",
+					   "must be a known value");
+	}
 	if (value.delay_minutes && (*value.delay_minutes < 1)) {
 		return invalid("CreateFlightDisruptionMarketRequest", "delay_minutes",
 					   "is outside its allowed range");
+	}
+	if ((value.cover == FlightCover::Delayed || value.cover == FlightCover::Either) &&
+		!value.delay_minutes) {
+		return invalid("CreateFlightDisruptionMarketRequest", "delay_minutes",
+					   "is required for delayed and either covers");
+	}
+	if (value.cover == FlightCover::Cancelled && value.delay_minutes) {
+		return invalid("CreateFlightDisruptionMarketRequest", "delay_minutes",
+					   "must be omitted for cancelled cover");
 	}
 	return {};
 }
@@ -624,7 +649,7 @@ inline Result<void> validate(const CreateOrderGroupRequest& value) {
 		return invalid("CreateOrderGroupRequest", "fields",
 					   "requires at least one of contracts_limit or contracts_limit_fp");
 	}
-	if (value.contracts_limit && *value.contracts_limit != 0 && value.contracts_limit_fp &&
+	if (value.contracts_limit && value.contracts_limit_fp &&
 		!fixed_point_equals(*value.contracts_limit_fp, *value.contracts_limit)) {
 		return invalid("CreateOrderGroupRequest", "contracts_limit_fp",
 					   "must match contracts_limit");
@@ -780,7 +805,7 @@ inline Result<void> validate(const CreateRFQBatchRequest& value) {
 		return invalid("CreateRFQBatchRequest", "target_cost_dollars",
 					   "is not a fixed-point decimal");
 	}
-	if (value.client_batch_id && (utf8_length(*value.client_batch_id) > 64U)) {
+	if (value.client_batch_id && utf8_length(*value.client_batch_id) > 64U) {
 		return invalid("CreateRFQBatchRequest", "client_batch_id",
 					   "length is outside its allowed range");
 	}
@@ -893,6 +918,31 @@ inline Result<void> validate(const CreateWeatherPointMarketRequest& value) {
 	if (value.timezone.empty()) {
 		return invalid("CreateWeatherPointMarketRequest", "timezone", "is required");
 	}
+	const bool needs_floor = value.strike_type == WeatherPointStrikeType::Greater ||
+							 value.strike_type == WeatherPointStrikeType::Between;
+	const bool needs_cap = value.strike_type == WeatherPointStrikeType::Less ||
+						   value.strike_type == WeatherPointStrikeType::Between;
+	if (needs_floor && !value.floor_value) {
+		return invalid("CreateWeatherPointMarketRequest", "floor_value",
+					   "is required for this strike_type");
+	}
+	if (!needs_floor && value.floor_value) {
+		return invalid("CreateWeatherPointMarketRequest", "floor_value",
+					   "must be omitted for less");
+	}
+	if (needs_cap && !value.cap_value) {
+		return invalid("CreateWeatherPointMarketRequest", "cap_value",
+					   "is required for this strike_type");
+	}
+	if (!needs_cap && value.cap_value) {
+		return invalid("CreateWeatherPointMarketRequest", "cap_value",
+					   "must be omitted for greater");
+	}
+	if (value.strike_type == WeatherPointStrikeType::Between &&
+		*value.cap_value < *value.floor_value) {
+		return invalid("CreateWeatherPointMarketRequest", "cap_value",
+					   "must not be below floor_value");
+	}
 	return {};
 }
 
@@ -948,6 +998,16 @@ inline Result<void> validate(const DeleteOrderGroupParams& value) {
 inline Result<void> validate(const GenerateApiKeyRequest& value) {
 	if (value.name.empty()) {
 		return invalid("GenerateApiKeyRequest", "name", "is required");
+	}
+	if (value.key_type && *value.key_type == ApiKeyType::Unknown) {
+		return invalid("GenerateApiKeyRequest", "key_type", "must be a known value");
+	}
+	if (value.scopes) {
+		for (const ApiKeyScope item : *value.scopes) {
+			if (item == ApiKeyScope::Unknown) {
+				return invalid("GenerateApiKeyRequest", "scopes", "has an unknown value");
+			}
+		}
 	}
 	if (value.subaccount && (*value.subaccount < 0 || *value.subaccount > 63)) {
 		return invalid("GenerateApiKeyRequest", "subaccount", "is outside its allowed range");
@@ -1009,6 +1069,9 @@ inline Result<void> validate(const GetConcertsParams& value) {
 	}
 	if (value.page && (*value.page < 1 || *value.page > 20)) {
 		return invalid("GetConcertsParams", "page", "is outside its allowed range");
+	}
+	if (value.date_from && value.date_to && *value.date_to < *value.date_from) {
+		return invalid("GetConcertsParams", "date_to", "must not be before date_from");
 	}
 	return {};
 }
@@ -1124,7 +1187,7 @@ inline Result<void> validate(const GetFlightsParams& value) {
 	if (value.carrier.empty()) {
 		return invalid("GetFlightsParams", "carrier", "is required");
 	}
-	if (utf8_length(value.carrier) < 2U || utf8_length(value.carrier) > 2U) {
+	if (const std::size_t length = utf8_length(value.carrier); length < 2U || length > 2U) {
 		return invalid("GetFlightsParams", "carrier", "length is outside its allowed range");
 	}
 	if (!is_in_charset(value.carrier, Charset::LettersAndDigits)) {
@@ -1445,6 +1508,9 @@ inline Result<void> validate(const GetWeatherIndexParams& value) {
 	if (value.last_sec && (value.from || value.to)) {
 		return invalid("GetWeatherIndexParams", "last_sec", "cannot be combined with from or to");
 	}
+	if (value.from && !value.to) {
+		return invalid("GetWeatherIndexParams", "from", "requires to");
+	}
 	return {};
 }
 
@@ -1537,7 +1603,7 @@ inline Result<void> validate(const SearchConcertsParams& value) {
 	if (value.q.empty()) {
 		return invalid("SearchConcertsParams", "q", "is required");
 	}
-	if (utf8_length(value.q) < 2U || utf8_length(value.q) > 80U) {
+	if (const std::size_t length = utf8_length(value.q); length < 2U || length > 80U) {
 		return invalid("SearchConcertsParams", "q", "length is outside its allowed range");
 	}
 	return {};
@@ -1556,6 +1622,9 @@ inline Result<void> validate(const SetEventContractExitTriggerRequest& value) {
 		if (Result<void> valid = validate(*value.slippage); !valid) {
 			return valid;
 		}
+	}
+	if (value.kind && *value.kind == Kind::Unknown) {
+		return invalid("SetEventContractExitTriggerRequest", "kind", "must be a known value");
 	}
 	if ((value.stop_loss_price && !FixedPoint::parse(*value.stop_loss_price))) {
 		return invalid("SetEventContractExitTriggerRequest", "stop_loss_price",
@@ -1592,6 +1661,11 @@ inline Result<void> validate(const SetTargetBalanceAllocationRequest& value) {
 		if (Result<void> valid = validate(item); !valid) {
 			return valid;
 		}
+	}
+	if (value.resting_margin_reservation &&
+		*value.resting_margin_reservation == RestingMarginReservation::Unknown) {
+		return invalid("SetTargetBalanceAllocationRequest", "resting_margin_reservation",
+					   "must be a known value");
 	}
 	return {};
 }
@@ -1648,7 +1722,7 @@ inline Result<void> validate(const UpdateOrderGroupLimitRequest& value) {
 		return invalid("UpdateOrderGroupLimitRequest", "fields",
 					   "requires at least one of contracts_limit or contracts_limit_fp");
 	}
-	if (value.contracts_limit && *value.contracts_limit != 0 && value.contracts_limit_fp &&
+	if (value.contracts_limit && value.contracts_limit_fp &&
 		!fixed_point_equals(*value.contracts_limit_fp, *value.contracts_limit)) {
 		return invalid("UpdateOrderGroupLimitRequest", "contracts_limit_fp",
 					   "must match contracts_limit");

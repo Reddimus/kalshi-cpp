@@ -258,6 +258,9 @@ Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view pat
 									 "ClientConfig.base_url and the request path do not form a "
 									 "URL libcurl accepts"});
 	}
+	ResponseSink sink{{}, impl_->config.max_response_bytes};
+
+	const std::scoped_lock lock(impl_->mutex);
 	std::unique_ptr<curl_slist, SlistDeleter> headers;
 	bool headers_ok = true;
 	const auto append_header = [&headers, &headers_ok](const char* header) {
@@ -291,9 +294,7 @@ Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view pat
 	if (!headers_ok) {
 		return std::unexpected(Error::network("Failed to allocate HTTP headers"));
 	}
-	ResponseSink sink{{}, impl_->config.max_response_bytes};
 
-	const std::scoped_lock lock(impl_->mutex);
 	const UrlOptionGuard clear_url_option{curl};
 	// Reset clears per-request options but keeps pooled connections and the
 	// TLS session cache.
@@ -332,7 +333,7 @@ Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view pat
 	// POSTFIELDS makes libcurl read the request body from stdin.
 	if (sends_body) {
 		set_option(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
-		set_option(CURLOPT_POSTFIELDS, body.data());
+		set_option(CURLOPT_POSTFIELDS, body.empty() ? "" : body.data());
 	}
 
 	if (option_error != CURLE_OK) {

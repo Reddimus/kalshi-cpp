@@ -126,8 +126,10 @@ public:
 
 	/// Subscribes to one channel. The handle is usable at once: updates and
 	/// unsubscribes made before the server confirms are sent after it does.
-	/// Keep one OrderbookDelta handle per client; extend it with add_markets.
-	/// A second handle is rejected while the first remains registered.
+	/// Kalshi allows one subscription per channel on a connection, so keep one
+	/// handle per channel and extend it with update_subscription / add_markets.
+	/// A second handle for the same channel is rejected until the first
+	/// unsubscribes.
 	/// `market_id` and `market_ids` are accepted only on the ticker channel.
 	/// Name markets with only one of `market_ticker`, `market_tickers`,
 	/// `market_id`, and `market_ids`; none may be empty, and neither may an

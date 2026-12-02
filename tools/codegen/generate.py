@@ -39,7 +39,7 @@ try:
 except ImportError:  # pragma: no cover - guidance for developers
     sys.exit("PyYAML is required: install python3-yaml, or pip install pyyaml in a virtual environment")
 
-from common import (ROOT, EnumType, Member, StructType, check_enums, check_identifier, check_schema,
+from common import (ROOT, UNKNOWN_VALUE, EnumType, Member, StructType, check_enums, check_identifier, check_schema,
                     clang_format, doc_lines, emit_enum, emit_enum_adapter, emit_enum_parser, emit_struct,
                     enumerator, load_contract_yaml, first_sentence, mark_deprecated, ordered_structs, pascal, ref_name,
                     snake)
@@ -96,12 +96,16 @@ MATCHING_COUNTS = {
 # Schemas with custom prose-only cross-field or charset rules in validate_header().
 CUSTOM_PROSE_VALIDATORS = {
     "CreateApiKeyRequest",
+    "CreateFCMPositionTransferRequest",
+    "CreateFlightDisruptionMarketRequest",
     "CreateRFQRequest",
     "CreateRFQBatchChild",
     "CreateRFQBatchRequest",
     "CreateOrderV2Request",
     "CreateOrderWithExitTriggerRequest",
+    "CreateWeatherPointMarketRequest",
     "GenerateApiKeyRequest",
+    "GetConcertsParams",
     "GetEventParams",
     "GetMarketsParams",
     "GetWeatherIndexParams",
@@ -458,11 +462,19 @@ class Generator:
             return "bool"
         return "std::string"
 
+    def unwrap_chain(self, schema: dict) -> list[dict]:
+        """Every layer of single-member `allOf` wrappers from outermost to innermost."""
+        layers = [schema]
+        current = schema
+        while "allOf" in current and len(current["allOf"]) == 1:
+            nullable = current.get("nullable", False)
+            inner = current["allOf"][0]
+            current = dict(inner, nullable=nullable or inner.get("nullable", False))
+            layers.append(current)
+        return layers
+
     def unwrap(self, schema: dict) -> dict:
-        while "allOf" in schema and len(schema["allOf"]) == 1:
-            nullable = schema.get("nullable", False)
-            schema = dict(schema["allOf"][0], nullable=nullable or schema["allOf"][0].get("nullable", False))
-        return schema
+        return self.unwrap_chain(schema)[-1]
 
     def type_of(self, schema: dict, context: str, prop: str = "",
                 parameter: bool = False) -> tuple[str, str, str, str, str]:
@@ -587,16 +599,15 @@ class Generator:
         return int(match.group(1)) if match else None
 
     def member(self, owner: str, json_name: str, schema: dict, required: bool, parameter: bool = False) -> Member:
-        schema_u = self.unwrap(schema)
+        sources = tuple(self.unwrap_chain(schema))
+        schema_u = sources[-1]
         cpp, kind, element, fixed, nested = self.type_of(schema, owner + pascal(json_name), json_name, parameter)
         collection = kind in COLLECTION_KINDS
-        nullable = bool(schema_u.get("nullable")) or bool(schema.get("nullable"))
+        nullable = any(bool(src.get("nullable")) for src in sources)
         if "$ref" in schema_u:  # a nullable component is nullable wherever it is used
             nullable = nullable or bool(self.schemas.get(ref_name(schema_u["$ref"]), {}).get("nullable"))
         plain = required and not nullable
         check_identifier(owner, json_name)
-
-        sources = (schema,) if schema_u is schema else (schema, schema_u)
 
         def int_bound(key: str) -> int | None:
             return self.strictest(sources, key, (int,))
@@ -604,12 +615,13 @@ class Generator:
         is_int_scalar = kind == "scalar" and (
             cpp == "std::int64_t" or self.aliases.get(cpp) == "std::int64_t"
         )
-        is_double = kind == "scalar" and cpp == "double"
+        is_double = kind == "scalar" and (cpp == "double" or self.aliases.get(cpp) == "double")
+        doc_text = next((src["description"] for src in sources if src.get("description")), "")
+        is_deprecated = any(bool(src.get("deprecated")) for src in sources)
         member = Member(
             json_name=json_name,
             cpp_type=cpp if plain else f"std::optional<{cpp}>",
-            doc=mark_deprecated(schema.get("description") or schema_u.get("description", ""),
-                                bool(schema.get("deprecated") or schema_u.get("deprecated"))),
+            doc=mark_deprecated(doc_text, is_deprecated),
             fixed_point=bool(fixed) and not collection,
             fixed_point_items=fixed if collection and fixed != DEEP_FIXED_POINT else "",
             fixed_point_deep=fixed == DEEP_FIXED_POINT,
@@ -618,7 +630,7 @@ class Generator:
             required=plain,
             base_kind=kind,
             element=element,
-            read_only=bool(schema.get("readOnly") or schema_u.get("readOnly")),
+            read_only=any(bool(src.get("readOnly")) for src in sources),
             minimum=int_bound("minimum") if is_int_scalar else None,
             maximum=int_bound("maximum") if is_int_scalar else None,
             min_items=int_bound("minItems") if kind == "vector" else None,
@@ -649,11 +661,11 @@ class Generator:
         int_items = kind == "vector" and not element and item_base == "std::int64_t"
         if kind == "vector":
             raw_items = schema_u.get("items", {})
-            items = self.unwrap(raw_items)
-            if GO_TAG in raw_items or GO_TAG in items:
+            item_sources = tuple(self.unwrap_chain(raw_items))
+            items = item_sources[-1]
+            if any(GO_TAG in src for src in item_sources):
                 raise SystemExit(f"{owner}.{json_name}: {GO_TAG} on array items is not supported; "
                                  "put `dive` in the array's own tag")
-            item_sources = (raw_items,) if items is raw_items else (raw_items, items)
             item_kind = "string" if string_items else "scalar" if int_items else "items"
             unchecked_items = self.unchecked_keywords(item_sources, item_kind, int_items, False)
             if element not in self.enums and any("enum" in src for src in item_sources):
@@ -670,12 +682,11 @@ class Generator:
                 member.item_maximum = self.strictest(item_sources, "maximum", (int,))
         if kind == "map" and isinstance(schema_u.get("additionalProperties"), dict):
             member.unchecked.extend(self.unread_rules(schema_u["additionalProperties"], "on map values"))
-        tags = [src[GO_TAG] for src in ((schema,) if schema_u is schema else (schema, schema_u)) if GO_TAG in src]
+        tags = [src[GO_TAG] for src in sources if GO_TAG in src]
         if len(tags) > 1 or ("$ref" in schema_u and GO_TAG in self.schemas.get(ref_name(schema_u["$ref"]), {})):
             raise SystemExit(f"{owner}.{json_name}: {GO_TAG} is supported only on a property or parameter")
         if tags:
-            skip_pointer = bool(schema.get("x-go-type-skip-optional-pointer") or
-                                schema_u.get("x-go-type-skip-optional-pointer"))
+            skip_pointer = any(bool(src.get("x-go-type-skip-optional-pointer")) for src in sources)
             self.apply_go_tag(member, tags[0], f"{owner}.{json_name}", is_int_scalar, is_double, skip_pointer,
                               string_items)
         return member
@@ -1141,6 +1152,10 @@ class Generator:
                                             m.item_max_length, m.item_minimum, m.item_maximum)) or
                 bool(m.not_equal or m.one_of or m.charset or m.date))
 
+    def rejects_unknown_enum(self, m: Member) -> bool:
+        """Whether `Enum::Unknown` is invalid JSON on a request body (not `"unknown"`)."""
+        return m.element in self.enums and UNKNOWN_VALUE not in self.enums[m.element].values
+
     def needs_validation(self, name: str, seen: set[str] | None = None) -> bool:
         seen = seen or set()
         if name in seen or name not in self.structs:
@@ -1150,9 +1165,11 @@ class Generator:
                 name in AT_MOST_ONE_ALTERNATIVES or name in MATCHING_COUNTS or name in CUSTOM_PROSE_VALIDATORS or
                 "not" in self.struct_schemas.get(name, {})):
             return True
+        is_body = name not in self.query_param_structs
         for m in self.structs[name].members:
             if (m.fixed_point or m.fixed_point_items or self.member_has_bounds(m) or
-                    (m.required and m.base_kind in ("enum", "string"))):
+                    (m.required and m.base_kind in ("enum", "string")) or
+                    (is_body and m.base_kind in ("enum", "vector") and self.rejects_unknown_enum(m))):
                 return True
             if m.base_kind in ("struct", "vector") and m.element in self.structs and self.needs_validation(m.element, seen):
                 return True
@@ -1167,16 +1184,28 @@ class Generator:
         if (name in REQUIRED_ALTERNATIVES or name in EXACTLY_ONE_ALTERNATIVES or
                 name in CUSTOM_DEFAULT_INVALID):
             return True
+        members_by_name = {m.json_name: m for m in self.structs[name].members}
         for m in self.structs[name].members:
             if not m.required:
                 continue
-            if m.fixed_point or m.base_kind in ("enum", "string"):
+            if m.fixed_point or (m.base_kind == "container" and m.fixed_point_items) or m.base_kind in ("enum", "string"):
                 return True
             if m.base_kind == "scalar" and self.zero_fails(m):
                 return True
             if m.base_kind == "vector" and m.min_items is not None and m.min_items > 0:
                 return True
             if m.base_kind == "struct" and m.element in self.structs and self.default_is_invalid(m.element, seen):
+                return True
+        not_props = self.struct_schemas.get(name, {}).get("not", {}).get("properties")
+        if not_props:
+            def default_triggers(field: str, constraint: dict) -> bool:
+                member = members_by_name[field]
+                if not member.required:
+                    return False
+                if "enum" in constraint:
+                    return UNKNOWN_VALUE in constraint["enum"]
+                return 0 >= constraint["minimum"]
+            if all(default_triggers(field, constraint) for field, constraint in not_props.items()):
                 return True
         return False
 
@@ -1276,6 +1305,55 @@ class Generator:
             return (
                 "\tif (value.last_sec && (value.from || value.to)) {\n"
                 '\t\treturn invalid("GetWeatherIndexParams", "last_sec", "cannot be combined with from or to");\n'
+                "\t}\n"
+                "\tif (value.from && !value.to) {\n"
+                '\t\treturn invalid("GetWeatherIndexParams", "from", "requires to");\n'
+                "\t}\n"
+            )
+        if name == "GetConcertsParams":
+            return (
+                "\tif (value.date_from && value.date_to && *value.date_to < *value.date_from) {\n"
+                '\t\treturn invalid("GetConcertsParams", "date_to", "must not be before date_from");\n'
+                "\t}\n"
+            )
+        if name == "CreateFCMPositionTransferRequest":
+            return (
+                "\tif (value.position_centicount % 100 != 0) {\n"
+                '\t\treturn invalid("CreateFCMPositionTransferRequest", "position_centicount", '
+                '"must be a whole number of contracts");\n'
+                "\t}\n"
+            )
+        if name == "CreateFlightDisruptionMarketRequest":
+            return (
+                "\tif ((value.cover == FlightCover::Delayed || value.cover == FlightCover::Either) && !value.delay_minutes) {\n"
+                '\t\treturn invalid("CreateFlightDisruptionMarketRequest", "delay_minutes", '
+                '"is required for delayed and either covers");\n'
+                "\t}\n"
+                "\tif (value.cover == FlightCover::Cancelled && value.delay_minutes) {\n"
+                '\t\treturn invalid("CreateFlightDisruptionMarketRequest", "delay_minutes", '
+                '"must be omitted for cancelled cover");\n'
+                "\t}\n"
+            )
+        if name == "CreateWeatherPointMarketRequest":
+            return (
+                "\tconst bool needs_floor = value.strike_type == WeatherPointStrikeType::Greater ||\n"
+                "\t\tvalue.strike_type == WeatherPointStrikeType::Between;\n"
+                "\tconst bool needs_cap = value.strike_type == WeatherPointStrikeType::Less ||\n"
+                "\t\tvalue.strike_type == WeatherPointStrikeType::Between;\n"
+                "\tif (needs_floor && !value.floor_value) {\n"
+                '\t\treturn invalid("CreateWeatherPointMarketRequest", "floor_value", "is required for this strike_type");\n'
+                "\t}\n"
+                "\tif (!needs_floor && value.floor_value) {\n"
+                '\t\treturn invalid("CreateWeatherPointMarketRequest", "floor_value", "must be omitted for less");\n'
+                "\t}\n"
+                "\tif (needs_cap && !value.cap_value) {\n"
+                '\t\treturn invalid("CreateWeatherPointMarketRequest", "cap_value", "is required for this strike_type");\n'
+                "\t}\n"
+                "\tif (!needs_cap && value.cap_value) {\n"
+                '\t\treturn invalid("CreateWeatherPointMarketRequest", "cap_value", "must be omitted for greater");\n'
+                "\t}\n"
+                "\tif (value.strike_type == WeatherPointStrikeType::Between && *value.cap_value < *value.floor_value) {\n"
+                '\t\treturn invalid("CreateWeatherPointMarketRequest", "cap_value", "must not be below floor_value");\n'
                 "\t}\n"
             )
         if name == "GetHistoricalMarketsParams":
@@ -1435,6 +1513,16 @@ class Generator:
                                f"\t\t}}\n{places}\t}}\n{guard_close}")
                 elif m.required and m.base_kind == "enum":
                     out.append(f'\tif ({access} == {m.element}::Unknown) {{\n\t\treturn invalid("{name}", "{m.json_name}", "is required");\n\t}}\n')
+                elif not m.required and m.base_kind == "enum" and name not in self.query_param_structs and self.rejects_unknown_enum(m):
+                    out.append(f'\tif ({access} && *{access} == {m.element}::Unknown) {{\n\t\treturn invalid("{name}", "{m.json_name}", "must be a known value");\n\t}}\n')
+                elif m.base_kind == "vector" and name not in self.query_param_structs and self.rejects_unknown_enum(m):
+                    rng = f"*{access}" if opt else access
+                    guard_open = f"\tif ({access}) {{\n" if opt else ""
+                    guard_close = "\t}\n" if opt else ""
+                    out.append(f"{guard_open}\tfor (const {m.element} item : {rng}) {{\n"
+                               f"\t\tif (item == {m.element}::Unknown) {{\n"
+                               f'\t\t\treturn invalid("{name}", "{m.json_name}", "has an unknown value");\n'
+                               f"\t\t}}\n\t}}\n{guard_close}")
                 elif m.required and m.base_kind == "string":
                     out.append(f'\tif ({access}.empty()) {{\n\t\treturn invalid("{name}", "{m.json_name}", "is required");\n\t}}\n')
                 if m.minimum is not None or m.maximum is not None:
@@ -1448,14 +1536,24 @@ class Generator:
                     out.append(f'\tif ({cond}) {{\n\t\treturn invalid("{name}", "{m.json_name}", "is outside its allowed range");\n\t}}\n')
                 if m.min_length is not None or m.max_length is not None:
                     # minLength, maxLength, and go-validator's min/max count characters.
-                    size_expr = f"utf8_length(*{access})" if opt else f"utf8_length({access})"
-                    bounds = []
-                    if m.min_length is not None and (not m.required or m.min_length > 1):
-                        bounds.append(f"{size_expr} < {m.min_length}U")
-                    if m.max_length is not None:
-                        bounds.append(f"{size_expr} > {m.max_length}U")
-                    if bounds:
-                        cond = f"{access} && ({' || '.join(bounds)})" if opt else " || ".join(bounds)
+                    check_min = m.min_length is not None and (not m.required or m.min_length > 1)
+                    check_max = m.max_length is not None
+                    if check_min and check_max:
+                        val = f"*{access}" if opt else access
+                        cond = f"length < {m.min_length}U || length > {m.max_length}U"
+                        if opt:
+                            out.append(f"\tif ({access}) {{\n"
+                                       f"\t\tconst std::size_t length = utf8_length({val});\n"
+                                       f"\t\tif ({cond}) {{\n"
+                                       f'\t\t\treturn invalid("{name}", "{m.json_name}", "length is outside its allowed range");\n'
+                                       "\t\t}\n\t}\n")
+                        else:
+                            out.append(f"\tif (const std::size_t length = utf8_length({val}); {cond}) {{\n"
+                                       f'\t\treturn invalid("{name}", "{m.json_name}", "length is outside its allowed range");\n\t}}\n')
+                    elif check_min or check_max:
+                        size_expr = f"utf8_length(*{access})" if opt else f"utf8_length({access})"
+                        bound = f"{size_expr} < {m.min_length}U" if check_min else f"{size_expr} > {m.max_length}U"
+                        cond = f"{access} && {bound}" if opt else bound
                         out.append(f'\tif ({cond}) {{\n\t\treturn invalid("{name}", "{m.json_name}", "length is outside its allowed range");\n\t}}\n')
                 if m.float_minimum is not None or m.float_maximum is not None:
                     val_expr = f"*{access}" if opt else access
@@ -1485,18 +1583,22 @@ class Generator:
                     cond = f"{access} && !is_valid_date(*{access})" if opt else f"!is_valid_date({access})"
                     out.append(f'\tif ({cond}) {{\n\t\treturn invalid("{name}", "{m.json_name}", "must be a date in YYYY-MM-DD form");\n\t}}\n')
                 if m.item_min_length is not None or m.item_max_length is not None:
-                    bounds = []
-                    if m.item_min_length is not None:
-                        bounds.append(f"utf8_length(item) < {m.item_min_length}U")
-                    if m.item_max_length is not None:
-                        bounds.append(f"utf8_length(item) > {m.item_max_length}U")
                     rng = f"*{access}" if opt else access
                     guard_open = f"\tif ({access}) {{\n" if opt else ""
                     guard_close = "\t}\n" if opt else ""
-                    out.append(f"{guard_open}\tfor (const std::string& item : {rng}) {{\n"
-                               f"\t\tif ({' || '.join(bounds)}) {{\n"
-                               f'\t\t\treturn invalid("{name}", "{m.json_name}", "has an item whose length is outside its allowed range");\n'
-                               f"\t\t}}\n\t}}\n{guard_close}")
+                    if m.item_min_length is not None and m.item_max_length is not None:
+                        out.append(f"{guard_open}\tfor (const std::string& item : {rng}) {{\n"
+                                   f"\t\tif (const std::size_t length = utf8_length(item); "
+                                   f"length < {m.item_min_length}U || length > {m.item_max_length}U) {{\n"
+                                   f'\t\t\treturn invalid("{name}", "{m.json_name}", "has an item whose length is outside its allowed range");\n'
+                                   f"\t\t}}\n\t}}\n{guard_close}")
+                    else:
+                        bound = (f"utf8_length(item) < {m.item_min_length}U" if m.item_min_length is not None
+                                 else f"utf8_length(item) > {m.item_max_length}U")
+                        out.append(f"{guard_open}\tfor (const std::string& item : {rng}) {{\n"
+                                   f"\t\tif ({bound}) {{\n"
+                                   f'\t\t\treturn invalid("{name}", "{m.json_name}", "has an item whose length is outside its allowed range");\n'
+                                   f"\t\t}}\n\t}}\n{guard_close}")
                 if m.item_minimum is not None or m.item_maximum is not None:
                     bounds = []
                     if m.item_minimum is not None:
@@ -1564,7 +1666,8 @@ class Generator:
                         members.get(fixed) is None or not members[fixed].fixed_point or members[fixed].required):
                     raise SystemExit(f"{name}: matching counts must be an optional integer and an optional "
                                      "fixed-point string")
-                out.append(f"\tif (value.{whole} && *value.{whole} != 0 && value.{fixed} &&\n"
+                nonzero = "" if members[whole].minimum is not None and members[whole].minimum > 0 else f" && *value.{whole} != 0"
+                out.append(f"\tif (value.{whole}{nonzero} && value.{fixed} &&\n"
                            f"\t\t!fixed_point_equals(*value.{fixed}, *value.{whole})) {{\n"
                            f'\t\treturn invalid("{name}", "{fixed}", "must match {whole}");\n\t}}\n')
             if name in CUSTOM_PROSE_VALIDATORS:
