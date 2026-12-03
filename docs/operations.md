@@ -112,6 +112,7 @@ Each row is a `KalshiClient` method.
 | --- | --- | --- |
 | GET | `/incentive_programs` | `get_incentive_programs` |
 | GET | `/incentive_schedules` | `get_incentive_schedules` |
+| GET | `/dlp_programs` | `get_dlp_programs` |
 
 ## live-data
 

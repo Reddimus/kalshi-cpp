@@ -110,6 +110,19 @@ TEST(WsMessages, EventLifecycleExample0) {
 	EXPECT_EQ(update->msg.event_ticker, "KXQUICKSETTLE-26JAN25H2150");
 }
 
+TEST(WsMessages, MilestoneUpdatedExample0) {
+	const std::optional<kalshi::WsMessage> message = kalshi::detail::parse_message(
+		R"json({"type":"milestone_updated","sending_ts_ms":1796140552692,"sid":5,"seq":11,"msg":{"milestone_id":"39e357c5-c153-5faf-89a2-59d1bb1edd72","last_updated_ts_us":1796140552100001,"milestone":{"id":"39e357c5-c153-5faf-89a2-59d1bb1edd72","category":"Sports","type":"football_game","start_date":"2026-12-05T18:00:00Z","related_event_tickers":["KXNCAAFGAME-26DEC05TTUTAH"],"primary_event_tickers":["KXNCAAFGAME-26DEC05TTUTAH"],"title":"Texas Tech at Utah","notification_message":"Game starts soon","details":{"home_team_id":"721c6368-9a6a-47f1-8fdb-302f25594b6e","away_team_id":"8c2bb3a9-6c76-47f6-8ccb-eef514f2d166"},"source_ids":{},"last_updated_ts":"2026-12-01T15:55:52.100001Z"}}})json");
+	ASSERT_TRUE(message.has_value());
+	const kalshi::ws::Update<kalshi::ws::MilestoneUpdated>* update =
+		std::get_if<kalshi::ws::Update<kalshi::ws::MilestoneUpdated>>(&*message);
+	ASSERT_NE(update, nullptr);
+	EXPECT_EQ(update->sid, 5);
+	EXPECT_EQ(update->seq, 11);
+	EXPECT_EQ(update->sending_ts_ms, 1796140552692);
+	EXPECT_EQ(update->msg.milestone_id, "39e357c5-c153-5faf-89a2-59d1bb1edd72");
+}
+
 TEST(WsMessages, EventFeeUpdateExample0) {
 	const std::optional<kalshi::WsMessage> message = kalshi::detail::parse_message(
 		R"json({"type":"event_fee_update","sending_ts_ms":1669149841234,"sid":5,"seq":9,"msg":{"event_ticker":"KXBTCD-26MAY2018","fee_type_override":"quadratic","fee_multiplier_override":1}})json");

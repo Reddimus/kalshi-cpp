@@ -1363,8 +1363,8 @@ struct AmendOrderV2Request {
 	std::string ticker;
 	/// Side of the order
 	BookSide side{};
-	/// Updated price for the order in fixed-point dollars.
-	FixedPointDollars price;
+	/// New limit price in fixed-point dollars.
+	std::optional<FixedPointDollars> price;
 	/// Updated total/max fillable count for the order.
 	FixedPointCount count;
 	/// The original client-specified order ID to be amended
@@ -2512,6 +2512,40 @@ struct Deposit {
 	std::optional<std::int64_t> finalized_ts;
 };
 
+struct DlpBiddingProgram {
+	/// The program's id.
+	std::string id;
+	/// The program's category, as the DLP program's caps table names it.
+	std::string category;
+	std::string title;
+	/// The series the program covers.
+	std::vector<std::string> series_tickers;
+	/// When the incentive period starts.
+	std::string period_start;
+	/// When the incentive period ends.
+	std::string period_end;
+	/// How many DLPs the program seeks.
+	std::int64_t target_dlps{};
+	/// When bidding closes.
+	std::string closes_ts;
+};
+
+struct DlpIncentivizedProgram {
+	/// The program's id.
+	std::string id;
+	/// The program's category, as the DLP program's caps table names it.
+	std::string category;
+	std::string title;
+	/// The series the program covers.
+	std::vector<std::string> series_tickers;
+	/// When the incentive period starts.
+	std::string period_start;
+	/// When the incentive period ends.
+	std::string period_end;
+	/// How many DLPs were selected.
+	std::int64_t selected_dlps{};
+};
+
 struct EndpointTokenCost {
 	/// HTTP method for the endpoint.
 	std::string method;
@@ -2892,8 +2926,12 @@ struct GetBalanceResponse {
 	/// Member's available balance as a fixed-point dollar string for the requested account and
 	/// exchange index.
 	FixedPointDollars balance_dollars;
-	/// Member's portfolio value in cents for the requested account and exchange index.
+	/// DEPRECATED: Member's portfolio value in cents, rounded down to a whole cent, for the
+	/// requested account and exchange index.
 	std::int64_t portfolio_value{};
+	/// Member's portfolio value as a fixed-point dollar string for the requested account and
+	/// exchange index.
+	std::optional<FixedPointDollars> portfolio_value_dollars;
 	/// Unix timestamp of the last update to the balance.
 	std::int64_t updated_ts{};
 	/// Balance for every exchange index, summed across all subaccounts, including zero balances.
@@ -2993,6 +3031,13 @@ struct GetDepositsParams {
 struct GetDepositsResponse {
 	std::vector<Deposit> deposits;
 	std::optional<std::string> cursor;
+};
+
+struct GetDlpProgramsResponse {
+	/// Programs whose round is taking bids now.
+	std::vector<DlpBiddingProgram> bidding_periods;
+	/// Programs whose DLPs are selected and whose incentive period has not ended.
+	std::vector<DlpIncentivizedProgram> incentivized_series;
 };
 
 struct GetEventCandlesticksResponse {
@@ -4086,8 +4131,10 @@ struct GetOrdersResponse {
 };
 
 struct GetPortfolioRestingOrderTotalValueResponse {
-	/// Total value of resting orders in cents
+	/// DEPRECATED: Total value of resting orders in cents, rounded down to a whole cent.
 	std::int64_t total_resting_order_value{};
+	/// Total value of resting orders as a fixed-point dollar string.
+	std::optional<FixedPointDollars> total_resting_order_value_dollars;
 	/// Total value of resting orders broken down by exchange index, with each balance expressed as
 	/// a fixed-point dollar string.
 	std::vector<IndexedBalance> resting_order_value_breakdown;
@@ -4444,9 +4491,11 @@ struct Settlement {
 	FixedPointCount no_count_fp;
 	/// Total cost basis of all NO contracts in fixed-point dollars.
 	FixedPointDollars no_total_cost_dollars;
-	/// Total revenue earned from this settlement in cents (winning contracts pay out 100 cents
-	/// each).
+	/// DEPRECATED: Total revenue earned from this settlement in cents, rounded down to a whole
+	/// cent.
 	std::int64_t revenue{};
+	/// Total payout for this position after any settlement rounding fee, in fixed-point dollars.
+	std::optional<FixedPointDollars> revenue_dollars;
 	/// Timestamp when the market was settled and payouts were processed.
 	std::string settled_time;
 	/// Total fees paid in fixed point dollars.

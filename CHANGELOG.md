@@ -6,6 +6,25 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Follow Kalshi's latest published contracts (OpenAPI still labelled 3.39.0, AsyncAPI 2.0.0):
+  - `KalshiClient::get_dlp_programs()` (`GET /dlp_programs`), with `GetDlpProgramsResponse`,
+    `DlpBiddingProgram`, and `DlpIncentivizedProgram`. Kalshi's production and demo servers
+    still answered 404 for this path when this release was cut.
+  - Exact fixed-point dollar amounts beside the deprecated whole-cent ones:
+    `GetBalanceResponse::portfolio_value_dollars`, `Settlement::revenue_dollars`, and
+    `GetPortfolioRestingOrderTotalValueResponse::total_resting_order_value_dollars`.
+  - `ws::MilestoneUpdated` (`milestone_updated`) on `ws::Channel::MarketLifecycleV2`, carrying
+    the complete milestone as `RawJson`.
+
+### Changed
+
+- `AmendOrderV2Request::price` is now `std::optional`. Leave it unset for an expiry-only
+  amendment, which keeps the resting price and queue position.
+- A blank line in a spec description now ends a doc comment's first sentence, so two paragraphs
+  no longer run together (`ws::Ticker::volume_fp` and three other members).
+
 ### Fixed
 
 - A WebSocket data frame whose `msg` holds nothing but an enum value this SDK does not know

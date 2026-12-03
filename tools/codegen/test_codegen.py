@@ -520,6 +520,15 @@ class SupportedSpec(unittest.TestCase):
             "Contracts canceled (i.e. not filled) during matching.",
         )
 
+    def test_first_sentence_ends_at_a_blank_line(self) -> None:
+        from common import first_sentence
+        self.assertEqual(
+            first_sentence("Total contracts traded (2 decimals)\n\nCounted on both sides; divide by 2."),
+            "Total contracts traded (2 decimals)",
+        )
+        self.assertEqual(first_sentence("Deprecated.\n\nUse `ts` instead. More."), "Deprecated. Use `ts` instead.")
+        self.assertEqual(first_sentence("\n\nLeading blank line. More."), "Leading blank line.")
+
     def test_nested_allof_preserves_intermediate_bounds_and_checks_keywords(self) -> None:
         spec = copy.deepcopy(BASE)
         spec["components"]["schemas"]["Thing"]["properties"]["depth"] = {

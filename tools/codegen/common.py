@@ -105,6 +105,14 @@ def _sentence_end(text: str, start: int = 0) -> int | None:
     return fallback
 
 
+def _split_sentence(text: str) -> tuple[str, str]:
+    """The first sentence of `text` and what follows it."""
+    end = _sentence_end(text)
+    if end is None:
+        return text, ""
+    return text[:end], text[end:].lstrip()
+
+
 def first_sentence(text: str | None) -> str:
     if not text:
         return ""
@@ -112,16 +120,16 @@ def first_sentence(text: str | None) -> str:
     text = re.sub(r"<[^>]+>", "", text)
     # A summary that introduces a list ends where the list starts.
     text = re.split(r":\s*\n\s*[-*] ", text, maxsplit=1)[0]
-    text = " ".join(text.split())
-    end = _sentence_end(text)
-    sentence = text[:end] if end is not None else text
-    if end is not None and DEPRECATED_ONLY.fullmatch(sentence):  # keep what to use instead
-        rest_start = end
-        while rest_start < len(text) and text[rest_start].isspace():
-            rest_start += 1
-        next_end = _sentence_end(text, rest_start)
-        following = text[rest_start:next_end] if next_end is not None else text[rest_start:]
-        sentence = f"{sentence} {following}".rstrip()
+    # A blank line ends a sentence, even one without a terminator.
+    paragraphs = [" ".join(part.split()) for part in re.split(r"\n\s*\n", text)]
+    paragraphs = [part for part in paragraphs if part]
+    if not paragraphs:
+        return ""
+    sentence, rest = _split_sentence(paragraphs[0])
+    if DEPRECATED_ONLY.fullmatch(sentence):  # keep what to use instead
+        if not rest and len(paragraphs) > 1:
+            rest = paragraphs[1]
+        sentence = f"{sentence} {_split_sentence(rest)[0]}".rstrip()
     if len(sentence) <= 300:
         return sentence
     cut = sentence[:297]

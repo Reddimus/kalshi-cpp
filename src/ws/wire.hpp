@@ -463,6 +463,12 @@ inline std::optional<WsMessage> parse_data_frame(std::string_view type, const st
 		}
 		return read_update<ws::EventLifecycle, true>(json);
 	}
+	if (type == "milestone_updated") {
+		if (known_type != nullptr) {
+			*known_type = true;
+		}
+		return read_update<ws::MilestoneUpdated, true>(json);
+	}
 	if (type == "event_fee_update") {
 		if (known_type != nullptr) {
 			*known_type = true;
@@ -634,8 +640,9 @@ inline bool is_data_type(std::string_view type) noexcept {
 		   type == "ebattle_scores" || type == "ebattle_scores_matchlist" ||
 		   type == "event_fee_update" || type == "event_lifecycle" || type == "fill" ||
 		   type == "market_lifecycle_v2" || type == "market_position" ||
-		   type == "multivariate_market_lifecycle" || type == "order_group_updates" ||
-		   type == "orderbook_delta" || type == "orderbook_snapshot" || type == "pyth_value" ||
+		   type == "milestone_updated" || type == "multivariate_market_lifecycle" ||
+		   type == "order_group_updates" || type == "orderbook_delta" ||
+		   type == "orderbook_snapshot" || type == "pyth_value" ||
 		   type == "pyth_value_underlying_list" || type == "quote_accepted" ||
 		   type == "quote_created" || type == "quote_executed" || type == "rfq_batch_best_quotes" ||
 		   type == "rfq_batch_created" || type == "rfq_batch_deleted" ||
@@ -673,6 +680,10 @@ inline bool carried_by(const ws::EventLifecycle& /*message*/, ws::Channel channe
 	return channel == ws::Channel::MarketLifecycleV2 ||
 		   channel == ws::Channel::MultivariateMarketLifecycle ||
 		   channel == ws::Channel::CoverMarketLifecycle;
+}
+
+inline bool carried_by(const ws::MilestoneUpdated& /*message*/, ws::Channel channel) noexcept {
+	return channel == ws::Channel::MarketLifecycleV2;
 }
 
 inline bool carried_by(const ws::EventFeeUpdate& /*message*/, ws::Channel channel) noexcept {
@@ -805,7 +816,7 @@ inline bool carries_type(ws::Channel channel, std::string_view type) noexcept {
 	}
 	if (channel == ws::Channel::MarketLifecycleV2) {
 		return type == "event_fee_update" || type == "event_lifecycle" ||
-			   type == "market_lifecycle_v2";
+			   type == "market_lifecycle_v2" || type == "milestone_updated";
 	}
 	if (channel == ws::Channel::MultivariateMarketLifecycle) {
 		return type == "event_lifecycle" || type == "multivariate_market_lifecycle";

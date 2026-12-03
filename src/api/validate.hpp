@@ -287,7 +287,7 @@ inline Result<void> validate(const AmendOrderV2Request& value) {
 	if (value.side == BookSide::Unknown) {
 		return invalid("AmendOrderV2Request", "side", "is required");
 	}
-	if (!FixedPoint::parse(value.price)) {
+	if ((value.price && !FixedPoint::parse(*value.price))) {
 		return invalid("AmendOrderV2Request", "price", "is not a fixed-point decimal");
 	}
 	if (!FixedPoint::parse(value.count)) {

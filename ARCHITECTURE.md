@@ -13,8 +13,8 @@ SHA-256 hashes and explains how to refresh them.
 
 | Interface | Source | Local copy | Version | Becomes |
 | --- | --- | --- | --- | --- |
-| REST | <https://docs.kalshi.com/openapi.yaml> | [`spec/openapi.yaml`](spec/openapi.yaml) | OpenAPI 3.39.0 | 145 `KalshiClient` methods, their request and response types, routes, and local validation |
-| WebSocket | <https://docs.kalshi.com/asyncapi.yaml> | [`spec/asyncapi.yaml`](spec/asyncapi.yaml) | AsyncAPI 2.0.0 | 15 channels, 34 message types, subscribe and update parameters, and frame dispatch |
+| REST | <https://docs.kalshi.com/openapi.yaml> | [`spec/openapi.yaml`](spec/openapi.yaml) | OpenAPI 3.39.0 | 146 `KalshiClient` methods, their request and response types, routes, and local validation |
+| WebSocket | <https://docs.kalshi.com/asyncapi.yaml> | [`spec/asyncapi.yaml`](spec/asyncapi.yaml) | AsyncAPI 2.0.0 | 15 channels, 35 message types, subscribe and update parameters, and frame dispatch |
 
 Kalshi's Margin API has its own host, authentication, and risk model, so this
 client leaves it out.

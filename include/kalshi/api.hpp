@@ -379,6 +379,10 @@ public:
 	/// `GET /incentive_schedules`
 	[[nodiscard]] Result<std::vector<IncentiveSchedule>> get_incentive_schedules();
 
+	/// Get DLP Programs
+	/// `GET /dlp_programs`
+	[[nodiscard]] Result<GetDlpProgramsResponse> get_dlp_programs();
+
 	// ----- live-data ---------------------------------------------------------
 
 	/// Get Live Data
