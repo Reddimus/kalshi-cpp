@@ -32,6 +32,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of delivered as an all-default update. This covers plain and optional enum members
   ([#173](https://github.com/Reddimus/kalshi-cpp/issues/173),
   [#177](https://github.com/Reddimus/kalshi-cpp/issues/177)).
+- `WebSocketClient::subscribe()` accepts `ws::UserFilter::Unset`, the spec's `""` default; it
+  used to reject it as unknown.
+- An `ok` reply carrying the id of a pending `subscribe` or `unsubscribe` no longer consumes that
+  command, which left the subscription stuck in `Pending` or `Unsubscribing`.
+- Reconnecting an `ebattle_scores` subscription no longer delivers a `ws::Updated` for the match
+  IDs it restores, matching how markets restored by a resubscribe behave.
 - Reading a bare JSON enum string without a null terminator, where the closing quote ends the
   buffer, now yields its value and rejects invalid escapes. It used to leave the value `Unknown`
   and accept invalid input. Every current caller reads enums inside an object, so no shipped

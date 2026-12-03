@@ -23,6 +23,14 @@ namespace kalshi::test {
 
 class WsTestServer {
 public:
+	/// Whether headers() can report custom request headers such as the
+	/// KALSHI-ACCESS-* ones. libwebsockets needs LWS_WITH_CUSTOM_HEADERS for it.
+#if defined(LWS_WITH_CUSTOM_HEADERS)
+	static constexpr bool kCapturesCustomHeaders = true;
+#else
+	static constexpr bool kCapturesCustomHeaders = false;
+#endif
+
 	/// Paths of a PEM certificate and its private key. Serving them makes the
 	/// server speak TLS, and url() then starts with `wss://`.
 	struct TlsFiles {

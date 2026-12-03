@@ -185,7 +185,7 @@ TEST_F(WsClient, HandshakeCarriesSignedHeadersAndNoOrigin) {
 
 	std::map<std::string, std::string> headers = server.headers();
 	EXPECT_EQ(headers["path"], "/trade-api/ws/v2");
-	if (headers["kalshi-access-key:"].empty()) {
+	if (!WsTestServer::kCapturesCustomHeaders) {
 		GTEST_SKIP() << "libwebsockets was built without custom header support";
 	}
 	EXPECT_EQ(headers["kalshi-access-key:"], "key-123");
@@ -213,9 +213,10 @@ TEST_F(WsClient, HandshakeSignatureLeavesOutTheQueryString) {
 	ASSERT_TRUE(server.wait_for_connections(1));
 
 	std::map<std::string, std::string> headers = server.headers();
-	if (headers["kalshi-access-key:"].empty()) {
+	if (!WsTestServer::kCapturesCustomHeaders) {
 		GTEST_SKIP() << "libwebsockets was built without custom header support";
 	}
+	EXPECT_EQ(headers["kalshi-access-key:"], "key-123");
 	EXPECT_EQ(headers["path"], "/trade-api/ws/v2");
 	const std::string& key = kalshi::test::private_key_pem();
 	const std::string& timestamp = headers["kalshi-access-timestamp:"];
