@@ -56,6 +56,9 @@ Run `make format lint test` before pushing, plus `make lint-docs` after editing 
 make tidy CMAKE_ARGS="-DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_CXX_FLAGS=-stdlib=libc++"
 ```
 
+clang-tidy 18 cannot parse the C++ headers in current Xcode SDKs, so on macOS run it in a Linux
+container or VM instead.
+
 ## Generated code
 
 `tools/codegen/generate.py` generates the REST client from `spec/openapi.yaml` and WebSocket types from `spec/asyncapi.yaml` (`include/kalshi/api.hpp`, `models.hpp`, `ws_models.hpp`, `src/api/operations/`, `src/api/validate.hpp`, `src/http/endpoint_costs.cpp`, `src/models/json_meta.hpp`, `src/ws/wire.hpp`, `tests/test_operation_routes.cpp`, `tests/test_ws_messages.cpp`, `docs/operations.md`, and `docs/channels.md`).
