@@ -121,6 +121,14 @@ Result<WsEndpoint> parse_ws_endpoint(std::string_view url) {
 			return std::unexpected(
 				Error{ErrorCode::InvalidRequest, "WebSocket URL contains an invalid IPv6 host"});
 		}
+		// libwebsockets before 5.1 cuts the name it checks the certificate
+		// against at the first colon. That leaves no name for an IPv6 address,
+		// and the TLS library then accepts a trusted certificate for any host.
+		if (use_ssl) {
+			return std::unexpected(
+				Error{ErrorCode::InvalidRequest,
+					  "wss:// URLs cannot use an IPv6 address; use a DNS name or an IPv4 address"});
+		}
 	} else if (!is_host_name(host)) {
 		return std::unexpected(Error{
 			ErrorCode::InvalidRequest,
@@ -154,7 +162,12 @@ Result<WsEndpoint> parse_ws_endpoint(std::string_view url) {
 		}
 	}
 
-	return WsEndpoint{std::string{host}, std::move(path), port, use_ssl};
+	const bool ipv6 = authority.front() == '[';
+	std::string host_header = ipv6 ? "[" + std::string{host} + "]" : std::string{host};
+	if (port != (use_ssl ? 443 : 80)) {
+		host_header += ":" + std::to_string(port);
+	}
+	return WsEndpoint{std::string{host}, std::move(host_header), std::move(path), port, use_ssl};
 }
 
 } // namespace kalshi::detail

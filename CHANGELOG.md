@@ -57,6 +57,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `WsConfig::url` is a DNS name, an IPv4 address, or a bracketed IPv6 address. libwebsockets
   reads a host that starts with `+` as a UNIX socket path, so `ws://+name/ws` connected to a
   local socket. IPv6 zone IDs such as `[fe80::1%eth0]` are no longer accepted.
+- The WebSocket handshake's `Host` header now matches the URL: it includes a port other than
+  the scheme's default and puts an IPv6 address in brackets. It used to carry the bare host.
+
+### Security
+
+- `WebSocketClient::connect()` now returns `ErrorCode::InvalidRequest` for a `wss://` URL whose
+  host is an IPv6 address. With libwebsockets older than 5.1, the client accepted any
+  certificate from a trusted authority for such a URL, whatever host it named. DNS names and
+  IPv4 addresses were always checked.
 
 ## [0.11.0] - 2026-12-02
 

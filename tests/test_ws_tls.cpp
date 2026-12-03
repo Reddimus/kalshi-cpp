@@ -76,10 +76,11 @@ private:
 /// A TLS server whose certificate the test's own authority issued.
 struct TlsServer {
 	TlsServer(ScratchDirectory& scratch_dir, const TestCertificateAuthority& authority,
-			  const std::string& subject_alt_name)
+			  const std::string& subject_alt_name, const std::string& address = "127.0.0.1")
 		: issued(authority.issue(subject_alt_name)),
 		  server(WsTestServer::TlsFiles{scratch_dir.write("server.pem", issued.certificate),
-										scratch_dir.write("server.key", issued.private_key)}) {}
+										scratch_dir.write("server.key", issued.private_key)},
+				 address) {}
 
 	[[nodiscard]] kalshi::WsConfig config() const {
 		kalshi::WsConfig config;
@@ -185,4 +186,33 @@ TEST(WsTls, AnUnknownAuthorityIsRejected) {
 
 	ASSERT_FALSE(connected.has_value());
 	EXPECT_EQ(connected.error().code, kalshi::ErrorCode::NetworkError);
+}
+
+TEST(WsTls, ATrustedCertificateForAnotherHostIsNeverAcceptedAtAnIpv6Address) {
+	ScratchDirectory scratch;
+	ScratchDirectory control_scratch;
+	const TestCertificateAuthority authority;
+	const EnvironmentVariable trusted{"SSL_CERT_FILE",
+									  scratch.write("ca.pem", authority.certificate())};
+	const TlsServer control{control_scratch, authority, kLoopbackNames};
+	const TlsServer tls{scratch, authority, "DNS:another-host.test", "::1"};
+	if (!control.server.running() || !tls.server.running()) {
+		GTEST_SKIP() << "could not start local TLS WebSocket servers on 127.0.0.1 and [::1]";
+	}
+	// The authority is trusted, so only the name stands between the client and
+	// the IPv6 server. This is also the connect() a TLS WsTestServer needs.
+	kalshi::WebSocketClient named(kalshi::test::make_signer(), control.config());
+	const kalshi::Result<void> accepted = named.connect();
+	ASSERT_TRUE(accepted.has_value()) << accepted.error().message;
+	named.disconnect();
+
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), tls.config());
+	const kalshi::Result<void> connected = ws.connect();
+
+	// libwebsockets before 5.1 checks an IPv6 address against no name at all,
+	// so the client refuses the URL instead of relying on the handshake.
+	ASSERT_FALSE(connected.has_value()) << "accepted a certificate issued to another host";
+	EXPECT_EQ(connected.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_FALSE(ws.is_connected());
+	EXPECT_EQ(tls.server.connections(), 0);
 }

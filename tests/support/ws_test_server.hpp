@@ -38,14 +38,18 @@ public:
 		std::string private_key;
 	};
 
-	explicit WsTestServer(std::optional<TlsFiles> tls = std::nullopt) : tls_(std::move(tls)) {
+	/// Listens on `address`, an IPv4 or IPv6 loopback address without brackets.
+	/// running() is false when the machine cannot listen there.
+	explicit WsTestServer(std::optional<TlsFiles> tls = std::nullopt,
+						  std::string address = "127.0.0.1")
+		: tls_(std::move(tls)), address_(std::move(address)) {
 		lws_set_log_level(LLL_ERR, nullptr);
 		protocols_[0] =
 			lws_protocols{"kalshi-test", &WsTestServer::callback, 0, 65536, 0, nullptr, 0};
 		protocols_[1] = lws_protocols{nullptr, nullptr, 0, 0, 0, nullptr, 0};
 		lws_context_creation_info info{};
 		info.port = 0; // the kernel picks a free port
-		info.iface = "127.0.0.1";
+		info.iface = address_.c_str();
 		info.protocols = protocols_.data();
 		info.user = this;
 		if (tls_) {
@@ -89,8 +93,9 @@ public:
 	[[nodiscard]] int port() const { return port_; }
 
 	[[nodiscard]] std::string url() const {
-		return std::string(tls_ ? "wss" : "ws") + "://127.0.0.1:" + std::to_string(port_) +
-			   "/trade-api/ws/v2";
+		const bool ipv6 = address_.find(':') != std::string::npos;
+		return std::string(tls_ ? "wss" : "ws") + "://" + (ipv6 ? "[" + address_ + "]" : address_) +
+			   ":" + std::to_string(port_) + "/trade-api/ws/v2";
 	}
 
 	/// The next command a client sent, waiting up to `timeout`.
@@ -182,6 +187,19 @@ public:
 	}
 
 private:
+	// A header libwebsockets knows by token, or empty when the request lacks it.
+	static std::string header(lws* wsi, lws_token_indexes token) {
+		const int length = lws_hdr_total_length(wsi, token);
+		if (length <= 0) {
+			return {};
+		}
+		std::vector<char> buffer(static_cast<std::size_t>(length) + 1);
+		if (lws_hdr_copy(wsi, buffer.data(), static_cast<int>(buffer.size()), token) <= 0) {
+			return {};
+		}
+		return std::string(buffer.data(), static_cast<std::size_t>(length));
+	}
+
 	// Empty when libwebsockets was built without LWS_WITH_CUSTOM_HEADERS.
 	static std::string header([[maybe_unused]] lws* wsi, [[maybe_unused]] const char* name) {
 #if !defined(LWS_WITH_CUSTOM_HEADERS)
@@ -236,18 +254,9 @@ private:
 										 "kalshi-access-timestamp:"}) {
 					seen[name] = header(wsi, name);
 				}
-				// Origin is a built-in HTTP header token, not a custom header.
-				if (const int origin_len = lws_hdr_total_length(wsi, WSI_TOKEN_ORIGIN);
-					origin_len > 0) {
-					std::vector<char> buf(static_cast<std::size_t>(origin_len) + 1);
-					if (lws_hdr_copy(wsi, buf.data(), static_cast<int>(buf.size()),
-									 WSI_TOKEN_ORIGIN) > 0) {
-						seen["origin:"] =
-							std::string(buf.data(), static_cast<std::size_t>(origin_len));
-					}
-				} else {
-					seen["origin:"] = {};
-				}
+				// Host and Origin are built-in HTTP header tokens, not custom headers.
+				seen["host:"] = header(wsi, WSI_TOKEN_HOST);
+				seen["origin:"] = header(wsi, WSI_TOKEN_ORIGIN);
 				std::array<char, 256> uri{};
 				if (lws_hdr_copy(wsi, uri.data(), static_cast<int>(uri.size()), WSI_TOKEN_GET_URI) >
 					0) {
@@ -332,6 +341,7 @@ private:
 	}
 
 	std::optional<TlsFiles> tls_;
+	std::string address_;
 	std::array<lws_protocols, 2> protocols_{};
 	lws_context* context_{nullptr};
 	int port_{0};

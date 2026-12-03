@@ -671,7 +671,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		info.address = endpoint.host.c_str();
 		info.port = endpoint.port;
 		info.path = endpoint.path.c_str();
-		info.host = endpoint.host.c_str();
+		// The Host header. libwebsockets also takes the TLS server name and the
+		// name the certificate must carry from it, without the port.
+		info.host = endpoint.authority.c_str();
 		// Kalshi rejects upgrades that carry an Origin header, so leave it unset.
 		info.origin = nullptr;
 		info.ssl_connection =

@@ -205,6 +205,27 @@ TEST_F(WsClient, HandshakeCarriesSignedHeadersAndNoOrigin) {
 	EXPECT_FALSE(kalshi::test::signature_verifies(key, timestamp + "GET/", signature));
 }
 
+TEST_F(WsClient, HandshakeHostCarriesANonDefaultPort) {
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
+	ASSERT_TRUE(ws.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+
+	EXPECT_EQ(server.headers()["host:"], "127.0.0.1:" + std::to_string(server.port()));
+}
+
+TEST(WsClientIpv6, HandshakeHostBracketsTheAddress) {
+	WsTestServer server{std::nullopt, "::1"};
+	if (!server.running()) {
+		GTEST_SKIP() << "could not start a local WebSocket server on [::1]";
+	}
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
+	const kalshi::Result<void> connected = ws.connect();
+	ASSERT_TRUE(connected.has_value()) << connected.error().message;
+	ASSERT_TRUE(server.wait_for_connections(1));
+
+	EXPECT_EQ(server.headers()["host:"], "[::1]:" + std::to_string(server.port()));
+}
+
 TEST_F(WsClient, HandshakeSignatureLeavesOutTheQueryString) {
 	kalshi::WsConfig config = local(server);
 	config.url += "?shard=3";

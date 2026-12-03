@@ -409,8 +409,8 @@ TEST(WsEndpoint, AcceptsDnsNamesAndIpLiterals) {
 			 Case{"ws://kalshi_mock:9001/ws", "kalshi_mock", 9001},
 			 Case{"ws://[::1]:8443/ws", "::1", 8443},
 			 Case{"ws://[::]/ws", "::", 80},
-			 Case{"wss://[2001:db8::1]/ws", "2001:db8::1", 443},
-			 Case{"wss://[2001:DB8:0:0:0:0:0:ABCD]?token=value", "2001:DB8:0:0:0:0:0:ABCD", 443},
+			 Case{"ws://[2001:db8::1]/ws", "2001:db8::1", 80},
+			 Case{"ws://[2001:DB8:0:0:0:0:0:ABCD]?token=value", "2001:DB8:0:0:0:0:0:ABCD", 80},
 			 Case{"ws://[::ffff:192.0.2.1]/ws", "::ffff:192.0.2.1", 80},
 		 }) {
 		const kalshi::Result<kalshi::detail::WsEndpoint> result =
@@ -419,6 +419,56 @@ TEST(WsEndpoint, AcceptsDnsNamesAndIpLiterals) {
 		EXPECT_EQ(result->host, expected.host);
 		EXPECT_EQ(result->port, expected.port) << expected.url;
 	}
+}
+
+TEST(WsEndpoint, RejectsIpv6AddressesOverTls) {
+	// libwebsockets before 5.1 checks such a server's certificate against no
+	// name, so a trusted certificate for any host would pass.
+	for (const char* url : {"wss://[::1]/ws", "wss://[::1]:8443/ws", "WSS://[2001:db8::1]/ws",
+							"wss://[::ffff:192.0.2.1]:443/ws?token=value"}) {
+		const kalshi::Result<kalshi::detail::WsEndpoint> result =
+			kalshi::detail::parse_ws_endpoint(url);
+		ASSERT_FALSE(result) << url;
+		EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest) << url;
+		EXPECT_NE(result.error().message.find("IPv6"), std::string::npos) << url;
+	}
+}
+
+TEST(WsEndpoint, AuthorityBracketsIpv6AndOmitsOnlyTheSchemesDefaultPort) {
+	struct Case {
+		std::string url;
+		std::string authority;
+	};
+	for (const Case& expected : {
+			 Case{"wss://external-api-ws.kalshi.com/trade-api/ws/v2", "external-api-ws.kalshi.com"},
+			 Case{"wss://example.test:443/ws", "example.test"},
+			 Case{"wss://example.test:8443/ws", "example.test:8443"},
+			 Case{"wss://example.test:80/ws", "example.test:80"},
+			 Case{"ws://example.test/ws", "example.test"},
+			 Case{"ws://example.test:80/ws", "example.test"},
+			 Case{"ws://example.test:443/ws", "example.test:443"},
+			 Case{"ws://127.0.0.1:9001/ws", "127.0.0.1:9001"},
+			 Case{"wss://127.0.0.1/ws", "127.0.0.1"},
+			 Case{"ws://[::1]/ws", "[::1]"},
+			 Case{"ws://[::1]:80?token=value", "[::1]"},
+			 Case{"ws://[2001:db8::1]:8080/ws", "[2001:db8::1]:8080"},
+		 }) {
+		const kalshi::Result<kalshi::detail::WsEndpoint> result =
+			kalshi::detail::parse_ws_endpoint(expected.url);
+		ASSERT_TRUE(result) << expected.url;
+		EXPECT_EQ(result->authority, expected.authority) << expected.url;
+	}
+}
+
+TEST(WsLifecycle, ConnectRejectsAnIpv6AddressOverTls) {
+	kalshi::WsConfig cfg;
+	cfg.url = "wss://[::1]:8443/trade-api/ws/v2";
+	kalshi::WebSocketClient ws(make_test_signer(), cfg);
+	const kalshi::Result<void> result = ws.connect();
+	ASSERT_FALSE(result.has_value());
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_NE(result.error().message.find("IPv6"), std::string::npos);
+	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
 }
 
 TEST(WsReconnect, BoundsNegativeAndExtremeTimerDurations) {
