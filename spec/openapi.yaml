@@ -5008,6 +5008,23 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /dlp_programs:
+    get:
+      operationId: GetDlpPrograms
+      summary: Get DLP Programs
+      description: ' The public listing of the Designated Liquidity Provider (DLP) program, the one behind the DLP Rewards page: the programs taking bids, with their incentive period, the number of DLPs sought and when bidding closes; and the programs whose DLPs are selected and whose incentive period has not ended, with how many were selected. It carries no rates, makers or quoting requirements. It lists every program, in every category: the DLP Rewards page also leaves out the categories a visitor''s website restriction blocks, and this endpoint does not, as `GET /incentive_programs` does not.'
+      tags:
+        - incentive-programs
+      responses:
+        '200':
+          description: DLP programs retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetDlpProgramsResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /fcm/fills:
     get:
       operationId: GetFCMFills
@@ -7837,7 +7854,11 @@ components:
         portfolio_value:
           type: integer
           format: int64
-          description: Member's portfolio value in cents for the requested account and exchange index. It includes all exchange indexes when `exchange_index` is omitted.
+          deprecated: true
+          description: "DEPRECATED: Member's portfolio value in cents, rounded down to a whole cent, for the requested account and exchange index. It includes all exchange indexes when `exchange_index` is omitted. Use `portfolio_value_dollars` instead."
+        portfolio_value_dollars:
+          $ref: '#/components/schemas/FixedPointDollars'
+          description: Member's portfolio value as a fixed-point dollar string for the requested account and exchange index. It includes all exchange indexes when `exchange_index` is omitted.
         updated_ts:
           type: integer
           format: int64
@@ -8119,7 +8140,11 @@ components:
           description: Total cost basis of all NO contracts in fixed-point dollars.
         revenue:
           type: integer
-          description: Total revenue earned from this settlement in cents (winning contracts pay out 100 cents each).
+          deprecated: true
+          description: 'DEPRECATED: Total revenue earned from this settlement in cents, rounded down to a whole cent. Use `revenue_dollars` instead.'
+        revenue_dollars:
+          $ref: '#/components/schemas/FixedPointDollars'
+          description: Total payout for this position after any settlement rounding fee, in fixed-point dollars. Exact where `revenue` drops a fraction of a cent. Always returned; not listed as required so that a client generated from this spec still reads responses from a server that predates the field.
         settled_time:
           type: string
           format: date-time
@@ -8147,7 +8172,11 @@ components:
       properties:
         total_resting_order_value:
           type: integer
-          description: Total value of resting orders in cents
+          deprecated: true
+          description: 'DEPRECATED: Total value of resting orders in cents, rounded down to a whole cent. Use `total_resting_order_value_dollars` instead.'
+        total_resting_order_value_dollars:
+          $ref: '#/components/schemas/FixedPointDollars'
+          description: Total value of resting orders as a fixed-point dollar string.
         resting_order_value_breakdown:
           type: array
           items:
@@ -8795,6 +8824,102 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/IncentiveSchedule'
+
+    GetDlpProgramsResponse:
+      type: object
+      required:
+        - bidding_periods
+        - incentivized_series
+      properties:
+        bidding_periods:
+          type: array
+          description: Programs whose round is taking bids now.
+          items:
+            $ref: '#/components/schemas/DlpBiddingProgram'
+        incentivized_series:
+          type: array
+          description: Programs whose DLPs are selected and whose incentive period has not ended.
+          items:
+            $ref: '#/components/schemas/DlpIncentivizedProgram'
+
+    DlpBiddingProgram:
+      type: object
+      required:
+        - id
+        - category
+        - title
+        - series_tickers
+        - period_start
+        - period_end
+        - target_dlps
+        - closes_ts
+      properties:
+        id:
+          type: string
+          description: The program's id.
+        category:
+          type: string
+          description: The program's category, as the DLP program's caps table names it.
+        title:
+          type: string
+        series_tickers:
+          type: array
+          description: The series the program covers.
+          items:
+            type: string
+        period_start:
+          type: string
+          format: date-time
+          description: When the incentive period starts.
+        period_end:
+          type: string
+          format: date-time
+          description: When the incentive period ends.
+        target_dlps:
+          type: integer
+          format: int32
+          description: How many DLPs the program seeks.
+        closes_ts:
+          type: string
+          format: date-time
+          description: When bidding closes.
+
+    DlpIncentivizedProgram:
+      type: object
+      required:
+        - id
+        - category
+        - title
+        - series_tickers
+        - period_start
+        - period_end
+        - selected_dlps
+      properties:
+        id:
+          type: string
+          description: The program's id.
+        category:
+          type: string
+          description: The program's category, as the DLP program's caps table names it.
+        title:
+          type: string
+        series_tickers:
+          type: array
+          description: The series the program covers.
+          items:
+            type: string
+        period_start:
+          type: string
+          format: date-time
+          description: When the incentive period starts.
+        period_end:
+          type: string
+          format: date-time
+          description: When the incentive period ends.
+        selected_dlps:
+          type: integer
+          format: int32
+          description: How many DLPs were selected.
 
     IncentiveSchedule:
       type: object
@@ -11197,7 +11322,6 @@ components:
       required:
         - ticker
         - side
-        - price
         - count
       example:
         ticker: HIGHNY-24JAN01-T60
@@ -11219,9 +11343,11 @@ components:
           x-oapi-codegen-extra-tags:
             validate: required,oneof=bid ask
         price:
-          $ref: '#/components/schemas/FixedPointDollars'
-          description: Updated price for the order in fixed-point dollars.
-          x-go-type-skip-optional-pointer: true
+          allOf:
+            - $ref: '#/components/schemas/FixedPointDollars'
+          description: >-
+            New limit price in fixed-point dollars. Omit to keep the resting price.
+            Event markets reject an explicit "0.0000", which requests a price change.
         count:
           $ref: '#/components/schemas/FixedPointCount'
           description: Updated total/max fillable count for the order. Set this to the order's already filled count plus the desired resting remaining count after the amend.
@@ -11241,8 +11367,8 @@ components:
           description: >-
             New Unix expiration timestamp in seconds. Omit to preserve the current
             expiry, or use 0 to remove it (good-till-canceled). A nonzero expiry
-            must be in the future. Send the current price and total quantity for
-            an expiry-only amendment; this preserves queue position.
+            must be in the future. For an expiry-only amendment, omit the price
+            and send the current total quantity to preserve queue position.
         exchange_index:
           allOf:
             - $ref: '#/components/schemas/ExchangeIndex'

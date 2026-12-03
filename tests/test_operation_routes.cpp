@@ -1310,6 +1310,16 @@ TEST(OperationRoutes, GetIncentiveSchedules) {
 	EXPECT_EQ(route(transport->target), "/incentive_schedules");
 }
 
+TEST(OperationRoutes, GetDlpPrograms) {
+	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
+		std::make_shared<kalshi::test::RecordingTransport>();
+	kalshi::KalshiClient client(transport);
+	const Result<GetDlpProgramsResponse> result = client.get_dlp_programs();
+	EXPECT_TRUE(result.has_value());
+	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
+	EXPECT_EQ(route(transport->target), "/dlp_programs");
+}
+
 TEST(OperationRoutes, GetFCMFills) {
 	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
 		std::make_shared<kalshi::test::RecordingTransport>();

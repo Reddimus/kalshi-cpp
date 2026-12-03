@@ -33,4 +33,9 @@ Result<std::vector<IncentiveSchedule>> KalshiClient::get_incentive_schedules() {
 	return std::move(response->schedules);
 }
 
+Result<GetDlpProgramsResponse> KalshiClient::get_dlp_programs() {
+	return detail::decode<GetDlpProgramsResponse>(
+		Impl::send(impl_.get(), HttpMethod::GET, "/dlp_programs", {}, "get_dlp_programs"));
+}
+
 } // namespace kalshi

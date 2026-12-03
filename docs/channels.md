@@ -34,7 +34,7 @@ Set `update_interval_ms` to `V0`, `V100`, or `V1000`, or omit it for zero millis
 | `trade` | `Trade` | `ws::Trade` |
 | `fill` | `Fill` | `ws::Fill` |
 | `market_positions` | `MarketPositions` | `ws::MarketPosition` |
-| `market_lifecycle_v2` | `MarketLifecycleV2` | `ws::EventLifecycle`, `ws::EventFeeUpdate`, `ws::MarketMetadataUpdated`, `ws::MarketLifecycleV2` |
+| `market_lifecycle_v2` | `MarketLifecycleV2` | `ws::EventLifecycle`, `ws::MilestoneUpdated`, `ws::EventFeeUpdate`, `ws::MarketMetadataUpdated`, `ws::MarketLifecycleV2` |
 | `multivariate_market_lifecycle` | `MultivariateMarketLifecycle` | `ws::EventLifecycle`, `ws::MultivariateMarketLifecycle` |
 | `cover_market_lifecycle` | `CoverMarketLifecycle` | `ws::EventLifecycle`, `ws::CoverMarketLifecycle` |
 | `communications` | `Communications` | `ws::RfqCreated`, `ws::RfqDeleted`, `ws::QuoteCreated`, `ws::QuoteAccepted`, `ws::QuoteExecuted`, `ws::RfqBatchCreated`, `ws::RfqBatchDeleted`, `ws::BatchQuoteCreated`, `ws::RfqBatchBestQuotes`, `ws::BatchQuoteAccepted`, `ws::RfqBatchExecuted`, `ws::BatchQuoteExecuted` |

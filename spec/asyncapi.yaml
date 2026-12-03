@@ -313,7 +313,7 @@ channels:
     address: market_lifecycle_v2
     title: Market & Event Lifecycle
     description: |
-      Market state changes and event creation notifications.
+      Market state changes, event creation notifications, and milestone metadata updates.
 
       **Requirements:**
       - No additional channel-level authentication beyond the authenticated WebSocket connection
@@ -328,6 +328,8 @@ channels:
         $ref: '#/components/messages/marketMetadataUpdated'
       eventLifecycle:
         $ref: '#/components/messages/eventLifecycle'
+      milestoneUpdated:
+        $ref: '#/components/messages/milestoneUpdated'
       eventFeeUpdate:
         $ref: '#/components/messages/eventFeeUpdate'
 
@@ -1103,6 +1105,17 @@ operations:
       $ref: '#/channels/market_lifecycle_v2'
     messages:
       - $ref: '#/channels/market_lifecycle_v2/messages/eventLifecycle'
+    tags:
+      - name: market-data
+
+  receiveMilestoneUpdated:
+    action: send
+    title: Milestone Updated
+    summary: Receive updates to the metadata of an existing milestone
+    channel:
+      $ref: '#/channels/market_lifecycle_v2'
+    messages:
+      - $ref: '#/channels/market_lifecycle_v2/messages/milestoneUpdated'
     tags:
       - name: market-data
 
@@ -2408,6 +2421,42 @@ components:
               subtitle: "Jan 25 at 21:50"
               collateral_return_type: "MECNET"
               series_ticker: "KXQUICKSETTLE"
+
+    milestoneUpdated:
+      name: milestone_updated
+      title: Milestone Updated
+      summary: A public field on an existing milestone changed
+      description: |
+        Emitted when a field returned by `GET /milestones/{milestone_id}` other than `last_updated_ts` changes.
+        Carries the complete public milestone as returned by Get Milestone, including milestone-specific fields in `details`.
+        Delivery is best effort. See the [market lifecycle guide](https://docs.kalshi.com/getting_started/market_lifecycle#websocket) for revision handling and REST reconciliation.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/milestoneUpdatedPayload'
+      examples:
+        - name: correctedHomeAndAway
+          payload:
+            type: milestone_updated
+            sending_ts_ms: 1796140552692
+            sid: 5
+            seq: 11
+            msg:
+              milestone_id: "39e357c5-c153-5faf-89a2-59d1bb1edd72"
+              last_updated_ts_us: 1796140552100001
+              milestone:
+                id: "39e357c5-c153-5faf-89a2-59d1bb1edd72"
+                category: "Sports"
+                type: "football_game"
+                start_date: "2026-12-05T18:00:00Z"
+                related_event_tickers: ["KXNCAAFGAME-26DEC05TTUTAH"]
+                primary_event_tickers: ["KXNCAAFGAME-26DEC05TTUTAH"]
+                title: "Texas Tech at Utah"
+                notification_message: "Game starts soon"
+                details:
+                  home_team_id: "721c6368-9a6a-47f1-8fdb-302f25594b6e"
+                  away_team_id: "8c2bb3a9-6c76-47f6-8ccb-eef514f2d166"
+                source_ids: {}
+                last_updated_ts: "2026-12-01T15:55:52.100001Z"
 
     eventFeeUpdate:
       name: event_fee_update
@@ -3917,20 +3966,32 @@ components:
               x-rust-serialize-with: ws::dto::serde_money::serialize_price_dollars
             volume_fp:
               type: string
-              description: Fixed-point total contracts traded (2 decimals)
+              description: |
+                Fixed-point total contracts traded (2 decimals)
+
+                Counted on both the YES and NO side of each trade; divide by 2 to compare with the REST market `volume_fp`.
               x-rust-type: i64
               x-rust-serialize-with: ws::dto::serde_money::serialize_centicount_fixed_point_count
             open_interest_fp:
               type: string
-              description: Fixed-point open interest (2 decimals)
+              description: |
+                Fixed-point open interest (2 decimals)
+
+                Counted on both the YES and NO side of each contract; divide by 2 to compare with the REST market `open_interest_fp`.
               x-rust-type: i64
               x-rust-serialize-with: ws::dto::serde_money::serialize_centicount_fixed_point_count
             dollar_volume:
               type: integer
-              description: Signed whole-dollar cumulative traded notional
+              description: |
+                Signed whole-dollar cumulative traded notional
+
+                Counted on one side at $1 per contract; matches the REST market `volume_fp` rounded down to whole dollars.
             dollar_open_interest:
               type: integer
-              description: Signed whole-dollar open-interest notional
+              description: |
+                Signed whole-dollar open-interest notional
+
+                Counted on one side at $1 per contract; matches the REST market `open_interest_fp` rounded down to whole dollars.
             yes_bid_size_fp:
               type: string
               description: Fixed-point contracts at best bid (2 decimals)
@@ -4485,6 +4546,34 @@ components:
             strike_period:
               type: string
               description: Optional - String to indicate the strike period of the event if there is one
+        sending_ts_ms:
+          $ref: '#/components/schemas/sendingTimestampMs'
+
+    milestoneUpdatedPayload:
+      type: object
+      required: ["type", "sid", "seq", "msg"]
+      properties:
+        type:
+          type: string
+          const: "milestone_updated"
+        sid:
+          $ref: '#/components/schemas/subscriptionId'
+        seq:
+          $ref: '#/components/schemas/sequenceNumber'
+        msg:
+          type: object
+          required: ["milestone_id", "last_updated_ts_us", "milestone"]
+          properties:
+            milestone_id:
+              type: string
+              description: ID used by Get Milestone
+            last_updated_ts_us:
+              type: integer
+              format: int64
+              description: The milestone's last_updated_ts at this update, in Unix microseconds
+            milestone:
+              type: object
+              description: The complete public Milestone object from GET /milestones/{milestone_id} at this revision.
         sending_ts_ms:
           $ref: '#/components/schemas/sendingTimestampMs'
 

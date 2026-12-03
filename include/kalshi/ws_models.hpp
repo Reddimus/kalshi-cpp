@@ -828,6 +828,16 @@ struct MarketPosition {
 	std::optional<std::int64_t> subaccount;
 };
 
+/// A public field on an existing milestone changed
+struct MilestoneUpdated {
+	/// ID used by Get Milestone
+	std::string milestone_id;
+	/// The milestone's last_updated_ts at this update, in Unix microseconds
+	std::int64_t last_updated_ts_us{};
+	/// The complete public Milestone object from GET /milestones/{milestone_id} at this revision.
+	RawJson milestone;
+};
+
 /// Multivariate market lifecycle events (created, activated, deactivated, close_date_updated,
 /// determined, settled)
 struct MultivariateMarketLifecycle {
@@ -1406,16 +1416,17 @@ struct SubscriptionList {
 /// Everything WebSocketClient delivers to on_message.
 using Message = std::variant<
 	Update<OrderbookSnapshot>, Update<OrderbookDelta>, Update<Ticker>, Update<Trade>, Update<Fill>,
-	Update<MarketPosition>, Update<EventLifecycle>, Update<EventFeeUpdate>,
-	Update<MultivariateMarketLifecycle>, Update<CoverMarketLifecycle>, Update<RfqCreated>,
-	Update<RfqDeleted>, Update<QuoteCreated>, Update<QuoteAccepted>, Update<QuoteExecuted>,
-	Update<RfqBatchCreated>, Update<RfqBatchDeleted>, Update<BatchQuoteCreated>,
-	Update<RfqBatchBestQuotes>, Update<BatchQuoteAccepted>, Update<RfqBatchExecuted>,
-	Update<BatchQuoteExecuted>, Update<OrderGroupUpdates>, Update<UserOrder>, Update<EbattleScores>,
-	Update<EbattleScoresMatchlist>, Update<CfbenchmarksValue>, Update<CfbenchmarksIndexList>,
-	Update<CfbenchmarksValue5Hz>, Update<Cfbenchmarks5HzIndexList>, Update<PythValue>,
-	Update<PythUnderlyingList>, Update<MarketMetadataUpdated>, Update<MarketLifecycleV2>,
-	Subscribed, Unsubscribed, Updated, SubscriptionList>;
+	Update<MarketPosition>, Update<EventLifecycle>, Update<MilestoneUpdated>,
+	Update<EventFeeUpdate>, Update<MultivariateMarketLifecycle>, Update<CoverMarketLifecycle>,
+	Update<RfqCreated>, Update<RfqDeleted>, Update<QuoteCreated>, Update<QuoteAccepted>,
+	Update<QuoteExecuted>, Update<RfqBatchCreated>, Update<RfqBatchDeleted>,
+	Update<BatchQuoteCreated>, Update<RfqBatchBestQuotes>, Update<BatchQuoteAccepted>,
+	Update<RfqBatchExecuted>, Update<BatchQuoteExecuted>, Update<OrderGroupUpdates>,
+	Update<UserOrder>, Update<EbattleScores>, Update<EbattleScoresMatchlist>,
+	Update<CfbenchmarksValue>, Update<CfbenchmarksIndexList>, Update<CfbenchmarksValue5Hz>,
+	Update<Cfbenchmarks5HzIndexList>, Update<PythValue>, Update<PythUnderlyingList>,
+	Update<MarketMetadataUpdated>, Update<MarketLifecycleV2>, Subscribed, Unsubscribed, Updated,
+	SubscriptionList>;
 /// Kalshi's name for a WebSocket error code, or an empty string for codes this
 /// SDK version does not know.
 [[nodiscard]] constexpr std::string_view error_code_name(std::int64_t code) noexcept {

@@ -86,6 +86,13 @@ TEST(Operations, AmendAndCancelRouteByOrderAndSelectors) {
 	EXPECT_EQ(f.transport->body,
 			  R"({"ticker":"KXTEST","side":"ask","price":"0.4000","count":"3.00"})");
 
+	// An expiry-only amendment omits the price to keep the resting one.
+	amend.price.reset();
+	amend.expiration_time = 1900000000;
+	ASSERT_TRUE(f.client.amend_order("o-1", amend).has_value());
+	EXPECT_EQ(f.transport->body,
+			  R"({"ticker":"KXTEST","side":"ask","count":"3.00","expiration_time":1900000000})");
+
 	f.transport->response_body = R"({"order_id":"o-1","reduced_by":"3.00","ts_ms":7})";
 	const kalshi::Result<kalshi::CancelOrderV2Response> canceled = f.client.cancel_order(
 		"o-1", {.subaccount = 4, .exchange_index = 3, .market_ticker = "KXTEST"});
@@ -165,7 +172,8 @@ TEST(Operations, SingleFieldResponsesAreUnwrapped) {
 TEST(Operations, BalanceAndPositionsParsePortfolioShards) {
 	Fixture f;
 	f.transport->response_body =
-		R"({"balance":12345,"balance_dollars":"123.4500","portfolio_value":500,"updated_ts":1788000000,)"
+		R"({"balance":12345,"balance_dollars":"123.4500","portfolio_value":500,)"
+		R"("portfolio_value_dollars":"5.0050","updated_ts":1788000000,)"
 		R"("balance_breakdown":[{"exchange_index":0,"balance":"100.0000"},{"exchange_index":1,"balance":"23.4500"}]})";
 
 	const kalshi::Result<kalshi::GetBalanceResponse> balance =
@@ -174,6 +182,7 @@ TEST(Operations, BalanceAndPositionsParsePortfolioShards) {
 	ASSERT_TRUE(balance.has_value()) << balance.error().message;
 	EXPECT_EQ(f.transport->target, "/portfolio/balance?subaccount=1&exchange_index=1");
 	EXPECT_EQ(balance->balance_dollars, "123.4500");
+	EXPECT_EQ(balance->portfolio_value_dollars, "5.0050");
 	ASSERT_TRUE(balance->balance_breakdown.has_value());
 	EXPECT_EQ(balance->balance_breakdown->at(1).balance, "23.4500");
 }
@@ -358,13 +367,36 @@ TEST(Operations, InvalidQueryParamsNeverReachTheTransport) {
 TEST(Operations, GetSettlementsPreservesExactValueDollarsAndOmittedValues) {
 	Fixture f;
 	f.transport->response_body =
-		R"({"settlements":[{"ticker":"KXSCALAR-1","event_ticker":"KXSCALAR","market_result":"scalar","yes_count_fp":"1.00","yes_total_cost_dollars":"0.5000","no_count_fp":"0.00","no_total_cost_dollars":"0.0000","revenue":50,"settled_time":"2026-12-01T12:00:00Z","fee_cost":"0.0100","value":50,"value_dollars":"0.5025"},{"ticker":"KXVOID-1","event_ticker":"KXVOID","market_result":"void","yes_count_fp":"1.00","yes_total_cost_dollars":"0.5000","no_count_fp":"0.00","no_total_cost_dollars":"0.0000","revenue":0,"settled_time":"2026-12-01T12:00:00Z","fee_cost":"0.0000","value":null,"value_dollars":null}]})";
+		R"({"settlements":[{"ticker":"KXSCALAR-1","event_ticker":"KXSCALAR","market_result":"scalar","yes_count_fp":"1.00","yes_total_cost_dollars":"0.5000","no_count_fp":"0.00","no_total_cost_dollars":"0.0000","revenue":50,"revenue_dollars":"0.5025","settled_time":"2026-12-01T12:00:00Z","fee_cost":"0.0100","value":50,"value_dollars":"0.5025"},{"ticker":"KXVOID-1","event_ticker":"KXVOID","market_result":"void","yes_count_fp":"1.00","yes_total_cost_dollars":"0.5000","no_count_fp":"0.00","no_total_cost_dollars":"0.0000","revenue":0,"settled_time":"2026-12-01T12:00:00Z","fee_cost":"0.0000","value":null,"value_dollars":null}]})";
 	const kalshi::Result<kalshi::GetSettlementsResponse> result = f.client.get_settlements({});
 	ASSERT_TRUE(result) << result.error().message;
 	ASSERT_EQ(result->settlements.size(), 2U);
 	EXPECT_EQ(result->settlements[0].value, std::optional<std::int64_t>{50});
 	EXPECT_EQ(result->settlements[0].value_dollars,
 			  std::optional<kalshi::FixedPointDollars>{"0.5025"});
+	EXPECT_EQ(result->settlements[0].revenue_dollars,
+			  std::optional<kalshi::FixedPointDollars>{"0.5025"});
 	EXPECT_FALSE(result->settlements[1].value.has_value());
 	EXPECT_FALSE(result->settlements[1].value_dollars.has_value());
+	EXPECT_FALSE(result->settlements[1].revenue_dollars.has_value());
+}
+
+TEST(Operations, GetDlpProgramsReadsBothProgramLists) {
+	Fixture f;
+	f.transport->response_body =
+		R"({"bidding_periods":[{"id":"p1","category":"Sports","title":"NFL","series_tickers":["KXNFLGAME"],)"
+		R"("period_start":"2027-01-01T00:00:00Z","period_end":"2027-02-01T00:00:00Z","target_dlps":3,)"
+		R"("closes_ts":"2026-12-20T00:00:00Z"}],"incentivized_series":[{"id":"p2","category":"Economics",)"
+		R"("title":"CPI","series_tickers":["KXCPI","KXCPIYOY"],"period_start":"2026-11-01T00:00:00Z",)"
+		R"("period_end":"2027-01-01T00:00:00Z","selected_dlps":2}]})";
+	const kalshi::Result<kalshi::GetDlpProgramsResponse> result = f.client.get_dlp_programs();
+	ASSERT_TRUE(result) << result.error().message;
+	EXPECT_EQ(f.transport->target, "/dlp_programs");
+	ASSERT_EQ(result->bidding_periods.size(), 1U);
+	EXPECT_EQ(result->bidding_periods[0].target_dlps, 3);
+	EXPECT_EQ(result->bidding_periods[0].closes_ts, "2026-12-20T00:00:00Z");
+	ASSERT_EQ(result->incentivized_series.size(), 1U);
+	EXPECT_EQ(result->incentivized_series[0].series_tickers,
+			  (std::vector<std::string>{"KXCPI", "KXCPIYOY"}));
+	EXPECT_EQ(result->incentivized_series[0].selected_dlps, 2);
 }

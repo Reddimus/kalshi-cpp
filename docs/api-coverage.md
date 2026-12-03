@@ -3,7 +3,7 @@
 ## REST
 
 `KalshiClient` has a method for every operation in Kalshi Predictions OpenAPI
-3.39.0: 145 operations across markets, events, series, portfolio, orders, order
+3.39.0: 146 operations across markets, events, series, portfolio, orders, order
 groups, RFQs and quotes, block trades, subaccounts, API keys, account limits,
 live data, milestones, multivariate collections, structured targets,
 cover weather, concert, and flight markets, incentives, historical data,

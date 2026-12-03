@@ -15,7 +15,7 @@ is out of scope). Browse every type and method in the
 
 ```mermaid
 flowchart LR
-    app["Application"] --> rest["KalshiClient (145 REST ops)"]
+    app["Application"] --> rest["KalshiClient (146 REST ops)"]
     app --> ws["WebSocketClient (15 channels)"]
     rest --> retry["RetryingTransport (optional)"]
     retry --> rate["RateLimitedTransport (optional)"]
