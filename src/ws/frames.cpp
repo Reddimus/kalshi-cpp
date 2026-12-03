@@ -144,16 +144,10 @@ ParsedUpdated parse_updated_fields(const std::string& msg) {
 	if (msg.empty()) {
 		return {};
 	}
+	// Every member is optional, so null already reads as absent.
 	UpdatedWire wire;
 	if (glz::read<kWsReadOptions>(wire, msg)) {
-		if (glz::validate_json(msg)) {
-			return {};
-		}
-		const std::string stripped = strip_null_members(msg);
-		wire = UpdatedWire{};
-		if (glz::read<kWsReadOptions>(wire, stripped)) {
-			return {};
-		}
+		return {};
 	}
 	ParsedUpdated parsed;
 	parsed.has_market_tickers = wire.market_tickers.has_value();

@@ -185,7 +185,7 @@ TEST_F(WsClient, HandshakeCarriesSignedHeadersAndNoOrigin) {
 
 	std::map<std::string, std::string> headers = server.headers();
 	EXPECT_EQ(headers["path"], "/trade-api/ws/v2");
-	if (headers["kalshi-access-key:"].empty()) {
+	if (!WsTestServer::kCapturesCustomHeaders) {
 		GTEST_SKIP() << "libwebsockets was built without custom header support";
 	}
 	EXPECT_EQ(headers["kalshi-access-key:"], "key-123");
@@ -205,6 +205,27 @@ TEST_F(WsClient, HandshakeCarriesSignedHeadersAndNoOrigin) {
 	EXPECT_FALSE(kalshi::test::signature_verifies(key, timestamp + "GET/", signature));
 }
 
+TEST_F(WsClient, HandshakeHostCarriesANonDefaultPort) {
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
+	ASSERT_TRUE(ws.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+
+	EXPECT_EQ(server.headers()["host:"], "127.0.0.1:" + std::to_string(server.port()));
+}
+
+TEST(WsClientIpv6, HandshakeHostBracketsTheAddress) {
+	WsTestServer server{std::nullopt, "::1"};
+	if (!server.running()) {
+		GTEST_SKIP() << "could not start a local WebSocket server on [::1]";
+	}
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
+	const kalshi::Result<void> connected = ws.connect();
+	ASSERT_TRUE(connected.has_value()) << connected.error().message;
+	ASSERT_TRUE(server.wait_for_connections(1));
+
+	EXPECT_EQ(server.headers()["host:"], "[::1]:" + std::to_string(server.port()));
+}
+
 TEST_F(WsClient, HandshakeSignatureLeavesOutTheQueryString) {
 	kalshi::WsConfig config = local(server);
 	config.url += "?shard=3";
@@ -213,9 +234,10 @@ TEST_F(WsClient, HandshakeSignatureLeavesOutTheQueryString) {
 	ASSERT_TRUE(server.wait_for_connections(1));
 
 	std::map<std::string, std::string> headers = server.headers();
-	if (headers["kalshi-access-key:"].empty()) {
+	if (!WsTestServer::kCapturesCustomHeaders) {
 		GTEST_SKIP() << "libwebsockets was built without custom header support";
 	}
+	EXPECT_EQ(headers["kalshi-access-key:"], "key-123");
 	EXPECT_EQ(headers["path"], "/trade-api/ws/v2");
 	const std::string& key = kalshi::test::private_key_pem();
 	const std::string& timestamp = headers["kalshi-access-timestamp:"];

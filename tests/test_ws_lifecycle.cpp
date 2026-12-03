@@ -6,7 +6,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <gtest/gtest.h>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -14,6 +16,7 @@
 
 #include "callback_slot.hpp"
 #include "http_path.hpp"
+#include "orphans.hpp"
 #include "reconnect.hpp"
 #include "test_signer_fixture.hpp"
 #include "ws_endpoint.hpp"
@@ -22,6 +25,17 @@ namespace {
 
 kalshi::Signer make_test_signer() {
 	return kalshi::test::make_signer();
+}
+
+/// Reports every accepted URL, not only the first.
+void expect_invalid_url(const std::string& url) {
+	const kalshi::Result<kalshi::detail::WsEndpoint> result =
+		kalshi::detail::parse_ws_endpoint(url);
+	if (result) {
+		ADD_FAILURE() << url << " parsed to host " << result->host;
+		return;
+	}
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest) << url;
 }
 
 } // namespace
@@ -48,7 +62,9 @@ TEST(WsLifecycle, InvalidUrlReturnsErrorWithoutNetworkOrExceptions) {
 		  "wss://example.test:/ws", "wss://example.test:not-a-port/ws", "wss://example.test:0/ws",
 		  "wss://example.test:65536/ws", "wss://example.test:70000/ws", "wss://::1/ws",
 		  "wss://[::1/ws", "wss://[]/ws", "wss://[::1]x/ws", "wss://exa mple.test/ws",
-		  "wss://example.test/ws#fragment", "wss://example.test?token=value#fragment"}) {
+		  "wss://example.test/ws#fragment", "wss://example.test?token=value#fragment",
+		  "ws://+probe.sock/trade-api/ws/v2", "wss://+probe.sock/trade-api/ws/v2",
+		  "ws://[+probe.sock]/trade-api/ws/v2"}) {
 		kalshi::WsConfig cfg;
 		cfg.url = url;
 		kalshi::WebSocketClient ws(signer, cfg);
@@ -302,6 +318,159 @@ TEST(WsEndpoint, RejectsControlBytesAndWhitespaceAnywhereInTheUrl) {
 	}
 }
 
+// libwebsockets reads a host that starts with `+` as a UNIX socket path, so the
+// signed handshake would go to a local socket instead of the network.
+TEST(WsEndpoint, RejectsHostsLibwebsocketsReadsAsUnixSocketPaths) {
+	for (const char* url :
+		 {"ws://+probe.sock/trade-api/ws/v2", "wss://+probe.sock/trade-api/ws/v2",
+		  "ws://[+probe.sock]/trade-api/ws/v2", "wss://[+probe.sock]:8443/trade-api/ws/v2",
+		  "ws://+probe.sock:8080/trade-api/ws/v2", "ws://+/trade-api/ws/v2",
+		  "ws://[+]/trade-api/ws/v2"}) {
+		expect_invalid_url(url);
+	}
+}
+
+TEST(WsEndpoint, RejectsHostsThatAreNotDnsNamesOrIpLiterals) {
+	const std::string long_label(64, 'a');
+	std::string long_name;
+	while (long_name.size() <= 253) {
+		long_name += "abcdefgh.";
+	}
+	long_name += "test";
+	for (const std::string& host : {
+			 // Characters outside letters, digits, `-`, `_`, and `.`.
+			 std::string{"exam+ple.test"},
+			 std::string{"example.test+"},
+			 std::string{"%2Bprobe.sock"},
+			 std::string{"exam%41ple.test"},
+			 std::string{"example.test,other.test"},
+			 std::string{"exam!ple.test"},
+			 std::string{"exam$ple.test"},
+			 std::string{"exam&ple.test"},
+			 std::string{"exam'ple.test"},
+			 std::string{"(example).test"},
+			 std::string{"*.example.test"},
+			 std::string{"example.test;x"},
+			 std::string{"exam=ple.test"},
+			 std::string{"~example.test"},
+			 std::string{"exam\\ple.test"},
+			 std::string{"exam\"ple.test"},
+			 std::string{"exam<ple>.test"},
+			 std::string{"exam|ple.test"},
+			 std::string{"exam^ple.test"},
+			 std::string{"exam`ple.test"},
+			 std::string{"{example}.test"},
+			 std::string{"exam[ple].test"},
+			 std::string{"ex\xc3\xa4"
+						 "mple.test"},
+			 // Empty labels and oversized names.
+			 std::string{"."},
+			 std::string{".."},
+			 std::string{".example.test"},
+			 std::string{"example..test"},
+			 std::string{"example.test.."},
+			 long_label + ".test",
+			 long_name,
+			 // Brackets hold only an IPv6 address.
+			 std::string{"[example.test]"},
+			 std::string{"[::g]"},
+			 std::string{"[1234]"},
+			 std::string{"[127.0.0.1]"},
+			 std::string{"[[::1]]"},
+			 std::string{"[::1%25en0]"},
+			 std::string{"[fe80::1%en0]"},
+			 std::string{"[::1-]"},
+			 std::string{"[::1_]"},
+			 "[" + std::string(46, ':') + "]",
+		 }) {
+		expect_invalid_url("wss://" + host + "/ws");
+		expect_invalid_url("ws://" + host + ":8080/ws?token=value");
+	}
+}
+
+TEST(WsEndpoint, AcceptsDnsNamesAndIpLiterals) {
+	struct Case {
+		std::string url;
+		std::string host;
+		int port;
+	};
+	const std::string max_label(63, 'a');
+	for (const Case& expected : {
+			 Case{"wss://external-api-ws.kalshi.com/trade-api/ws/v2", "external-api-ws.kalshi.com",
+				  443},
+			 Case{"ws://localhost:8080/ws", "localhost", 8080},
+			 Case{"ws://127.0.0.1:9001/ws", "127.0.0.1", 9001},
+			 Case{"wss://EXAMPLE.Test/ws", "EXAMPLE.Test", 443},
+			 Case{"wss://xn--bcher-kva.example/ws", "xn--bcher-kva.example", 443},
+			 Case{"wss://example.test./ws", "example.test.", 443},
+			 Case{"wss://" + max_label + ".test/ws", max_label + ".test", 443},
+			 // Not a valid host name, but resolvers accept it and container
+			 // service names use it.
+			 Case{"ws://kalshi_mock:9001/ws", "kalshi_mock", 9001},
+			 Case{"ws://[::1]:8443/ws", "::1", 8443},
+			 Case{"ws://[::]/ws", "::", 80},
+			 Case{"ws://[2001:db8::1]/ws", "2001:db8::1", 80},
+			 Case{"ws://[2001:DB8:0:0:0:0:0:ABCD]?token=value", "2001:DB8:0:0:0:0:0:ABCD", 80},
+			 Case{"ws://[::ffff:192.0.2.1]/ws", "::ffff:192.0.2.1", 80},
+		 }) {
+		const kalshi::Result<kalshi::detail::WsEndpoint> result =
+			kalshi::detail::parse_ws_endpoint(expected.url);
+		ASSERT_TRUE(result) << expected.url;
+		EXPECT_EQ(result->host, expected.host);
+		EXPECT_EQ(result->port, expected.port) << expected.url;
+	}
+}
+
+TEST(WsEndpoint, RejectsIpv6AddressesOverTls) {
+	// libwebsockets before 5.1 checks such a server's certificate against no
+	// name, so a trusted certificate for any host would pass.
+	for (const char* url : {"wss://[::1]/ws", "wss://[::1]:8443/ws", "WSS://[2001:db8::1]/ws",
+							"wss://[::ffff:192.0.2.1]:443/ws?token=value"}) {
+		const kalshi::Result<kalshi::detail::WsEndpoint> result =
+			kalshi::detail::parse_ws_endpoint(url);
+		ASSERT_FALSE(result) << url;
+		EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest) << url;
+		EXPECT_NE(result.error().message.find("IPv6"), std::string::npos) << url;
+	}
+}
+
+TEST(WsEndpoint, AuthorityBracketsIpv6AndOmitsOnlyTheSchemesDefaultPort) {
+	struct Case {
+		std::string url;
+		std::string authority;
+	};
+	for (const Case& expected : {
+			 Case{"wss://external-api-ws.kalshi.com/trade-api/ws/v2", "external-api-ws.kalshi.com"},
+			 Case{"wss://example.test:443/ws", "example.test"},
+			 Case{"wss://example.test:8443/ws", "example.test:8443"},
+			 Case{"wss://example.test:80/ws", "example.test:80"},
+			 Case{"ws://example.test/ws", "example.test"},
+			 Case{"ws://example.test:80/ws", "example.test"},
+			 Case{"ws://example.test:443/ws", "example.test:443"},
+			 Case{"ws://127.0.0.1:9001/ws", "127.0.0.1:9001"},
+			 Case{"wss://127.0.0.1/ws", "127.0.0.1"},
+			 Case{"ws://[::1]/ws", "[::1]"},
+			 Case{"ws://[::1]:80?token=value", "[::1]"},
+			 Case{"ws://[2001:db8::1]:8080/ws", "[2001:db8::1]:8080"},
+		 }) {
+		const kalshi::Result<kalshi::detail::WsEndpoint> result =
+			kalshi::detail::parse_ws_endpoint(expected.url);
+		ASSERT_TRUE(result) << expected.url;
+		EXPECT_EQ(result->authority, expected.authority) << expected.url;
+	}
+}
+
+TEST(WsLifecycle, ConnectRejectsAnIpv6AddressOverTls) {
+	kalshi::WsConfig cfg;
+	cfg.url = "wss://[::1]:8443/trade-api/ws/v2";
+	kalshi::WebSocketClient ws(make_test_signer(), cfg);
+	const kalshi::Result<void> result = ws.connect();
+	ASSERT_FALSE(result.has_value());
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_NE(result.error().message.find("IPv6"), std::string::npos);
+	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
+}
+
 TEST(WsReconnect, BoundsNegativeAndExtremeTimerDurations) {
 	kalshi::WsConfig config;
 	config.reconnect_delay = std::chrono::milliseconds{-1};
@@ -344,4 +513,48 @@ TEST(CallbackSlot, ReplacedCapturesCanReenterRegistration) {
 	slot.set({});
 	EXPECT_TRUE(released);
 	slot.invoke();
+}
+
+// A client destroyed in its own callback leaves its network thread behind.
+// Adopting the next one joins those that have finished, so they don't pile up.
+TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
+	kalshi::detail::Orphans orphans;
+	const auto finish_at_once = [] { // auto-ok: lambda
+		std::shared_ptr<std::atomic<bool>> finished = std::make_shared<std::atomic<bool>>(false);
+		std::thread thread([finished] { finished->store(true, std::memory_order_release); });
+		while (!finished->load(std::memory_order_acquire)) {
+			std::this_thread::yield();
+		}
+		return std::pair{std::move(thread), std::move(finished)};
+	};
+
+	auto [first, first_finished] = finish_at_once(); // auto-ok: structured binding
+	orphans.adopt(std::move(first), std::move(first_finished));
+	EXPECT_EQ(orphans.size(), 1U);
+
+	std::promise<void> release;
+	std::shared_future<void> released = release.get_future().share();
+	std::shared_ptr<std::atomic<bool>> running_finished =
+		std::make_shared<std::atomic<bool>>(false);
+	std::thread running([released, running_finished] {
+		released.wait();
+		running_finished->store(true, std::memory_order_release);
+	});
+	orphans.adopt(std::move(running), running_finished);
+	EXPECT_EQ(orphans.size(), 1U); // the first was joined; the running one stays
+
+	auto [third, third_finished] = finish_at_once(); // auto-ok: structured binding
+	orphans.adopt(std::move(third), std::move(third_finished));
+	EXPECT_EQ(orphans.size(), 2U); // still running, so not joined
+
+	release.set_value();
+	while (!running_finished->load(std::memory_order_acquire)) {
+		std::this_thread::yield();
+	}
+	auto [fourth, fourth_finished] = finish_at_once(); // auto-ok: structured binding
+	orphans.adopt(std::move(fourth), std::move(fourth_finished));
+	EXPECT_EQ(orphans.size(), 1U);
+
+	EXPECT_TRUE(orphans.reap());
+	EXPECT_EQ(orphans.size(), 0U);
 }

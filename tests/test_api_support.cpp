@@ -711,6 +711,7 @@ TEST(ApiSupport, ValidationEnforcesSpecValidatorTags) {
 						.arrival_airport = "LAX",
 						.scheduled_date = "2026-12-01",
 						.cover = kalshi::FlightCover::Either,
+						.delay_basis = kalshi::FlightDelayBasis::Arrival,
 						.delay_minutes = 30};
 	EXPECT_TRUE(kalshi::detail::validate(flight));
 	EXPECT_FALSE(valid_with(flight, [](Flight& r) { r.scheduled_date = "tomorrow"; }));
@@ -726,6 +727,7 @@ TEST(ApiSupport, ValidationEnforcesSpecValidatorTags) {
 	EXPECT_FALSE(valid_with(flight, [](Flight& r) { r.delay_minutes = -5; }));
 	EXPECT_TRUE(valid_with(flight, [](Flight& r) {
 		r.cover = kalshi::FlightCover::Cancelled;
+		r.delay_basis = std::nullopt;
 		r.delay_minutes = std::nullopt;
 	}));
 
@@ -1107,23 +1109,35 @@ TEST(ApiSupport, ValidationEnforcesWeatherConcertFlightAndFcmProseRules) {
 	EXPECT_FALSE(valid_with(
 		fcm, [](kalshi::CreateFCMPositionTransferRequest& r) { r.position_centicount = 150; }));
 
-	// CreateFlightDisruptionMarketRequest: delay_minutes required for delayed/either, omitted for
-	// cancelled.
-	const kalshi::CreateFlightDisruptionMarketRequest flight{.carrier = "AA",
-															 .flight_number = "100",
-															 .departure_airport = "JFK",
-															 .arrival_airport = "LAX",
-															 .scheduled_date = "2026-07-01",
-															 .cover = kalshi::FlightCover::Delayed,
-															 .delay_minutes = 60};
+	// CreateFlightDisruptionMarketRequest: delay_basis and delay_minutes are required for
+	// delayed/either and omitted for cancelled.
+	const Flight flight{.carrier = "AA",
+						.flight_number = "100",
+						.departure_airport = "JFK",
+						.arrival_airport = "LAX",
+						.scheduled_date = "2026-07-01",
+						.cover = kalshi::FlightCover::Delayed,
+						.delay_basis = kalshi::FlightDelayBasis::Departure,
+						.delay_minutes = 60};
 	EXPECT_TRUE(kalshi::detail::validate(flight));
-	EXPECT_FALSE(valid_with(
-		flight, [](kalshi::CreateFlightDisruptionMarketRequest& r) { r.delay_minutes.reset(); }));
-	EXPECT_FALSE(valid_with(flight, [](kalshi::CreateFlightDisruptionMarketRequest& r) {
-		r.cover = kalshi::FlightCover::Cancelled;
+	EXPECT_FALSE(valid_with(flight, [](Flight& r) { r.delay_minutes.reset(); }));
+	EXPECT_FALSE(valid_with(flight, [](Flight& r) { r.delay_basis.reset(); }));
+	EXPECT_FALSE(valid_with(flight, [](Flight& r) {
+		r.cover = kalshi::FlightCover::Either;
+		r.delay_basis.reset();
 	}));
-	EXPECT_TRUE(valid_with(flight, [](kalshi::CreateFlightDisruptionMarketRequest& r) {
+	EXPECT_FALSE(valid_with(flight, [](Flight& r) { r.cover = kalshi::FlightCover::Cancelled; }));
+	EXPECT_FALSE(valid_with(flight, [](Flight& r) {
 		r.cover = kalshi::FlightCover::Cancelled;
+		r.delay_minutes.reset();
+	}));
+	EXPECT_FALSE(valid_with(flight, [](Flight& r) {
+		r.cover = kalshi::FlightCover::Cancelled;
+		r.delay_basis.reset();
+	}));
+	EXPECT_TRUE(valid_with(flight, [](Flight& r) {
+		r.cover = kalshi::FlightCover::Cancelled;
+		r.delay_basis.reset();
 		r.delay_minutes.reset();
 	}));
 
@@ -1173,4 +1187,22 @@ TEST(ApiSupport, EscapedEnumStringsDecodeAndInvalidEscapesFail) {
 		R"({"ticker":"KXA","side":"bid","count":"1.00","price":"0.50","time_in_force":"good\qtill_canceled","self_trade_prevention_type":"taker_at_cross"})",
 		{}});
 	EXPECT_FALSE(bad_escape.has_value());
+}
+
+// Without a null terminator, a bare enum string ends at the end of the buffer,
+// which Glaze's string readers report as end_reached rather than as an error.
+TEST(ApiSupport, BareEnumStringsParseWithoutANullTerminator) {
+	constexpr kalshi::detail::JsonReadOptions kSliceOptions{{.null_terminated = false}};
+	for (const std::string_view json :
+		 {std::string_view{R"("buy")"}, std::string_view{R"("b\u0075y")"}}) {
+		kalshi::Action action{};
+		EXPECT_FALSE(glz::read<kSliceOptions>(action, json)) << json;
+		EXPECT_EQ(action, kalshi::Action::Buy) << json;
+	}
+	for (const std::string_view json :
+		 {std::string_view{R"("b\qy")"}, std::string_view{"\"b\x01y\""}, std::string_view{R"("bu)"},
+		  std::string_view{R"("b\u0075)"}}) {
+		kalshi::Action action{};
+		EXPECT_TRUE(glz::read<kSliceOptions>(action, json)) << json;
+	}
 }

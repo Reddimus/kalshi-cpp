@@ -27,6 +27,7 @@
 #include "callback_slot.hpp"
 #include "frames.hpp"
 #include "lws_tls_backend.hpp"
+#include "orphans.hpp"
 #include "reconnect.hpp"
 #include "subscriptions.hpp"
 #include "ws_endpoint.hpp"
@@ -163,63 +164,6 @@ private:
 	std::uint64_t outer_;
 };
 
-/// Network threads of clients destroyed inside their own callbacks. Such a
-/// thread cannot join itself, so it finishes on its own; joining it here, at
-/// the latest from this object's destructor at exit, keeps it from racing
-/// process teardown. The destructor runs before OpenSSL's exit handler, which
-/// was registered earlier.
-class Orphans {
-public:
-	static Orphans& instance() {
-		static Orphans orphans;
-		return orphans;
-	}
-
-	Orphans(const Orphans&) = delete;
-	Orphans& operator=(const Orphans&) = delete;
-
-	~Orphans() {
-		try {
-			// Another service thread can destroy its own client and adopt itself
-			// while we are joining an earlier orphan, so drain until empty.
-			while (reap()) {
-			}
-		} catch (...) { // NOLINT(bugprone-empty-catch): process exit has no one to report to
-		}
-	}
-
-	void adopt(std::thread thread) {
-		const std::lock_guard lock(mutex_);
-		threads_.push_back(std::move(thread));
-	}
-
-	/// Joins every adopted thread except the calling one. Returns true if any
-	/// thread was joined.
-	bool reap() {
-		std::vector<std::thread> threads;
-		{
-			const std::lock_guard lock(mutex_);
-			threads.swap(threads_);
-		}
-		bool joined_any = false;
-		for (std::thread& thread : threads) {
-			if (thread.get_id() == std::this_thread::get_id()) {
-				adopt(std::move(thread));
-			} else if (thread.joinable()) {
-				thread.join();
-				joined_any = true;
-			}
-		}
-		return joined_any;
-	}
-
-private:
-	Orphans() = default;
-
-	std::mutex mutex_;
-	std::vector<std::thread> threads_;
-};
-
 /// Releases excess capacity after an unusually large frame so one 64 MiB
 /// snapshot does not pin heap memory for the lifetime of the client.
 constexpr std::size_t kBufferShrinkThreshold = std::size_t{256} * 1024U;
@@ -284,6 +228,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	detail::SubscriptionRegistry registry;
 	lws_context* context{nullptr};
 	std::thread thread;
+	detail::Orphans::Finished thread_finished; // set once `thread` has dropped its reference
 	std::thread::id service_id;
 
 	// Service thread only.
@@ -501,7 +446,15 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		attempting.reset();
 		{
 			const std::lock_guard lock(mutex);
-			thread = std::thread([self = shared_from_this()] { self->run(); });
+			std::shared_ptr<std::atomic<bool>> finished =
+				std::make_shared<std::atomic<bool>>(false);
+			thread = std::thread([self = shared_from_this(), finished]() mutable {
+				self->run();
+				// Drop the client first, so joining after the flag never waits on its teardown.
+				self.reset();
+				finished->store(true, std::memory_order_release);
+			});
+			thread_finished = std::move(finished);
 			service_id = thread.get_id();
 			(void)created_guard.release();
 		}
@@ -636,19 +589,21 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		if (on_service_thread()) {
 			// The thread holds its own reference and finishes after this callback.
 			std::thread self;
+			detail::Orphans::Finished finished;
 			{
 				const std::lock_guard lock(mutex);
 				self = std::move(thread);
+				finished = std::move(thread_finished);
 			}
 			if (self.joinable()) {
-				Orphans::instance().adopt(std::move(self));
+				detail::Orphans::instance().adopt(std::move(self), std::move(finished));
 			}
 			return;
 		}
 		const std::lock_guard lifecycle_lock(lifecycle);
 		stop(true); // in case a connect() started a session before we got the lock
 		reap();
-		Orphans::instance().reap();
+		detail::Orphans::instance().reap();
 	}
 
 	void run() {
@@ -716,7 +671,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		info.address = endpoint.host.c_str();
 		info.port = endpoint.port;
 		info.path = endpoint.path.c_str();
-		info.host = endpoint.host.c_str();
+		// The Host header. libwebsockets also takes the TLS server name and the
+		// name the certificate must carry from it, without the port.
+		info.host = endpoint.authority.c_str();
 		// Kalshi rejects upgrades that carry an Origin header, so leave it unset.
 		info.origin = nullptr;
 		info.ssl_connection =

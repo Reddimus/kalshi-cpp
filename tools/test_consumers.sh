@@ -58,6 +58,12 @@ extern "C" int kalshi_shared_probe() {
 	return signer || connect == nullptr || client.transport().get("/").has_value() ? 1 : 0;
 }
 CPP
+  # Links only the auth layer, so each layer target must carry its own dependencies.
+  cat > "$1/auth_only.cpp" <<'CPP'
+#include <kalshi/signer.hpp>
+
+int main() { return kalshi::Signer::from_pem("id", "not a key") ? 1 : 0; }
+CPP
   cat > "$1/macros.cpp" <<'CPP'
 #include <kalshi/error.hpp>
 #include <charconv>
@@ -95,6 +101,8 @@ add_executable(consumer main.cpp macros.cpp)
 target_link_libraries(consumer PRIVATE kalshi::kalshi)
 add_library(consumer_shared SHARED shared.cpp)
 target_link_libraries(consumer_shared PRIVATE kalshi::kalshi)
+add_executable(auth_only auth_only.cpp)
+target_link_libraries(auth_only PRIVATE kalshi::kalshi_auth)
 # Public headers must stay warning-free for projects that build with -Werror.
 target_compile_options(consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
 CMAKE
@@ -118,6 +126,8 @@ add_executable(consumer main.cpp macros.cpp)
 target_link_libraries(consumer PRIVATE kalshi::kalshi)
 add_library(consumer_shared SHARED shared.cpp)
 target_link_libraries(consumer_shared PRIVATE kalshi::kalshi)
+add_executable(auth_only auth_only.cpp)
+target_link_libraries(auth_only PRIVATE kalshi::kalshi_auth)
 # Public headers must stay warning-free for projects that build with -Werror.
 target_compile_options(consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
 CMAKE

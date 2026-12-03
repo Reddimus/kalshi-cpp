@@ -291,7 +291,7 @@ Result<ws::Subscription> SubscriptionRegistry::subscribe(ws::Channel channel,
 									 0,
 									 {}});
 	}
-	if (params.user_filter && ws::to_string(*params.user_filter).empty()) {
+	if (params.user_filter && *params.user_filter == ws::UserFilter::Unknown) {
 		return std::unexpected(
 			Error{ErrorCode::InvalidRequest, "SubscribeParams.user_filter must be known", 0, {}});
 	}
@@ -415,11 +415,9 @@ Result<void> SubscriptionRegistry::update(ws::Subscription subscription,
 		case State::Unsent:
 			if (!entry->held.empty()) {
 				// Changes from a lost connection follow the next confirmation;
-				// this one goes after them. As below, requests are dropped: the
-				// resubscribe sends fresh snapshots.
-				if (changes_subscription(params.action)) {
-					entry->held.push_back(params);
-				}
+				// this one goes after them. Requests never get here: the early
+				// return above takes them, and the resubscribe sends fresh snapshots.
+				entry->held.push_back(params);
 				break;
 			}
 			// No server subscription to change; the next subscribe carries it. A
@@ -612,7 +610,12 @@ Reaction SubscriptionRegistry::on_unsubscribed(const UnsubscribedFrame& frame) {
 Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 	Reaction reaction;
 	reaction.error = check_frame_seq(frame.sid, frame.seq, resync, reaction.frames);
-	const std::optional<InFlight> command = take(frame.id);
+	// Only list_subscriptions and update_subscription are answered with `ok`;
+	// a subscribe or unsubscribe with the same id still waits for its reply.
+	std::optional<InFlight> command = take_if(frame.id, Kind::List);
+	if (!command) {
+		command = take_if(frame.id, Kind::Update);
+	}
 	if (!command) {
 		return reaction;
 	}
@@ -631,7 +634,7 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 									 frame.sending_ts_ms};
 			return reaction;
 		}
-		// take() found the command, so the reply carried its id.
+		// take_if() found the command, so the reply carried its id.
 		reaction.message =
 			ws::SubscriptionList{frame.id.value_or(0), std::move(*list), frame.sending_ts_ms};
 		return reaction;
@@ -677,7 +680,11 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 		}
 	}
 	entry->filtered = entry->filtered || has_markets(entry->params);
-	reaction.message = std::move(updated);
+	// Restoring matches after a confirmation is not an update the caller asked
+	// for, just as markets restored by a subscribe are not.
+	if (!command->replay) {
+		reaction.message = std::move(updated);
+	}
 	return reaction;
 }
 

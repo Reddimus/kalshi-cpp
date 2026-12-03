@@ -1325,9 +1325,18 @@ class Generator:
             )
         if name == "CreateFlightDisruptionMarketRequest":
             return (
-                "\tif ((value.cover == FlightCover::Delayed || value.cover == FlightCover::Either) && !value.delay_minutes) {\n"
+                "\tconst bool delays = value.cover == FlightCover::Delayed || value.cover == FlightCover::Either;\n"
+                "\tif (delays && !value.delay_basis) {\n"
+                '\t\treturn invalid("CreateFlightDisruptionMarketRequest", "delay_basis", '
+                '"is required for delayed and either covers");\n'
+                "\t}\n"
+                "\tif (delays && !value.delay_minutes) {\n"
                 '\t\treturn invalid("CreateFlightDisruptionMarketRequest", "delay_minutes", '
                 '"is required for delayed and either covers");\n'
+                "\t}\n"
+                "\tif (value.cover == FlightCover::Cancelled && value.delay_basis) {\n"
+                '\t\treturn invalid("CreateFlightDisruptionMarketRequest", "delay_basis", '
+                '"must be omitted for cancelled cover");\n'
                 "\t}\n"
                 "\tif (value.cover == FlightCover::Cancelled && value.delay_minutes) {\n"
                 '\t\treturn invalid("CreateFlightDisruptionMarketRequest", "delay_minutes", '

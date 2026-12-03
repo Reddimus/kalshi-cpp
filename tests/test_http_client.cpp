@@ -681,15 +681,20 @@ TEST(HttpClientLoopback, NonPositiveTimeoutsAreRejectedInsteadOfDisablingTheTime
 	}
 }
 
-TEST(HttpClientLoopback, EmptyPostAndDeleteBodiesSendZeroContentLength) {
+TEST(HttpClientLoopback, EmptyWriteBodiesSendZeroContentLength) {
 	const LoopbackServer server(http_response(200, "{}"));
 	const kalshi::HttpClient client(config_for(server));
-	for (const kalshi::HttpMethod method : {kalshi::HttpMethod::POST, kalshi::HttpMethod::DEL}) {
+	for (const kalshi::HttpMethod method :
+		 {kalshi::HttpMethod::POST, kalshi::HttpMethod::PUT, kalshi::HttpMethod::DEL}) {
 		const kalshi::Result<kalshi::HttpResponse> result =
 			client.request(method, "/portfolio/orders", std::string_view{});
 		ASSERT_TRUE(result) << result.error().message;
 		EXPECT_EQ(result->status_code, 200);
-		EXPECT_TRUE(server.last().body.empty());
+		const RecordedRequest request = server.last();
+		EXPECT_EQ(request.method, kalshi::to_string(method));
+		ASSERT_TRUE(request.headers.contains("content-length")) << request.method;
+		EXPECT_EQ(request.headers.at("content-length"), "0") << request.method;
+		EXPECT_TRUE(request.body.empty());
 	}
 }
 

@@ -99,9 +99,7 @@ int main(int argc, char** argv) {
 	});
 	ws.on_error([&books, &resync_retries, &subscription](const kalshi::WsError& error) {
 		std::cerr << "error: " << error.message << '\n';
-		if (error.subscription && *error.subscription == subscription && error.code == 0 &&
-			(error.message.starts_with("Sequence gap") ||
-			 error.message.starts_with("Malformed "))) {
+		if (example::invalidates_books(error, subscription)) {
 			books.clear();
 			resync_retries.clear();
 		}

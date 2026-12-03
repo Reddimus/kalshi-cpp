@@ -680,6 +680,11 @@ TEST(WsSubscriptions, EbattleMatchesAreAddedAgainAfterEachConfirmation) {
 	EXPECT_EQ(
 		again.frames[0],
 		R"({"id":6,"cmd":"update_subscription","params":{"sid":8,"action":"subscribe_matches","match_ids":["m2"]}})");
+	// Restoring matches after a reconnect is not an update the caller asked
+	// for, as with markets, which the subscribe itself restores.
+	const Reaction restored = registry.on_ok({6, 8, std::nullopt, R"({"match_ids":["m2"]})"});
+	EXPECT_FALSE(restored.message.has_value());
+	EXPECT_FALSE(restored.error.has_value());
 }
 
 TEST(WsSubscriptions, EbattleMatchesChosenBeforeConnectingFollowTheFirstConfirmation) {
@@ -2072,6 +2077,38 @@ TEST(WsSubscriptions, RejectsDuplicateSubscribeOnEveryChannelAndUnknownUserFilte
 	ASSERT_FALSE(bad_filter.has_value());
 	EXPECT_EQ(bad_filter.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_TRUE(frames.empty());
+
+	// Unset is the spec's "" (its default), a valid value.
+	const kalshi::Result<kalshi::ws::Subscription> unset_filter = registry.subscribe(
+		Channel::Communications, {.user_filter = kalshi::ws::UserFilter::Unset}, true, frames);
+	ASSERT_TRUE(unset_filter.has_value()) << unset_filter.error().message;
+	ASSERT_EQ(frames.size(), 1U);
+	EXPECT_NE(frames[0].find(R"("user_filter":"")"), std::string::npos) << frames[0];
+}
+
+// Only update_subscription and list_subscriptions are answered with `ok`. An
+// `ok` carrying another command's id must leave that command waiting.
+TEST(WsSubscriptions, OkRepliesLeaveSubscribeAndUnsubscribeCommandsInFlight) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription ticker =
+		registry.subscribe(Channel::Ticker, {.market_ticker = "KXA"}, true, frames).value();
+	const std::int64_t subscribe_id = id_of(frames.back());
+	frames.clear();
+	EXPECT_FALSE(registry.on_ok({subscribe_id, std::nullopt}).message.has_value());
+	const Reaction confirmed = registry.on_subscribed({subscribe_id, "ticker", 5});
+	ASSERT_TRUE(confirmed.message.has_value());
+	EXPECT_TRUE(confirmed.frames.empty()); // no unsubscribe for an unowned sid
+
+	ASSERT_TRUE(registry.unsubscribe(ticker, frames).has_value());
+	const std::int64_t unsubscribe_id = id_of(frames.back());
+	frames.clear();
+	EXPECT_FALSE(registry.on_ok({unsubscribe_id, 5}).message.has_value());
+	// The server refuses the unsubscribe, so the subscription is active again.
+	(void)registry.on_error({unsubscribe_id, 5, std::nullopt, 9, "refused", std::nullopt}, false);
+	ASSERT_TRUE(registry.unsubscribe(ticker, frames).has_value());
+	ASSERT_EQ(frames.size(), 1U);
+	EXPECT_NE(frames[0].find(R"("cmd":"unsubscribe")"), std::string::npos) << frames[0];
 }
 
 TEST(WsSubscriptions, ExplicitEmptyOkListClearsServerPrunedMarkets) {

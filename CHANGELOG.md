@@ -32,6 +32,40 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of delivered as an all-default update. This covers plain and optional enum members
   ([#173](https://github.com/Reddimus/kalshi-cpp/issues/173),
   [#177](https://github.com/Reddimus/kalshi-cpp/issues/177)).
+- `WebSocketClient::subscribe()` accepts `ws::UserFilter::Unset`, the spec's `""` default; it
+  used to reject it as unknown.
+- An `ok` reply carrying the id of a pending `subscribe` or `unsubscribe` no longer consumes that
+  command, which left the subscription stuck in `Pending` or `Unsubscribing`.
+- Reconnecting an `ebattle_scores` subscription no longer delivers a `ws::Updated` for the match
+  IDs it restores, matching how markets restored by a resubscribe behave.
+- Reading a bare JSON enum string without a null terminator, where the closing quote ends the
+  buffer, now yields its value and rejects invalid escapes. It used to leave the value `Unknown`
+  and accept invalid input. Every current caller reads enums inside an object, so no shipped
+  parse was affected.
+- `create_flight_disruption_market()` now rejects a `delayed` or `either` request without
+  `delay_basis`, and a `cancelled` one with it, before sending; Kalshi answers both with
+  `invalid_parameters`. Only `delay_minutes` was checked before.
+- `example_stream_orderbook` now rebuilds its books after a sequence gap or an unparsable frame.
+  It matched error text the SDK never sends, so a gap left stale books in place.
+- A FetchContent build now defines the per-layer targets the installed package exports
+  (`kalshi::kalshi_core`, `_auth`, `_http`, `_models`, `_ws`, and `_api`).
+- The API reference no longer shows the build machine's path in Markdown page titles.
+- A `WebSocketClient` destroyed inside its own callback no longer leaves its finished network
+  thread unjoined until another client is destroyed elsewhere or the process exits. Apps that
+  replace their client from a callback no longer accumulate thread stacks.
+- `WebSocketClient::connect()` now returns `ErrorCode::InvalidRequest` unless the host in
+  `WsConfig::url` is a DNS name, an IPv4 address, or a bracketed IPv6 address. libwebsockets
+  reads a host that starts with `+` as a UNIX socket path, so `ws://+name/ws` connected to a
+  local socket. IPv6 zone IDs such as `[fe80::1%eth0]` are no longer accepted.
+- The WebSocket handshake's `Host` header now matches the URL: it includes a port other than
+  the scheme's default and puts an IPv6 address in brackets. It used to carry the bare host.
+
+### Security
+
+- `WebSocketClient::connect()` now returns `ErrorCode::InvalidRequest` for a `wss://` URL whose
+  host is an IPv6 address. With libwebsockets older than 5.1, the client accepted any
+  certificate from a trusted authority for such a URL, whatever host it named. DNS names and
+  IPv4 addresses were always checked.
 
 ## [0.11.0] - 2026-12-02
 
