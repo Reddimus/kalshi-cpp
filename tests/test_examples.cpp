@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "../examples/orderbook.hpp"
+#include "frames.hpp"
+#include "subscriptions.hpp"
 
 TEST(OrderbookExample, RejectsOverflowWithoutChangingTheBook) {
 	example::Levels levels{{4200, (std::numeric_limits<std::int64_t>::max)()}};
@@ -110,4 +112,38 @@ TEST(OrderbookExample, InvalidUpdatesRequestRecoveryAndDeltasWaitForASnapshot) {
 	snapshot.msg.no_dollars_fp = std::vector<std::array<std::string, 2>>{{"0.6000", "-1.00"}};
 	change = books.consume(snapshot);
 	EXPECT_TRUE(change.needs_snapshot);
+}
+
+// The example clears its books on the errors the client actually reports.
+TEST(OrderbookExample, GapsAndUnparsedFramesInvalidateOnlyTheirSubscription) {
+	kalshi::detail::SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription book = registry
+											  .subscribe(kalshi::ws::Channel::OrderbookDelta,
+														 {.market_tickers = {"KXA"}}, true, frames)
+											  .value();
+	(void)registry.on_subscribed({2, "orderbook_delta", 5});
+	const kalshi::ws::Subscription other{book.id + 1, kalshi::ws::Channel::OrderbookDelta};
+
+	kalshi::ws::Update<kalshi::ws::OrderbookDelta> first;
+	first.sid = 5;
+	first.seq = 1;
+	kalshi::WsMessage message = first;
+	(void)registry.on_data(message, true);
+	kalshi::ws::Update<kalshi::ws::OrderbookDelta> skipped;
+	skipped.sid = 5;
+	skipped.seq = 3;
+	message = skipped;
+	const kalshi::detail::Reaction gap = registry.on_data(message, true);
+	ASSERT_TRUE(gap.error.has_value());
+	EXPECT_TRUE(example::invalidates_books(*gap.error, book)) << gap.error->message;
+	EXPECT_FALSE(example::invalidates_books(*gap.error, other));
+
+	const kalshi::detail::Reaction unparsed =
+		registry.on_malformed({"orderbook_delta", 5, 4, std::nullopt}, true);
+	ASSERT_TRUE(unparsed.error.has_value());
+	EXPECT_TRUE(example::invalidates_books(*unparsed.error, book)) << unparsed.error->message;
+
+	EXPECT_FALSE(
+		example::invalidates_books(kalshi::WsError{0, "Failed to write to the WebSocket"}, book));
 }

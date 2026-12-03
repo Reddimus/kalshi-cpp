@@ -1,6 +1,7 @@
 #pragma once
 
 #include "kalshi/fixed_point.hpp"
+#include "kalshi/websocket.hpp"
 #include "kalshi/ws_models.hpp"
 
 #include <array>
@@ -122,5 +123,14 @@ public:
 private:
 	std::map<std::string, Book> books_;
 };
+
+// Whether `error` means the books of `subscription` can no longer be trusted:
+// a sequence gap or a frame that could not be parsed. The client has already
+// asked for fresh snapshots, which rebuild the books.
+inline bool invalidates_books(const kalshi::WsError& error, kalshi::ws::Subscription subscription) {
+	return error.code == 0 && error.subscription == subscription &&
+		   (error.message.starts_with("Missed messages ") ||
+			error.message.starts_with("Could not parse a "));
+}
 
 } // namespace example
