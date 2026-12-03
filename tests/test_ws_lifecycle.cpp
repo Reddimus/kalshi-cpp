@@ -6,7 +6,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <gtest/gtest.h>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -14,6 +16,7 @@
 
 #include "callback_slot.hpp"
 #include "http_path.hpp"
+#include "orphans.hpp"
 #include "reconnect.hpp"
 #include "test_signer_fixture.hpp"
 #include "ws_endpoint.hpp"
@@ -460,4 +463,48 @@ TEST(CallbackSlot, ReplacedCapturesCanReenterRegistration) {
 	slot.set({});
 	EXPECT_TRUE(released);
 	slot.invoke();
+}
+
+// A client destroyed in its own callback leaves its network thread behind.
+// Adopting the next one joins those that have finished, so they don't pile up.
+TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
+	kalshi::detail::Orphans orphans;
+	const auto finish_at_once = [] { // auto-ok: lambda
+		std::shared_ptr<std::atomic<bool>> finished = std::make_shared<std::atomic<bool>>(false);
+		std::thread thread([finished] { finished->store(true, std::memory_order_release); });
+		while (!finished->load(std::memory_order_acquire)) {
+			std::this_thread::yield();
+		}
+		return std::pair{std::move(thread), std::move(finished)};
+	};
+
+	auto [first, first_finished] = finish_at_once(); // auto-ok: structured binding
+	orphans.adopt(std::move(first), std::move(first_finished));
+	EXPECT_EQ(orphans.size(), 1U);
+
+	std::promise<void> release;
+	std::shared_future<void> released = release.get_future().share();
+	std::shared_ptr<std::atomic<bool>> running_finished =
+		std::make_shared<std::atomic<bool>>(false);
+	std::thread running([released, running_finished] {
+		released.wait();
+		running_finished->store(true, std::memory_order_release);
+	});
+	orphans.adopt(std::move(running), running_finished);
+	EXPECT_EQ(orphans.size(), 1U); // the first was joined; the running one stays
+
+	auto [third, third_finished] = finish_at_once(); // auto-ok: structured binding
+	orphans.adopt(std::move(third), std::move(third_finished));
+	EXPECT_EQ(orphans.size(), 2U); // still running, so not joined
+
+	release.set_value();
+	while (!running_finished->load(std::memory_order_acquire)) {
+		std::this_thread::yield();
+	}
+	auto [fourth, fourth_finished] = finish_at_once(); // auto-ok: structured binding
+	orphans.adopt(std::move(fourth), std::move(fourth_finished));
+	EXPECT_EQ(orphans.size(), 1U);
+
+	EXPECT_TRUE(orphans.reap());
+	EXPECT_EQ(orphans.size(), 0U);
 }

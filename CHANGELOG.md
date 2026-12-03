@@ -50,6 +50,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A FetchContent build now defines the per-layer targets the installed package exports
   (`kalshi::kalshi_core`, `_auth`, `_http`, `_models`, `_ws`, and `_api`).
 - The API reference no longer shows the build machine's path in Markdown page titles.
+- A `WebSocketClient` destroyed inside its own callback no longer leaves its finished network
+  thread unjoined until another client is destroyed elsewhere or the process exits. Apps that
+  replace their client from a callback no longer accumulate thread stacks.
 - `WebSocketClient::connect()` now returns `ErrorCode::InvalidRequest` unless the host in
   `WsConfig::url` is a DNS name, an IPv4 address, or a bracketed IPv6 address. libwebsockets
   reads a host that starts with `+` as a UNIX socket path, so `ws://+name/ws` connected to a
