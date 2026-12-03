@@ -6,6 +6,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A WebSocket data frame whose `msg` holds nothing but an enum value this SDK does not know
+  (or, for an enum without an empty-string value, `""`) is now rejected as malformed instead
+  of delivered as an all-default update. This covers plain and optional enum members
+  ([#173](https://github.com/Reddimus/kalshi-cpp/issues/173),
+  [#177](https://github.com/Reddimus/kalshi-cpp/issues/177)).
+
 ## [0.11.0] - 2026-12-02
 
 ### Added

@@ -81,6 +81,22 @@ struct IsStdArray<std::array<T, N>> : std::true_type {};
 template <typename T>
 concept EnumWithUnset = std::is_enum_v<T> && requires { T::Unset; };
 
+/// Whether an enum member holds a value this SDK knows. `Unknown`, the
+/// value-initialized default, and `Unset`, the empty string, carry no content.
+template <typename E>
+	requires std::is_enum_v<E>
+[[nodiscard]] constexpr bool enum_has_content(E value) noexcept {
+	if constexpr (requires { E::Unknown; }) {
+		static_assert(E{} == E::Unknown, "Unknown must be the value-initialized default");
+	}
+	if constexpr (EnumWithUnset<E>) {
+		if (value == E::Unset) {
+			return false;
+		}
+	}
+	return value != E{};
+}
+
 template <typename T>
 concept ReflectedWsStruct =
 	std::is_aggregate_v<std::remove_cvref_t<T>> && glz::reflectable<std::remove_cvref_t<T>> &&
@@ -130,8 +146,8 @@ template <typename Field>
 			return raw_json_has_content(*field);
 		} else if constexpr (std::same_as<Inner, std::string>) {
 			return !field->empty();
-		} else if constexpr (EnumWithUnset<Inner>) {
-			return *field != Inner::Unset;
+		} else if constexpr (std::is_enum_v<Inner>) {
+			return enum_has_content(*field);
 		} else if constexpr (ReflectedWsStruct<Inner>) {
 			return struct_has_non_default(*field);
 		} else {
@@ -143,8 +159,8 @@ template <typename Field>
 		return !field.empty();
 	} else if constexpr (ReflectedWsStruct<Plain>) {
 		return struct_has_non_default(field);
-	} else if constexpr (EnumWithUnset<Plain>) {
-		return field != Plain{} && field != Plain::Unset;
+	} else if constexpr (std::is_enum_v<Plain>) {
+		return enum_has_content(field);
 	} else {
 		return field != Plain{};
 	}
@@ -189,6 +205,10 @@ template <ReflectedWsStruct T, std::size_t I = 0>
 				using Inner = std::remove_cvref_t<typename UnwrapOptional<Field>::type>;
 				if constexpr (ReflectedWsStruct<Inner>) {
 					return first_char == '{' && json_has_recognized_non_null<Inner>(raw_value);
+				} else if constexpr (std::is_enum_v<Inner>) {
+					// Every known value differs from the default, so the struct
+					// check decides; an unknown string reads as Unknown.
+					return false;
 				} else {
 					return true;
 				}
@@ -219,7 +239,7 @@ template <ReflectedWsStruct T>
 }
 
 /// Whether `msg` carries a value for any member `T` knows. An explicit 0, false,
-/// or [] is a value; null and "" are not.
+/// or [] is a value; null, "", and an enum value this SDK does not know are not.
 template <ReflectedWsStruct T>
 [[nodiscard]] inline bool has_recognized_content(T& msg, std::string_view msg_json) {
 	if (struct_has_non_default(msg)) {
