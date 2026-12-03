@@ -210,8 +210,7 @@ void BM_CollectPages(benchmark::State& state, int pages, int per_page) {
 BENCHMARK_CAPTURE(BM_CollectPages, 1x1000, 1, 1000);
 BENCHMARK_CAPTURE(BM_CollectPages, 5x200, 5, 200);
 
-void BM_WsParse(benchmark::State& state, std::string_view text) {
-	const std::string frame{text}; // received frames arrive in a std::string
+void BM_WsParse(benchmark::State& state, std::string frame) {
 	if (!kalshi::detail::parse_message(frame)) {
 		state.SkipWithError("frame did not parse");
 		return;
@@ -224,10 +223,13 @@ void BM_WsParse(benchmark::State& state, std::string_view text) {
 	loop.report(state);
 	state.SetBytesProcessed(state.iterations() * static_cast<std::int64_t>(frame.size()));
 }
-BENCHMARK_CAPTURE(BM_WsParse, trade, fixtures::kTradeFrame);
-BENCHMARK_CAPTURE(BM_WsParse, orderbook_delta, fixtures::kDeltaFrame);
-BENCHMARK_CAPTURE(BM_WsParse, fill, fixtures::kFillFrame);
-BENCHMARK_CAPTURE(BM_WsParse, ticker, fixtures::kTickerFrame);
+BENCHMARK_CAPTURE(BM_WsParse, trade, std::string{fixtures::kTradeFrame});
+BENCHMARK_CAPTURE(BM_WsParse, trade_with_null, std::string{fixtures::kTradeFrameWithNull});
+BENCHMARK_CAPTURE(BM_WsParse, orderbook_delta, std::string{fixtures::kDeltaFrame});
+BENCHMARK_CAPTURE(BM_WsParse, fill, std::string{fixtures::kFillFrame});
+BENCHMARK_CAPTURE(BM_WsParse, ticker, std::string{fixtures::kTickerFrame});
+BENCHMARK_CAPTURE(BM_WsParse, market_lifecycle_v2, std::string{fixtures::kMarketLifecycleV2Frame});
+BENCHMARK_CAPTURE(BM_WsParse, orderbook_snapshot, fixtures::orderbook_snapshot_frame(100));
 
 void BM_SerializeBatchCreate(benchmark::State& state) {
 	const kalshi::BatchCreateOrdersV2Request payload = fixtures::batch_create_request(50);

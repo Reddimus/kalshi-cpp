@@ -90,7 +90,8 @@ MalformedFrame malformed_with_envelope(std::string_view type, const std::string&
 } // namespace
 
 Frame parse_frame(const std::string& json) {
-	const std::string_view type = envelope_type(json);
+	const DecodedString decoded_type = envelope_type(json);
+	const std::string_view type = decoded_type.view();
 	if (type == "subscribed") {
 		SubscribedWire wire;
 		if (glz::read<kControlReadOptions>(wire, json) || !is_positive(wire.msg.sid)) {
@@ -137,7 +138,8 @@ Frame parse_frame(const std::string& json) {
 }
 
 std::optional<WsMessage> parse_message(const std::string& json) {
-	return parse_data_frame(envelope_type(json), json);
+	const DecodedString type = envelope_type(json);
+	return parse_data_frame(type.view(), json);
 }
 
 ParsedUpdated parse_updated_fields(const std::string& msg) {

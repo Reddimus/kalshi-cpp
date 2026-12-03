@@ -14,6 +14,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "../json.hpp"
@@ -33,6 +34,47 @@ struct DataFrameEnvelope {
 	std::optional<std::int64_t> sending_ts_ms;
 	glz::raw_json_view msg;
 };
+
+/// Reads a data frame's `msg` directly into the caller's target `T`, resetting
+/// it if a duplicate `msg` key appears later in the envelope.
+template <typename T>
+struct SinglePassMsgRef {
+	SinglePassMsgRef() = default;
+	explicit SinglePassMsgRef(T& target) noexcept : value(&target) {}
+
+	T* value{nullptr};
+	bool seen{false};
+};
+
+/// DataFrameEnvelope, but reading `msg` into the result instead of slicing it.
+template <typename T>
+struct TypedDataFrameEnvelope {
+	std::int64_t sid{0};
+	std::optional<std::int64_t> seq;
+	std::optional<std::int64_t> id;
+	std::optional<std::int64_t> sending_ts_ms;
+	SinglePassMsgRef<T> msg;
+};
+
+} // namespace kalshi::detail
+
+namespace glz {
+
+template <typename T>
+struct from<JSON, kalshi::detail::SinglePassMsgRef<T>> {
+	template <auto Opts>
+	static void op(kalshi::detail::SinglePassMsgRef<T>& target, auto&& ctx, auto&& it, auto&& end) {
+		if (target.seen) {
+			*target.value = T{};
+		}
+		target.seen = true;
+		parse<JSON>::op<Opts>(*target.value, ctx, it, end);
+	}
+};
+
+} // namespace glz
+
+namespace kalshi::detail {
 
 struct PartialEnvelope {
 	std::optional<std::int64_t> sid;
@@ -278,22 +320,24 @@ template <ReflectedWsStruct T>
 	return envelope;
 }
 
-/// Reads a data frame into ws::Update<T>, retrying msg without null members when
-/// Kalshi sends null for a field its spec marks non-null.
-template <typename T, bool RequireSeq = false>
-[[nodiscard]] std::optional<WsMessage> read_update(const std::string& json) {
-	DataFrameEnvelope envelope;
-	if (glz::read<kWsEnvelopeReadOptions>(envelope, json) || envelope.sid < 1) {
-		return std::nullopt;
-	}
+template <bool RequireSeq>
+[[nodiscard]] constexpr bool valid_envelope_seq(const std::optional<std::int64_t>& seq) noexcept {
 	if constexpr (RequireSeq) {
-		if (!envelope.seq || *envelope.seq < 1) {
-			return std::nullopt;
-		}
+		return seq.has_value() && *seq >= 1;
 	} else {
-		if (envelope.seq && *envelope.seq < 1) {
-			return std::nullopt;
-		}
+		return !seq.has_value() || *seq >= 1;
+	}
+}
+
+/// The two-step read behind read_update(): the envelope with `msg` as raw text,
+/// then `msg` itself, so it can retry without null members and find explicit
+/// 0, false, or [] values in the text.
+template <typename T, bool RequireSeq>
+[[nodiscard]] std::optional<WsMessage> read_update_fallback(const std::string& json) {
+	DataFrameEnvelope envelope;
+	if (glz::read<kWsEnvelopeReadOptions>(envelope, json) || envelope.sid < 1 ||
+		!valid_envelope_seq<RequireSeq>(envelope.seq)) {
+		return std::nullopt;
 	}
 	if (!is_non_empty_json_object(envelope.msg.str)) {
 		return std::nullopt;
@@ -301,50 +345,143 @@ template <typename T, bool RequireSeq = false>
 
 	constexpr JsonReadOptions kWsMsgOptions{
 		{.null_terminated = false, .error_on_unknown_keys = false}};
-	ws::Update<T> update;
+	std::optional<WsMessage> result{std::in_place, std::in_place_type<ws::Update<T>>};
+	ws::Update<T>& update = std::get<ws::Update<T>>(*result);
 	std::string_view effective_msg = envelope.msg.str;
 	std::string stripped_msg;
 	if (glz::read<kWsMsgOptions>(update.msg, envelope.msg.str)) {
 		if (glz::validate_json(json)) {
-			return std::nullopt;
+			result.reset();
+			return result;
 		}
 		stripped_msg = strip_null_members(envelope.msg.str);
 		update.msg = T{};
 		if (glz::read<kWsMsgOptions>(update.msg, stripped_msg)) {
-			return std::nullopt;
+			result.reset();
+			return result;
 		}
 		effective_msg = stripped_msg;
 	}
 	if (!has_recognized_content(update.msg, effective_msg)) {
-		return std::nullopt;
+		result.reset();
+		return result;
 	}
 	update.sid = envelope.sid;
 	update.seq = envelope.seq;
 	update.id = envelope.id;
 	update.sending_ts_ms = envelope.sending_ts_ms;
-	return WsMessage{std::move(update)};
+	return result;
 }
+
+/// Reads a data frame into ws::Update<T>, parsing `msg` in the same pass as the
+/// envelope. A frame that fails that read, or whose `msg` holds only defaults,
+/// goes through read_update_fallback(), which handles null members, explicit
+/// 0, false, or [] values, and an invalid `msg` that a later one replaces.
+template <typename T, bool RequireSeq = false>
+[[nodiscard]] std::optional<WsMessage> read_update(const std::string& json) {
+	std::optional<WsMessage> result{std::in_place, std::in_place_type<ws::Update<T>>};
+	ws::Update<T>& update = std::get<ws::Update<T>>(*result);
+	TypedDataFrameEnvelope<T> envelope{.msg = SinglePassMsgRef<T>{update.msg}};
+	if (!glz::read<kWsReadOptions>(envelope, json)) {
+		if (envelope.sid < 1 || !envelope.msg.seen ||
+			!valid_envelope_seq<RequireSeq>(envelope.seq)) {
+			result.reset();
+			return result;
+		}
+		if (struct_has_non_default(update.msg)) {
+			update.sid = envelope.sid;
+			update.seq = envelope.seq;
+			update.id = envelope.id;
+			update.sending_ts_ms = envelope.sending_ts_ms;
+			return result;
+		}
+	}
+	result = read_update_fallback<T, RequireSeq>(json);
+	return result;
+}
+
+/// A JSON string value kept as a non-owning view unless decoding escapes
+/// required a std::string.
+class DecodedString {
+public:
+	DecodedString() = default;
+	explicit DecodedString(std::string_view borrowed) noexcept : value_(borrowed) {}
+	explicit DecodedString(std::string owned) noexcept : value_(std::move(owned)) {}
+
+	[[nodiscard]] std::string_view view() const noexcept {
+		if (const std::string* owned = std::get_if<std::string>(&value_)) {
+			return *owned;
+		}
+		if (const std::string_view* borrowed = std::get_if<std::string_view>(&value_)) {
+			return *borrowed;
+		}
+		return {};
+	}
+
+	[[nodiscard]] bool operator==(std::string_view rhs) const noexcept { return view() == rhs; }
+
+private:
+	std::variant<std::string_view, std::string> value_{std::string_view{}};
+};
 
 struct TypeField {
 	std::string_view type;
 };
 
-struct EventTypeField {
-	struct Msg {
-		std::string_view event_type;
-	} msg;
+struct OwnedTypeField {
+	std::string type;
 };
 
-/// A frame's `type`. Reading stops as soon as it is found.
-[[nodiscard]] inline std::string_view envelope_type(const std::string& json) {
+/// An envelope read only for its last `msg`, which goes into the caller's `T`.
+template <typename T>
+struct LastMsgEnvelope {
+	SinglePassMsgRef<T> msg;
+};
+
+struct EventTypeMsg {
+	std::string_view event_type;
+};
+
+struct OwnedEventTypeMsg {
+	std::string event_type;
+};
+
+/// A frame's `type`. Reading stops as soon as it is found, allocating only when
+/// the raw string contains escapes or control bytes.
+[[nodiscard]] inline DecodedString envelope_type(const std::string& json) {
 	TypeField field;
-	return glz::read<kWsPartialOptions>(field, json) ? std::string_view{} : field.type;
+	if (glz::read<kWsPartialOptions>(field, json)) {
+		return {};
+	}
+	if (!needs_json_unescape(field.type)) {
+		return DecodedString{field.type};
+	}
+	OwnedTypeField owned;
+	if (glz::read<kWsPartialOptions>(owned, json)) {
+		return {};
+	}
+	return DecodedString{std::move(owned.type)};
 }
 
-/// `msg.event_type`, which tells apart messages that share a `type`.
-[[nodiscard]] inline std::string_view msg_event_type(const std::string& json) {
-	EventTypeField field;
-	return glz::read<kWsPartialOptions>(field, json) ? std::string_view{} : field.msg.event_type;
+/// `msg.event_type`, which tells apart messages that share a `type`, allocating
+/// only when the raw string contains escapes or control bytes. It reads the
+/// whole frame, since read_update() keeps the last of duplicate `msg` keys.
+[[nodiscard]] inline DecodedString msg_event_type(const std::string& json) {
+	EventTypeMsg msg;
+	LastMsgEnvelope<EventTypeMsg> envelope{.msg = SinglePassMsgRef<EventTypeMsg>{msg}};
+	if (glz::read<kWsReadOptions>(envelope, json)) {
+		return {};
+	}
+	if (!needs_json_unescape(msg.event_type)) {
+		return DecodedString{msg.event_type};
+	}
+	OwnedEventTypeMsg owned;
+	LastMsgEnvelope<OwnedEventTypeMsg> owned_envelope{
+		.msg = SinglePassMsgRef<OwnedEventTypeMsg>{owned}};
+	if (glz::read<kWsReadOptions>(owned_envelope, json)) {
+		return {};
+	}
+	return DecodedString{std::move(owned.event_type)};
 }
 
 template <typename Params>

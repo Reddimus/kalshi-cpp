@@ -6,6 +6,22 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- WebSocket data frames parse `msg` in the same pass as their envelope instead of reading it
+  twice. In the benchmarks that takes 35–49% less time per frame with Apple clang and GCC, and
+  about 16% less for `market_lifecycle_v2`. Frames that hold `null` where the spec says a member
+  is never null still take the two-step read and now cost 2–13% more; none turned up in 211,086
+  live frames.
+
+### Fixed
+
+- Read WebSocket frames whose `type`, or `market_lifecycle_v2` `event_type`, contains a JSON
+  escape such as `trade`. They were ignored, so an escaped `subscribed` reply never
+  confirmed its subscription.
+- Pick the message type of a `market_lifecycle_v2` frame that repeats `msg` from the last
+  `msg`, which is the one its content is read from.
+
 ## [0.12.0] - 2026-12-03
 
 ### Added

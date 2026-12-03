@@ -640,3 +640,124 @@ TEST(WsFrames, ControlAndUnsequencedFramesRejectNonPositiveSeqAndKeepEnvelopeOnE
 	EXPECT_EQ(malformed->sid, 3);
 	EXPECT_EQ(malformed->seq, 7);
 }
+
+TEST(WsFrames, EscapedEnvelopeTypeDecodesBeforeDispatch) {
+	const kalshi::detail::Frame trade_frame = kalshi::detail::parse_frame(
+		R"({"type":"\u0074rade","sid":11,"seq":2,"msg":{"trade_id":"t1","market_ticker":"KXA","count_fp":"1.00"}})");
+	const kalshi::ws::Update<kalshi::ws::Trade>* trade =
+		as<kalshi::ws::Update<kalshi::ws::Trade>>(trade_frame);
+	ASSERT_NE(trade, nullptr);
+	EXPECT_EQ(trade->sid, 11);
+	EXPECT_EQ(trade->seq, 2);
+	EXPECT_EQ(trade->msg.trade_id, "t1");
+	EXPECT_EQ(trade->msg.market_ticker, "KXA");
+
+	const kalshi::detail::Frame subscribed_frame = kalshi::detail::parse_frame(
+		R"({"id":1,"type":"\u0073ubscribed","msg":{"channel":"trade","sid":7}})");
+	const kalshi::detail::SubscribedFrame* ack =
+		std::get_if<kalshi::detail::SubscribedFrame>(&subscribed_frame);
+	ASSERT_NE(ack, nullptr);
+	EXPECT_EQ(ack->channel, "trade");
+	EXPECT_EQ(ack->sid, 7);
+
+	// Invalid escapes and unescaped control characters are rejected.
+	EXPECT_TRUE(std::holds_alternative<std::monostate>(kalshi::detail::parse_frame(
+		R"({"type":"trade\q","sid":1,"seq":1,"msg":{"market_ticker":"KXA"}})")));
+	EXPECT_TRUE(std::holds_alternative<std::monostate>(kalshi::detail::parse_frame(
+		std::string{"{\"type\":\"tr\x01"
+					"ade\",\"sid\":1,\"seq\":1,\"msg\":{\"market_ticker\":\"KXA\"}}"})));
+}
+
+TEST(WsFrames, EscapedMarketLifecycleEventTypeDecodesBeforeDispatch) {
+	const kalshi::detail::Frame metadata_frame = kalshi::detail::parse_frame(
+		R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"event_type":"metadata\u005fupdated","market_ticker":"KXA","floor_strike":70.5,"yes_sub_title":"70.5 or above"}})");
+	const kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated>* metadata =
+		as<kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated>>(metadata_frame);
+	ASSERT_NE(metadata, nullptr);
+	EXPECT_EQ(metadata->sid, 1);
+	EXPECT_EQ(metadata->seq, 4);
+	EXPECT_EQ(metadata->msg.market_ticker, "KXA");
+	EXPECT_EQ(metadata->msg.floor_strike, 70.5);
+	EXPECT_EQ(metadata->msg.yes_sub_title, "70.5 or above");
+
+	// msg before type with escapes in both fields.
+	const kalshi::detail::Frame reordered_metadata = kalshi::detail::parse_frame(
+		R"({"msg":{"market_ticker":"KXB","event_type":"metadata\u005fupdated","cap_strike":90.0},"type":"market\u005flifecycle_v2","sid":3,"seq":9})");
+	const kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated>* reordered =
+		as<kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated>>(reordered_metadata);
+	ASSERT_NE(reordered, nullptr);
+	EXPECT_EQ(reordered->sid, 3);
+	EXPECT_EQ(reordered->seq, 9);
+	EXPECT_EQ(reordered->msg.market_ticker, "KXB");
+	EXPECT_EQ(reordered->msg.cap_strike, 90.0);
+
+	EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(kalshi::detail::parse_frame(
+		R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{"event_type":"metadata\q","market_ticker":"KXA"}})")));
+}
+
+TEST(WsFrames, DuplicateKeysAndFieldOrderingMatchLastWinsSemantics) {
+	// `msg` before `type` and `sid`.
+	const kalshi::detail::Frame msg_first = kalshi::detail::parse_frame(
+		R"({"msg":{"market_ticker":"KXA","price_dollars":"0.4800"},"sid":5,"type":"ticker"})");
+	const kalshi::ws::Update<kalshi::ws::Ticker>* ticker_first =
+		as<kalshi::ws::Update<kalshi::ws::Ticker>>(msg_first);
+	ASSERT_NE(ticker_first, nullptr);
+	EXPECT_EQ(ticker_first->sid, 5);
+	EXPECT_EQ(ticker_first->msg.market_ticker, "KXA");
+	EXPECT_EQ(ticker_first->msg.price_dollars, "0.4800");
+
+	// A later `msg` replaces the earlier one instead of merging fields.
+	const kalshi::detail::Frame dup_msg = kalshi::detail::parse_frame(
+		R"({"type":"ticker","sid":5,"msg":{"market_ticker":"KXA","price_dollars":"0.4800"},"msg":{"market_ticker":"KXB"}})");
+	const kalshi::ws::Update<kalshi::ws::Ticker>* replaced =
+		as<kalshi::ws::Update<kalshi::ws::Ticker>>(dup_msg);
+	ASSERT_NE(replaced, nullptr);
+	EXPECT_EQ(replaced->msg.market_ticker, "KXB");
+	EXPECT_TRUE(replaced->msg.price_dollars.empty());
+
+	// A later empty or null `msg` rejects even if an earlier `msg` had content.
+	EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(kalshi::detail::parse_frame(
+		R"({"type":"ticker","sid":5,"msg":{"market_ticker":"KXA"},"msg":{}})")));
+	EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(kalshi::detail::parse_frame(
+		R"({"type":"ticker","sid":5,"msg":{"market_ticker":"KXA"},"msg":null})")));
+
+	// A valid later `msg` recovers even if an earlier `msg` was null or had a null field.
+	const kalshi::detail::Frame recovered = kalshi::detail::parse_frame(
+		R"({"type":"ticker","sid":5,"msg":null,"msg":{"market_ticker":"KXC"}})");
+	const kalshi::ws::Update<kalshi::ws::Ticker>* recovered_ticker =
+		as<kalshi::ws::Update<kalshi::ws::Ticker>>(recovered);
+	ASSERT_NE(recovered_ticker, nullptr);
+	EXPECT_EQ(recovered_ticker->msg.market_ticker, "KXC");
+
+	// Later invalid `sid` or `seq` rejects.
+	EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(kalshi::detail::parse_frame(
+		R"({"type":"ticker","sid":5,"msg":{"market_ticker":"KXA"},"sid":0})")));
+	EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(kalshi::detail::parse_frame(
+		R"({"type":"trade","sid":5,"seq":2,"msg":{"market_ticker":"KXA"},"seq":null})")));
+}
+
+// The payload reader keeps the last `msg`, so the discriminator must come from it too.
+TEST(WsFrames, LifecycleDiscriminatorComesFromTheLastMsg) {
+	for (
+		const std::string_view json : {
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{"event_type":"metadata_updated"},"msg":{"event_type":"activated","market_ticker":"KXA"}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{"event_type":"metadata\u005fupdated"},"msg":{"event_type":"activated","market_ticker":"KXA"}})"},
+		}) {
+		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
+		const kalshi::ws::Update<kalshi::ws::MarketLifecycleV2>* lifecycle =
+			as<kalshi::ws::Update<kalshi::ws::MarketLifecycleV2>>(frame);
+		ASSERT_NE(lifecycle, nullptr) << json;
+		EXPECT_EQ(lifecycle->msg.event_type, kalshi::ws::MarketLifecycleV2EventType::Activated);
+		EXPECT_EQ(lifecycle->msg.market_ticker, "KXA");
+	}
+
+	const kalshi::detail::Frame metadata_frame = kalshi::detail::parse_frame(
+		R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{"event_type":"activated","market_ticker":"KXA"},"msg":{"event_type":"metadata_updated","market_ticker":"KXB","floor_strike":70.5}})");
+	const kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated>* metadata =
+		as<kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated>>(metadata_frame);
+	ASSERT_NE(metadata, nullptr);
+	EXPECT_EQ(metadata->msg.market_ticker, "KXB");
+	EXPECT_EQ(metadata->msg.floor_strike, 70.5);
+}

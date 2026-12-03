@@ -253,6 +253,15 @@ inline constexpr std::string_view kTradeFrame =
 	R"("taker_outcome_side":"yes","taker_book_side":"bid","is_block_trade":false,)"
 	R"("ts":1790363780,"ts_ms":1790363780921}})";
 
+/// kTradeFrame with null for a member the spec says is never null, which takes
+/// the slower parse that strips null members.
+inline constexpr std::string_view kTradeFrameWithNull =
+	R"({"type":"trade","sending_ts_ms":1790363780925,"sid":11,"seq":2,"msg":{"trade_id":null,)"
+	R"("market_ticker":"KXNCAAFGAME-26SEP26NORHIL-NOR","yes_price_dollars":"0.4400",)"
+	R"("no_price_dollars":"0.5600","count_fp":"43.98","taker_side":"yes",)"
+	R"("taker_outcome_side":"yes","taker_book_side":"bid","is_block_trade":false,)"
+	R"("ts":1790363780,"ts_ms":1790363780921}})";
+
 inline constexpr std::string_view kDeltaFrame =
 	R"({"type":"orderbook_delta","sending_ts_ms":1790363780925,"sid":2,"seq":501,"msg":{)"
 	R"("market_ticker":"KXBTCD-26SEP2517-T114999.99",)"
@@ -276,5 +285,49 @@ inline constexpr std::string_view kTickerFrame =
 	R"("open_interest_fp":"20422.00","dollar_volume":16948,"dollar_open_interest":10211,)"
 	R"("yes_bid_size_fp":"300.00","yes_ask_size_fp":"150.00","last_trade_size_fp":"25.00",)"
 	R"("ts":1790363780,"ts_ms":1790363780921,"time":"2026-09-25T19:16:20Z"}})";
+
+inline constexpr std::string_view kMarketLifecycleV2Frame =
+	R"({"type":"market_lifecycle_v2","sending_ts_ms":1790363780925,"sid":13,"seq":3,"msg":{)"
+	R"("market_ticker":"KXNCAAFGAME-26SEP26NORHIL-NOR","exchange_index":0,)"
+	R"("open_ts":1790363780,"close_ts":1790450180,"additional_metadata":{)"
+	R"("name":"Northfield vs Hillcrest on Sep 26","title":"Northfield wins vs Hillcrest?",)"
+	R"("yes_sub_title":"Northfield wins","no_sub_title":"Hillcrest wins",)"
+	R"("rules_primary":"If Northfield wins the college football game originally scheduled )"
+	R"(for Sep 26, 2026, then the market resolves to Yes.","rules_secondary":"",)"
+	R"("can_close_early":true,"event_ticker":"KXNCAAFGAME-26SEP26NORHIL",)"
+	R"("expected_expiration_ts":1790450180,"strike_type":"greater","floor_strike":4487},)"
+	R"("event_type":"created","price_level_structure":"linear_cent",)"
+	R"("price_ranges":[{"start":"0.0000","end":"1.0000","step":"0.0100"}]}})";
+
+/// An orderbook_snapshot frame with `levels_per_side` Yes levels and `levels_per_side` No levels.
+inline std::string orderbook_snapshot_frame(int levels_per_side) {
+	std::string json =
+		R"({"type":"orderbook_snapshot","sending_ts_ms":1790363780925,"sid":2,"seq":1,"msg":{)"
+		R"("market_ticker":"KXBTCD-26SEP2517-T114999.99",)"
+		R"("market_id":"9b0f6b43-5b68-4f9f-9f02-9a2d1b8ac1a1","clock":4182057,)";
+	const auto append_side = [&](std::string_view key, int seed_offset) {
+		json += '"';
+		json += key;
+		json += R"(":[)";
+		for (int i = 0; i < levels_per_side; ++i) {
+			if (i != 0) {
+				json += ',';
+			}
+			std::array<char, 48> level{};
+			const int tenths_of_cent = 5 + i * 5; // 0.0005 .. 0.5000 in 0.0005 steps
+			const int size_whole = 10 + ((i * 37 + seed_offset) % 500);
+			const int size_frac = ((i * 13 + seed_offset) % 4) * 25;
+			std::snprintf(level.data(), level.size(), R"(["0.%04d","%d.%02d"])", tenths_of_cent,
+						  size_whole, size_frac);
+			json += level.data();
+		}
+		json += ']';
+	};
+	append_side("yes_dollars_fp", 0);
+	json += ',';
+	append_side("no_dollars_fp", 17);
+	json += "}}";
+	return json;
+}
 
 } // namespace fixtures
