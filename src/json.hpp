@@ -31,6 +31,17 @@ inline constexpr JsonReadOptions kJsonReadOptions{{.error_on_unknown_keys = fals
 	return !bool(ctx.error) || ctx.error == glz::error_code::end_reached;
 }
 
+/// Whether a raw JSON string slice contains a backslash escape or control byte
+/// that needs Glaze's std::string reader instead of a string_view slice.
+[[nodiscard]] inline bool needs_json_unescape(std::string_view raw) noexcept {
+	for (const char ch : raw) {
+		if (ch == '\\' || static_cast<unsigned char>(ch) < 0x20U) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /// Parses a JSON string into an enum without allocating when the string is
 /// unescaped, falling back to Glaze's std::string reader for escapes or control
 /// bytes so JSON validation matches it exactly.
@@ -43,14 +54,7 @@ inline void parse_enum_string(Enum& value, Parser&& parser, auto&& ctx, auto&& i
 	if (!string_was_read(ctx)) {
 		return;
 	}
-	bool needs_unescape = false;
-	for (const char ch : raw) {
-		if (ch == '\\' || static_cast<unsigned char>(ch) < 0x20U) {
-			needs_unescape = true;
-			break;
-		}
-	}
-	if (!needs_unescape) {
+	if (!needs_json_unescape(raw)) {
 		value = parser(raw);
 		return;
 	}

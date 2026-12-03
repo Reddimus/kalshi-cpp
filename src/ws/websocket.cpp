@@ -976,7 +976,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	void on_frame(lws* connection) {
 		detail::Frame frame = detail::parse_frame(rx);
 		detail::Reaction reaction;
-		std::optional<WsMessage> data;
+		const WsMessage* data = nullptr;
 		{
 			const std::lock_guard lock(mutex);
 			if (stopping) {
@@ -985,7 +985,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			if (WsMessage* message = std::get_if<WsMessage>(&frame)) {
 				reaction = registry.on_data(*message, config.resync_on_gap);
 				if (!reaction.drop_data) {
-					data = std::move(*message);
+					data = message;
 				}
 			} else if (const detail::SubscribedFrame* subscribed =
 						   std::get_if<detail::SubscribedFrame>(&frame)) {
@@ -1015,7 +1015,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		if (reaction.error) {
 			deliver(*reaction.error);
 		}
-		if (data) {
+		if (data != nullptr) {
 			deliver(*data);
 		}
 		if (reaction.message) {
