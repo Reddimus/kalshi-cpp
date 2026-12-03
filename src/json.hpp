@@ -24,6 +24,13 @@ struct JsonReadOptions : glz::opts {
 
 inline constexpr JsonReadOptions kJsonReadOptions{{.error_on_unknown_keys = false}};
 
+/// Whether a string read produced its value. Without a null terminator, a
+/// string that ends the buffer reports `end_reached` after reading it whole;
+/// the code stays on `ctx` so Glaze can settle it at the top level.
+[[nodiscard]] inline bool string_was_read(const auto& ctx) noexcept {
+	return !bool(ctx.error) || ctx.error == glz::error_code::end_reached;
+}
+
 /// Parses a JSON string into an enum without allocating when the string is
 /// unescaped, falling back to Glaze's std::string reader for escapes or control
 /// bytes so JSON validation matches it exactly.
@@ -33,7 +40,7 @@ inline void parse_enum_string(Enum& value, Parser&& parser, auto&& ctx, auto&& i
 	const Iterator saved = it;
 	std::string_view raw{};
 	glz::parse<glz::JSON>::op<Opts>(raw, ctx, it, end);
-	if (bool(ctx.error)) {
+	if (!string_was_read(ctx)) {
 		return;
 	}
 	bool needs_unescape = false;
@@ -48,9 +55,10 @@ inline void parse_enum_string(Enum& value, Parser&& parser, auto&& ctx, auto&& i
 		return;
 	}
 	it = saved;
+	ctx.error = glz::error_code::none;
 	std::string unescaped{};
 	glz::parse<glz::JSON>::op<Opts>(unescaped, ctx, it, end);
-	if (!bool(ctx.error)) {
+	if (string_was_read(ctx)) {
 		value = parser(unescaped);
 	}
 }

@@ -1174,3 +1174,21 @@ TEST(ApiSupport, EscapedEnumStringsDecodeAndInvalidEscapesFail) {
 		{}});
 	EXPECT_FALSE(bad_escape.has_value());
 }
+
+// Without a null terminator, a bare enum string ends at the end of the buffer,
+// which Glaze's string readers report as end_reached rather than as an error.
+TEST(ApiSupport, BareEnumStringsParseWithoutANullTerminator) {
+	constexpr kalshi::detail::JsonReadOptions kSliceOptions{{.null_terminated = false}};
+	for (const std::string_view json :
+		 {std::string_view{R"("buy")"}, std::string_view{R"("b\u0075y")"}}) {
+		kalshi::Action action{};
+		EXPECT_FALSE(glz::read<kSliceOptions>(action, json)) << json;
+		EXPECT_EQ(action, kalshi::Action::Buy) << json;
+	}
+	for (const std::string_view json :
+		 {std::string_view{R"("b\qy")"}, std::string_view{"\"b\x01y\""}, std::string_view{R"("bu)"},
+		  std::string_view{R"("b\u0075)"}}) {
+		kalshi::Action action{};
+		EXPECT_TRUE(glz::read<kSliceOptions>(action, json)) << json;
+	}
+}

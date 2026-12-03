@@ -240,10 +240,25 @@ TEST(TokenBucket, ExtremeWaitsSaturateInsteadOfOverflowing) {
 }
 
 TEST(TokenBucket, RejectsNegativeAndNonFiniteConfiguration) {
-	kalshi::TokenBucket bucket({.capacity = -5.0, .refill_per_second = -1.0, .initial_tokens = {}});
-	EXPECT_DOUBLE_EQ(bucket.config().capacity, 0.0);
-	EXPECT_TRUE(bucket.try_acquire(0.0));
-	EXPECT_FALSE(bucket.try_acquire(1.0));
+	for (const double bad :
+		 {-5.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+		  -std::numeric_limits<double>::infinity()}) {
+		kalshi::TokenBucket bucket(
+			{.capacity = bad, .refill_per_second = bad, .initial_tokens = bad});
+		EXPECT_DOUBLE_EQ(bucket.config().capacity, 0.0) << bad;
+		EXPECT_DOUBLE_EQ(bucket.config().refill_per_second, 0.0) << bad;
+		EXPECT_DOUBLE_EQ(bucket.available(), 0.0) << bad;
+		EXPECT_TRUE(bucket.try_acquire(0.0)) << bad;
+		EXPECT_FALSE(bucket.try_acquire(1.0)) << bad;
+	}
+
+	// A bad initial balance on an otherwise valid bucket starts it empty.
+	for (const double bad :
+		 {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+		const kalshi::TokenBucket bucket(
+			{.capacity = 10.0, .refill_per_second = 0.0, .initial_tokens = bad});
+		EXPECT_DOUBLE_EQ(bucket.available(), 0.0) << bad;
+	}
 }
 
 TEST(RateLimitedTransport, RoutesWritesAndChargesEndpointCosts) {

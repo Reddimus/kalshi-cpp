@@ -32,6 +32,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of delivered as an all-default update. This covers plain and optional enum members
   ([#173](https://github.com/Reddimus/kalshi-cpp/issues/173),
   [#177](https://github.com/Reddimus/kalshi-cpp/issues/177)).
+- Reading a bare JSON enum string without a null terminator, where the closing quote ends the
+  buffer, now yields its value and rejects invalid escapes. It used to leave the value `Unknown`
+  and accept invalid input. Every current caller reads enums inside an object, so no shipped
+  parse was affected.
 
 ## [0.11.0] - 2026-12-02
 
