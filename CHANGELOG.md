@@ -6,18 +6,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-03
+
 ### Changed
 
 - WebSocket data frames parse `msg` in the same pass as their envelope instead of reading it
-  twice. In the benchmarks that takes 35–49% less time per frame with Apple clang and GCC, and
-  about 16% less for `market_lifecycle_v2`. Frames that hold `null` where the spec says a member
-  is never null still take the two-step read and now cost 2–13% more; none turned up in 211,086
+  twice. In the benchmarks most frame types take 30–50% less time with Apple clang and GCC, and
+  `market_lifecycle_v2` at least 16% less. Frames that hold `null` where the spec says a member
+  is never null still take the two-step read and now cost 2–14% more; none turned up in 211,086
   live frames.
 
 ### Fixed
 
 - Read WebSocket frames whose `type`, or `market_lifecycle_v2` `event_type`, contains a JSON
-  escape such as `trade`. They were ignored, so an escaped `subscribed` reply never
+  escape such as `\u0074rade`. They were ignored, so an escaped `subscribed` reply never
   confirmed its subscription.
 - Pick the message type of a `market_lifecycle_v2` frame that repeats `msg` from the last
   `msg`, which is the one its content is read from.
@@ -1426,7 +1428,8 @@ the 0.5 API; "Migrating from 0.5" below lists what changed.
 
 ## [0.0.2] — initial public release
 
-[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.9.12...v0.10.0
