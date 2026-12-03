@@ -535,6 +535,63 @@ TEST(WsFrames, MsgsHoldingOnlyEmptyStringsAreRejected) {
 	EXPECT_TRUE(as<kalshi::ws::Update<kalshi::ws::Ticker>>(zero_beside_empty) != nullptr);
 }
 
+// An enum value this SDK does not know reads as Unknown, the member's default,
+// so on its own it carries no more content than "" does.
+TEST(WsFrames, MsgsHoldingOnlyUnknownEnumValuesAreRejected) {
+	for (
+		const std::string_view json : {
+			std::string_view{R"({"type":"trade","sid":5,"seq":1,"msg":{"taker_side":"bogus"}})"},
+			std::string_view{
+				R"({"type":"event_lifecycle","sid":5,"seq":1,"msg":{"collateral_return_type":"BOGUS"}})"},
+			// Optional enums, with and without an Unset value.
+			std::string_view{
+				R"({"type":"event_fee_update","sid":5,"seq":1,"msg":{"fee_type_override":"bogus"}})"},
+			std::string_view{
+				R"({"type":"event_fee_update","sid":5,"seq":1,"msg":{"fee_type_override":""}})"},
+			std::string_view{
+				R"({"type":"quote_accepted","sid":5,"seq":1,"msg":{"accepted_side":"bogus"}})"},
+			std::string_view{
+				R"({"type":"quote_accepted","sid":5,"seq":1,"msg":{"accepted_side":""}})"},
+			std::string_view{
+				R"({"type":"user_order","sid":5,"seq":1,"msg":{"last_update_reason":"BOGUS"}})"},
+			std::string_view{
+				R"({"type":"user_order","sid":5,"seq":1,"msg":{"self_trade_prevention_type":"bogus"}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":5,"seq":1,"msg":{"price_level_structure":"bogus"}})"},
+			std::string_view{
+				R"({"type":"cover_market_lifecycle","sid":5,"seq":1,"msg":{"price_level_structure":"bogus"}})"},
+			std::string_view{
+				R"({"type":"multivariate_market_lifecycle","sid":5,"seq":1,"msg":{"price_level_structure":"bogus"}})"},
+		}) {
+		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
+		EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(frame)) << json;
+	}
+
+	// A known value is content, and an unknown one beside real content is kept.
+	const kalshi::detail::Frame known_fee = kalshi::detail::parse_frame(
+		R"({"type":"event_fee_update","sid":5,"seq":1,"msg":{"fee_type_override":"flat"}})");
+	const kalshi::ws::Update<kalshi::ws::EventFeeUpdate>* fee =
+		as<kalshi::ws::Update<kalshi::ws::EventFeeUpdate>>(known_fee);
+	ASSERT_NE(fee, nullptr);
+	EXPECT_EQ(fee->msg.fee_type_override, kalshi::ws::FeeTypeOverride::Flat);
+
+	const kalshi::detail::Frame known_side = kalshi::detail::parse_frame(
+		R"({"type":"trade","sid":5,"seq":1,"msg":{"taker_side":"no"}})");
+	EXPECT_TRUE(as<kalshi::ws::Update<kalshi::ws::Trade>>(known_side) != nullptr);
+
+	const kalshi::detail::Frame known_structure = kalshi::detail::parse_frame(
+		R"({"type":"market_lifecycle_v2","sid":5,"seq":1,"msg":{"price_level_structure":"linear_cent"}})");
+	EXPECT_TRUE(as<kalshi::ws::Update<kalshi::ws::MarketLifecycleV2>>(known_structure) != nullptr);
+
+	const kalshi::detail::Frame unknown_beside_content = kalshi::detail::parse_frame(
+		R"({"type":"trade","sid":5,"seq":1,"msg":{"trade_id":"t","taker_side":"bogus"}})");
+	const kalshi::ws::Update<kalshi::ws::Trade>* trade =
+		as<kalshi::ws::Update<kalshi::ws::Trade>>(unknown_beside_content);
+	ASSERT_NE(trade, nullptr);
+	EXPECT_EQ(trade->msg.trade_id, "t");
+	EXPECT_EQ(trade->msg.taker_side, kalshi::Side::Unknown);
+}
+
 TEST(WsFrames, EbattleDataFramesAndMatchIdsOkRepliesParse) {
 	const kalshi::detail::Frame score = kalshi::detail::parse_frame(
 		R"({"type":"ebattle_scores","sid":4,"seq":2,"msg":{"event_id":"ev1","match_id":"m1","received_at":1700000000000,"data":"{\"p1\":3}"}})");
