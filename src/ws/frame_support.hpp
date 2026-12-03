@@ -432,16 +432,18 @@ struct OwnedTypeField {
 	std::string type;
 };
 
-struct EventTypeField {
-	struct Msg {
-		std::string_view event_type;
-	} msg;
+/// An envelope read only for its last `msg`, which goes into the caller's `T`.
+template <typename T>
+struct LastMsgEnvelope {
+	SinglePassMsgRef<T> msg;
 };
 
-struct OwnedEventTypeField {
-	struct Msg {
-		std::string event_type;
-	} msg;
+struct EventTypeMsg {
+	std::string_view event_type;
+};
+
+struct OwnedEventTypeMsg {
+	std::string event_type;
 };
 
 /// A frame's `type`. Reading stops as soon as it is found, allocating only when
@@ -462,20 +464,24 @@ struct OwnedEventTypeField {
 }
 
 /// `msg.event_type`, which tells apart messages that share a `type`, allocating
-/// only when the raw string contains escapes or control bytes.
+/// only when the raw string contains escapes or control bytes. It reads the
+/// whole frame, since read_update() keeps the last of duplicate `msg` keys.
 [[nodiscard]] inline DecodedString msg_event_type(const std::string& json) {
-	EventTypeField field;
-	if (glz::read<kWsPartialOptions>(field, json)) {
+	EventTypeMsg msg;
+	LastMsgEnvelope<EventTypeMsg> envelope{.msg = SinglePassMsgRef<EventTypeMsg>{msg}};
+	if (glz::read<kWsReadOptions>(envelope, json)) {
 		return {};
 	}
-	if (!needs_json_unescape(field.msg.event_type)) {
-		return DecodedString{field.msg.event_type};
+	if (!needs_json_unescape(msg.event_type)) {
+		return DecodedString{msg.event_type};
 	}
-	OwnedEventTypeField owned;
-	if (glz::read<kWsPartialOptions>(owned, json)) {
+	OwnedEventTypeMsg owned;
+	LastMsgEnvelope<OwnedEventTypeMsg> owned_envelope{
+		.msg = SinglePassMsgRef<OwnedEventTypeMsg>{owned}};
+	if (glz::read<kWsReadOptions>(owned_envelope, json)) {
 		return {};
 	}
-	return DecodedString{std::move(owned.msg.event_type)};
+	return DecodedString{std::move(owned.event_type)};
 }
 
 template <typename Params>

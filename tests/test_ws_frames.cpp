@@ -735,3 +735,29 @@ TEST(WsFrames, DuplicateKeysAndFieldOrderingMatchLastWinsSemantics) {
 	EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(kalshi::detail::parse_frame(
 		R"({"type":"trade","sid":5,"seq":2,"msg":{"market_ticker":"KXA"},"seq":null})")));
 }
+
+// The payload reader keeps the last `msg`, so the discriminator must come from it too.
+TEST(WsFrames, LifecycleDiscriminatorComesFromTheLastMsg) {
+	for (
+		const std::string_view json : {
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{"event_type":"metadata_updated"},"msg":{"event_type":"activated","market_ticker":"KXA"}})"},
+			std::string_view{
+				R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{"event_type":"metadata\u005fupdated"},"msg":{"event_type":"activated","market_ticker":"KXA"}})"},
+		}) {
+		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
+		const kalshi::ws::Update<kalshi::ws::MarketLifecycleV2>* lifecycle =
+			as<kalshi::ws::Update<kalshi::ws::MarketLifecycleV2>>(frame);
+		ASSERT_NE(lifecycle, nullptr) << json;
+		EXPECT_EQ(lifecycle->msg.event_type, kalshi::ws::MarketLifecycleV2EventType::Activated);
+		EXPECT_EQ(lifecycle->msg.market_ticker, "KXA");
+	}
+
+	const kalshi::detail::Frame metadata_frame = kalshi::detail::parse_frame(
+		R"({"type":"market_lifecycle_v2","sid":1,"seq":1,"msg":{"event_type":"activated","market_ticker":"KXA"},"msg":{"event_type":"metadata_updated","market_ticker":"KXB","floor_strike":70.5}})");
+	const kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated>* metadata =
+		as<kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated>>(metadata_frame);
+	ASSERT_NE(metadata, nullptr);
+	EXPECT_EQ(metadata->msg.market_ticker, "KXB");
+	EXPECT_EQ(metadata->msg.floor_strike, 70.5);
+}
