@@ -42,6 +42,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   buffer, now yields its value and rejects invalid escapes. It used to leave the value `Unknown`
   and accept invalid input. Every current caller reads enums inside an object, so no shipped
   parse was affected.
+- `create_flight_disruption_market()` now rejects a `delayed` or `either` request without
+  `delay_basis`, and a `cancelled` one with it, before sending; Kalshi answers both with
+  `invalid_parameters`. Only `delay_minutes` was checked before.
+- `example_stream_orderbook` now rebuilds its books after a sequence gap or an unparsable frame.
+  It matched error text the SDK never sends, so a gap left stale books in place.
+- A FetchContent build now defines the per-layer targets the installed package exports
+  (`kalshi::kalshi_core`, `_auth`, `_http`, `_models`, `_ws`, and `_api`).
+- The API reference no longer shows the build machine's path in Markdown page titles.
 
 ## [0.11.0] - 2026-12-02
 

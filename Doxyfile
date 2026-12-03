@@ -19,7 +19,8 @@ INPUT                  = README.md \
 FILE_PATTERNS          = *.hpp *.md
 USE_MDFILE_AS_MAINPAGE = README.md
 STRIP_FROM_PATH        = include \
-                         build-docs/include
+                         build-docs/include \
+                         .
 STRIP_FROM_INC_PATH    = include \
                          build-docs/include
 

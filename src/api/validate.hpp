@@ -591,10 +591,18 @@ inline Result<void> validate(const CreateFlightDisruptionMarketRequest& value) {
 		return invalid("CreateFlightDisruptionMarketRequest", "delay_minutes",
 					   "is outside its allowed range");
 	}
-	if ((value.cover == FlightCover::Delayed || value.cover == FlightCover::Either) &&
-		!value.delay_minutes) {
+	const bool delays = value.cover == FlightCover::Delayed || value.cover == FlightCover::Either;
+	if (delays && !value.delay_basis) {
+		return invalid("CreateFlightDisruptionMarketRequest", "delay_basis",
+					   "is required for delayed and either covers");
+	}
+	if (delays && !value.delay_minutes) {
 		return invalid("CreateFlightDisruptionMarketRequest", "delay_minutes",
 					   "is required for delayed and either covers");
+	}
+	if (value.cover == FlightCover::Cancelled && value.delay_basis) {
+		return invalid("CreateFlightDisruptionMarketRequest", "delay_basis",
+					   "must be omitted for cancelled cover");
 	}
 	if (value.cover == FlightCover::Cancelled && value.delay_minutes) {
 		return invalid("CreateFlightDisruptionMarketRequest", "delay_minutes",

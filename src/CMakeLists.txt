@@ -64,3 +64,9 @@ target_link_libraries(kalshi INTERFACE kalshi_core kalshi_auth kalshi_http kalsh
 foreach(target kalshi_auth kalshi_http kalshi_models kalshi_ws kalshi_api)
     kalshi_configure_target(${target})
 endforeach()
+
+# Match the names the installed package exports, so FetchContent consumers can
+# link a single layer the same way.
+foreach(target kalshi_core kalshi_auth kalshi_http kalshi_models kalshi_ws kalshi_api)
+    add_library(kalshi::${target} ALIAS ${target})
+endforeach()
