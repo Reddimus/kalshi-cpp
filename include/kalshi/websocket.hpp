@@ -52,6 +52,8 @@ enum class WsState : std::uint8_t { Disconnected, Connecting, Connected, Reconne
 }
 
 struct WsConfig {
+	/// A `ws://` or `wss://` URL whose host is a DNS name, an IPv4 address, or
+	/// a bracketed IPv6 address without a zone ID; `connect()` rejects others.
 	/// A `wss://` server's certificate must name the URL's host and chain to
 	/// an authority in OpenSSL's default verify paths, which `SSL_CERT_FILE`
 	/// and `SSL_CERT_DIR` override, or on Windows in the system's root store.

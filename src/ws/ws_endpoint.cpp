@@ -1,9 +1,50 @@
 #include "ws_endpoint.hpp"
 
+#include <algorithm>
 #include <charconv>
+#include <cstddef>
 #include <string>
 
 namespace kalshi::detail {
+
+namespace {
+
+/// A DNS name or IPv4 address: labels of letters, digits, `-`, and `_` joined by
+/// dots, with an optional trailing dot. `_` is not valid in a host name, but
+/// resolvers accept it and container service names use it.
+constexpr bool is_host_name(std::string_view host) {
+	if (host.ends_with('.')) {
+		host.remove_suffix(1);
+	}
+	if (host.size() > 253 ||
+		host.find_first_not_of(
+			"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") !=
+			std::string_view::npos) {
+		return false;
+	}
+	while (true) {
+		const std::size_t dot = host.find('.');
+		const std::string_view label = host.substr(0, dot);
+		if (label.empty() || label.size() > 63) {
+			return false;
+		}
+		if (dot == std::string_view::npos) {
+			return true;
+		}
+		host.remove_prefix(dot + 1);
+	}
+}
+
+/// The text between the brackets of an IPv6 address: hex digits, colons, and
+/// the dots of an embedded IPv4 address. Two colons rule out a name or IPv4
+/// address; the resolver checks the rest. Zone IDs (`%eth0`) are not supported.
+constexpr bool is_ipv6_address(std::string_view host) {
+	return host.size() <= 45 &&
+		   host.find_first_not_of("0123456789abcdefABCDEF:.") == std::string_view::npos &&
+		   std::ranges::count(host, ':') >= 2;
+}
+
+} // namespace
 
 Result<WsEndpoint> parse_ws_endpoint(std::string_view url) {
 	for (const unsigned char character : url) {
@@ -72,6 +113,18 @@ Result<WsEndpoint> parse_ws_endpoint(std::string_view url) {
 	if (host.empty()) {
 		return std::unexpected(
 			Error{ErrorCode::InvalidRequest, "WebSocket URL must contain a host"});
+	}
+	// The host goes to libwebsockets as an address, where other text can mean
+	// something else: a leading `+` is a UNIX socket path.
+	if (authority.front() == '[') {
+		if (!is_ipv6_address(host)) {
+			return std::unexpected(
+				Error{ErrorCode::InvalidRequest, "WebSocket URL contains an invalid IPv6 host"});
+		}
+	} else if (!is_host_name(host)) {
+		return std::unexpected(Error{
+			ErrorCode::InvalidRequest,
+			"WebSocket URL host must be a DNS name, an IPv4 address, or a bracketed IPv6 address"});
 	}
 
 	int port = use_ssl ? 443 : 80;

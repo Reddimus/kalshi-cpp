@@ -24,6 +24,17 @@ kalshi::Signer make_test_signer() {
 	return kalshi::test::make_signer();
 }
 
+/// Reports every accepted URL, not only the first.
+void expect_invalid_url(const std::string& url) {
+	const kalshi::Result<kalshi::detail::WsEndpoint> result =
+		kalshi::detail::parse_ws_endpoint(url);
+	if (result) {
+		ADD_FAILURE() << url << " parsed to host " << result->host;
+		return;
+	}
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest) << url;
+}
+
 } // namespace
 
 TEST(WsLifecycle, DefaultIsDisconnected) {
@@ -48,7 +59,9 @@ TEST(WsLifecycle, InvalidUrlReturnsErrorWithoutNetworkOrExceptions) {
 		  "wss://example.test:/ws", "wss://example.test:not-a-port/ws", "wss://example.test:0/ws",
 		  "wss://example.test:65536/ws", "wss://example.test:70000/ws", "wss://::1/ws",
 		  "wss://[::1/ws", "wss://[]/ws", "wss://[::1]x/ws", "wss://exa mple.test/ws",
-		  "wss://example.test/ws#fragment", "wss://example.test?token=value#fragment"}) {
+		  "wss://example.test/ws#fragment", "wss://example.test?token=value#fragment",
+		  "ws://+probe.sock/trade-api/ws/v2", "wss://+probe.sock/trade-api/ws/v2",
+		  "ws://[+probe.sock]/trade-api/ws/v2"}) {
 		kalshi::WsConfig cfg;
 		cfg.url = url;
 		kalshi::WebSocketClient ws(signer, cfg);
@@ -299,6 +312,109 @@ TEST(WsEndpoint, RejectsControlBytesAndWhitespaceAnywhereInTheUrl) {
 			kalshi::detail::parse_ws_endpoint(url);
 		ASSERT_FALSE(result);
 		EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+	}
+}
+
+// libwebsockets reads a host that starts with `+` as a UNIX socket path, so the
+// signed handshake would go to a local socket instead of the network.
+TEST(WsEndpoint, RejectsHostsLibwebsocketsReadsAsUnixSocketPaths) {
+	for (const char* url :
+		 {"ws://+probe.sock/trade-api/ws/v2", "wss://+probe.sock/trade-api/ws/v2",
+		  "ws://[+probe.sock]/trade-api/ws/v2", "wss://[+probe.sock]:8443/trade-api/ws/v2",
+		  "ws://+probe.sock:8080/trade-api/ws/v2", "ws://+/trade-api/ws/v2",
+		  "ws://[+]/trade-api/ws/v2"}) {
+		expect_invalid_url(url);
+	}
+}
+
+TEST(WsEndpoint, RejectsHostsThatAreNotDnsNamesOrIpLiterals) {
+	const std::string long_label(64, 'a');
+	std::string long_name;
+	while (long_name.size() <= 253) {
+		long_name += "abcdefgh.";
+	}
+	long_name += "test";
+	for (const std::string& host : {
+			 // Characters outside letters, digits, `-`, `_`, and `.`.
+			 std::string{"exam+ple.test"},
+			 std::string{"example.test+"},
+			 std::string{"%2Bprobe.sock"},
+			 std::string{"exam%41ple.test"},
+			 std::string{"example.test,other.test"},
+			 std::string{"exam!ple.test"},
+			 std::string{"exam$ple.test"},
+			 std::string{"exam&ple.test"},
+			 std::string{"exam'ple.test"},
+			 std::string{"(example).test"},
+			 std::string{"*.example.test"},
+			 std::string{"example.test;x"},
+			 std::string{"exam=ple.test"},
+			 std::string{"~example.test"},
+			 std::string{"exam\\ple.test"},
+			 std::string{"exam\"ple.test"},
+			 std::string{"exam<ple>.test"},
+			 std::string{"exam|ple.test"},
+			 std::string{"exam^ple.test"},
+			 std::string{"exam`ple.test"},
+			 std::string{"{example}.test"},
+			 std::string{"exam[ple].test"},
+			 std::string{"ex\xc3\xa4"
+						 "mple.test"},
+			 // Empty labels and oversized names.
+			 std::string{"."},
+			 std::string{".."},
+			 std::string{".example.test"},
+			 std::string{"example..test"},
+			 std::string{"example.test.."},
+			 long_label + ".test",
+			 long_name,
+			 // Brackets hold only an IPv6 address.
+			 std::string{"[example.test]"},
+			 std::string{"[::g]"},
+			 std::string{"[1234]"},
+			 std::string{"[127.0.0.1]"},
+			 std::string{"[[::1]]"},
+			 std::string{"[::1%25en0]"},
+			 std::string{"[fe80::1%en0]"},
+			 std::string{"[::1-]"},
+			 std::string{"[::1_]"},
+			 "[" + std::string(46, ':') + "]",
+		 }) {
+		expect_invalid_url("wss://" + host + "/ws");
+		expect_invalid_url("ws://" + host + ":8080/ws?token=value");
+	}
+}
+
+TEST(WsEndpoint, AcceptsDnsNamesAndIpLiterals) {
+	struct Case {
+		std::string url;
+		std::string host;
+		int port;
+	};
+	const std::string max_label(63, 'a');
+	for (const Case& expected : {
+			 Case{"wss://external-api-ws.kalshi.com/trade-api/ws/v2", "external-api-ws.kalshi.com",
+				  443},
+			 Case{"ws://localhost:8080/ws", "localhost", 8080},
+			 Case{"ws://127.0.0.1:9001/ws", "127.0.0.1", 9001},
+			 Case{"wss://EXAMPLE.Test/ws", "EXAMPLE.Test", 443},
+			 Case{"wss://xn--bcher-kva.example/ws", "xn--bcher-kva.example", 443},
+			 Case{"wss://example.test./ws", "example.test.", 443},
+			 Case{"wss://" + max_label + ".test/ws", max_label + ".test", 443},
+			 // Not a valid host name, but resolvers accept it and container
+			 // service names use it.
+			 Case{"ws://kalshi_mock:9001/ws", "kalshi_mock", 9001},
+			 Case{"ws://[::1]:8443/ws", "::1", 8443},
+			 Case{"ws://[::]/ws", "::", 80},
+			 Case{"wss://[2001:db8::1]/ws", "2001:db8::1", 443},
+			 Case{"wss://[2001:DB8:0:0:0:0:0:ABCD]?token=value", "2001:DB8:0:0:0:0:0:ABCD", 443},
+			 Case{"ws://[::ffff:192.0.2.1]/ws", "::ffff:192.0.2.1", 80},
+		 }) {
+		const kalshi::Result<kalshi::detail::WsEndpoint> result =
+			kalshi::detail::parse_ws_endpoint(expected.url);
+		ASSERT_TRUE(result) << expected.url;
+		EXPECT_EQ(result->host, expected.host);
+		EXPECT_EQ(result->port, expected.port) << expected.url;
 	}
 }
 

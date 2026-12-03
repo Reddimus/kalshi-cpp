@@ -50,6 +50,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A FetchContent build now defines the per-layer targets the installed package exports
   (`kalshi::kalshi_core`, `_auth`, `_http`, `_models`, `_ws`, and `_api`).
 - The API reference no longer shows the build machine's path in Markdown page titles.
+- `WebSocketClient::connect()` now returns `ErrorCode::InvalidRequest` unless the host in
+  `WsConfig::url` is a DNS name, an IPv4 address, or a bracketed IPv6 address. libwebsockets
+  reads a host that starts with `+` as a UNIX socket path, so `ws://+name/ws` connected to a
+  local socket. IPv6 zone IDs such as `[fe80::1%eth0]` are no longer accepted.
 
 ## [0.11.0] - 2026-12-02
 
