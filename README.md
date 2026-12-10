@@ -135,8 +135,8 @@ order.self_trade_prevention_type = kalshi::SelfTradePreventionType::TakerAtCross
 kalshi::Result<kalshi::CreateOrderV2Response> placed = client.create_order(order);
 ```
 
-Counts and prices are fixed-point decimal strings (`order.price = "56c"` and
-missing required fields fail locally with `InvalidRequest`).
+Counts and prices are fixed-point decimal strings. A malformed value such as
+`"56c"`, or a missing required field, fails locally with `InvalidRequest`.
 
 ## Stream updates
 
