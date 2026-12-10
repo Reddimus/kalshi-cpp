@@ -38,10 +38,16 @@ jobs:
             echo "::error::Dispatch docs from the matching release tag ($expected)"
             exit 1
           }
-      - name: Install Doxygen
+      # Ubuntu's Doxygen 1.9 can't draw the Markdown files' Mermaid diagrams.
+      - name: Install Doxygen 1.18.0
+        env:
+          DOXYGEN_SHA256: 14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends doxygen
+          curl -fsSL -o "$RUNNER_TEMP/doxygen.tar.gz" \
+            https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/doxygen-1.18.0.linux.bin.tar.gz
+          echo "$DOXYGEN_SHA256  $RUNNER_TEMP/doxygen.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/doxygen.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/doxygen-1.18.0/bin" >> "$GITHUB_PATH"
       - name: Build the API reference
         run: make docs
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

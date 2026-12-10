@@ -48,9 +48,15 @@ std::string best(const Levels& levels) {
 	return text.data();
 }
 
-void show(std::string_view ticker, const Book& book) {
-	std::cout << ticker << "  yes bid " << best(book.yes) << "  |  no bid " << best(book.no)
-			  << '\n';
+/// Prints a market's best bids when they differ from the last ones printed for it.
+void show(std::unordered_map<std::string, std::string>& shown, std::string_view ticker,
+		  const Book& book) {
+	std::string line = "yes bid " + best(book.yes) + "  |  no bid " + best(book.no);
+	std::string& last = shown[std::string(ticker)];
+	if (line != last) {
+		std::cout << ticker << "  " << line << '\n';
+		last = std::move(line);
+	}
 }
 
 } // namespace
@@ -67,15 +73,18 @@ int main(int argc, char** argv) {
 
 	example::Orderbooks books; // touched only on the client's network thread
 	std::unordered_map<std::string, int> resync_retries; // also service thread only
+	std::unordered_map<std::string, std::string> shown;	 // also service thread only
 	kalshi::ws::Subscription subscription;
 	kalshi::WebSocketClient ws(std::move(*signer),
 							   kalshi::WsConfig::for_environment(example::environment()));
-	ws.on_message([&books, &resync_retries, &ws, &subscription](const kalshi::WsMessage& message) {
+	ws.on_message([&books, &resync_retries, &shown, &ws,
+				   &subscription](const kalshi::WsMessage& message) {
 		if (const kalshi::ws::Subscribed* subscribed =
 				std::get_if<kalshi::ws::Subscribed>(&message);
 			subscribed != nullptr && subscribed->subscription == subscription) {
 			books.clear();
 			resync_retries.clear();
+			shown.clear();
 			return;
 		}
 		const example::Orderbooks::Change change = books.consume(message);
@@ -94,7 +103,7 @@ int main(int argc, char** argv) {
 			}
 		} else if (change.book) {
 			resync_retries.erase(change.ticker);
-			show(change.ticker, *change.book);
+			show(shown, change.ticker, *change.book);
 		}
 	});
 	ws.on_error([&books, &resync_retries, &subscription](const kalshi::WsError& error) {

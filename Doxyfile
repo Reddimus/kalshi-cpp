@@ -7,6 +7,7 @@ PROJECT_BRIEF          = "C++23 client for Kalshi's Predictions API"
 OUTPUT_DIRECTORY       = build-docs
 
 INPUT                  = README.md \
+                         ARCHITECTURE.md \
                          docs/operations.md \
                          docs/channels.md \
                          docs/research.md \
@@ -36,3 +37,7 @@ QUIET                  = YES
 GENERATE_LATEX         = NO
 GENERATE_TREEVIEW      = YES
 HAVE_DOT               = NO
+IMAGE_PATH             = docs/images
+# Doxygen 1.18 draws the Markdown files' Mermaid blocks in the browser.
+MERMAID_RENDER_MODE    = CLIENT_SIDE
+MERMAID_JS_URL         = https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist/mermaid.esm.min.mjs

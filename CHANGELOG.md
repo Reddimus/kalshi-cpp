@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `example_stream_orderbook` prints a market's best bids only when they change.
+- The API reference draws the Mermaid diagrams and adds the architecture page, and the
+  README shows the order book stream running.
+
 ## [0.13.0] - 2026-12-09
 
 ### Added
