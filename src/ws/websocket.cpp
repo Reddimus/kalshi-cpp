@@ -23,7 +23,6 @@
 #include <variant>
 #include <vector>
 
-#include "../http_path.hpp"
 #include "callback_slot.hpp"
 #include "frames.hpp"
 #include "lws_tls_backend.hpp"
@@ -47,6 +46,10 @@ const WsConfig kMovedFromConfig{};
 
 Error moved_from() {
 	return Error::network("WebSocketClient was moved from");
+}
+
+WsError gave_up_error(std::uint32_t attempts) {
+	return WsError{0, "Gave up reconnecting after " + std::to_string(attempts) + " attempts"};
 }
 
 // A connection that drops sooner than this counts as a failed attempt, so a
@@ -654,8 +657,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		// Reconnecting for good.
 		open = false;
 		failure_handled = false;
+		// The signed path leaves out the query string.
 		Result<AuthHeaders> signed_headers =
-			signer.sign("GET", detail::request_signing_path("", endpoint.path));
+			signer.sign("GET", std::string_view{endpoint.path}.substr(0, endpoint.path.find('?')));
 		if (!signed_headers) {
 			return std::unexpected(std::move(signed_headers.error()));
 		}
@@ -707,9 +711,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			}
 			changed.notify_all();
 			report(WsState::Disconnected);
-			deliver(WsError{0,
-							"Gave up reconnecting after " + std::to_string(failures) + " attempts",
-							std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+			deliver(gave_up_error(failures));
 			halt_service();
 			return;
 		}
@@ -733,8 +735,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			// A synchronous failure may already have gone through on_failed(), which
 			// reported it and scheduled the next attempt or gave up.
 			if (Result<void> started = self->attempt(); !started && !self->failure_handled) {
-				self->deliver(WsError{0, started.error().message, std::nullopt, std::nullopt,
-									  std::nullopt, std::nullopt});
+				self->deliver(WsError{0, started.error().message});
 				self->schedule_reconnect();
 			}
 		} catch (...) {
@@ -892,8 +893,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			changed.notify_all();
 			return;
 		}
-		deliver(WsError{0, "Reconnect failed: " + reason, std::nullopt, std::nullopt, std::nullopt,
-						std::nullopt});
+		deliver(WsError{0, "Reconnect failed: " + reason});
 		schedule_reconnect();
 	}
 
@@ -937,9 +937,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			schedule_reconnect();
 		} else {
 			if (gave_up) {
-				deliver(WsError{
-					0, "Gave up reconnecting after " + std::to_string(failures) + " attempts",
-					std::nullopt, std::nullopt, std::nullopt, std::nullopt});
+				deliver(gave_up_error(failures));
 			}
 			halt_service();
 		}
@@ -963,8 +961,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			lws_write(connection, tx.data() + LWS_PRE, frame.size(), LWS_WRITE_TEXT);
 		trim_buffer(tx);
 		if (written < 0 || static_cast<std::size_t>(written) < frame.size()) {
-			deliver(WsError{0, "Failed to write to the WebSocket", std::nullopt, std::nullopt,
-							std::nullopt, std::nullopt});
+			deliver(WsError{0, "Failed to write to the WebSocket"});
 			return -1; // drop the connection; reconnecting resends the subscriptions
 		}
 		if (more) {
@@ -1121,26 +1118,20 @@ Result<void> WebSocketClient::update_subscription(ws::Subscription subscription,
 
 Result<void> WebSocketClient::add_markets(ws::Subscription subscription,
 										  std::vector<std::string> market_tickers) {
-	ws::UpdateSubscriptionParams params;
-	params.action = ws::UpdateAction::AddMarkets;
-	params.market_tickers = std::move(market_tickers);
-	return update_subscription(subscription, params);
+	return update_subscription(subscription, {.market_tickers = std::move(market_tickers),
+											  .action = ws::UpdateAction::AddMarkets});
 }
 
 Result<void> WebSocketClient::remove_markets(ws::Subscription subscription,
 											 std::vector<std::string> market_tickers) {
-	ws::UpdateSubscriptionParams params;
-	params.action = ws::UpdateAction::DeleteMarkets;
-	params.market_tickers = std::move(market_tickers);
-	return update_subscription(subscription, params);
+	return update_subscription(subscription, {.market_tickers = std::move(market_tickers),
+											  .action = ws::UpdateAction::DeleteMarkets});
 }
 
 Result<void> WebSocketClient::request_snapshot(ws::Subscription subscription,
 											   std::vector<std::string> market_tickers) {
-	ws::UpdateSubscriptionParams params;
-	params.action = ws::UpdateAction::GetSnapshot;
-	params.market_tickers = std::move(market_tickers);
-	return update_subscription(subscription, params);
+	return update_subscription(subscription, {.market_tickers = std::move(market_tickers),
+											  .action = ws::UpdateAction::GetSnapshot});
 }
 
 Result<std::int64_t> WebSocketClient::list_subscriptions() {

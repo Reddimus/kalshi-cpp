@@ -148,8 +148,12 @@ private:
 	static void record_update(Entry& entry, const ws::UpdateSubscriptionParams& params);
 	/// False for a subscription whose market filter is now empty.
 	static bool resubscribes(const Entry& entry);
-	std::optional<InFlight> take(std::optional<std::int64_t> command);
-	std::optional<InFlight> take_if(std::optional<std::int64_t> command, Kind expected);
+	/// Removes and returns the command, if it is in flight and of `kind` when given.
+	std::optional<InFlight> take(std::optional<std::int64_t> command,
+								 std::optional<Kind> kind = std::nullopt);
+	/// The subscription a reply is for: its command's, or else its sid's; 0 if neither.
+	std::int64_t subscription_for(const std::optional<InFlight>& command,
+								  std::optional<std::int64_t> sid) const;
 	Entry* find_by_sid(std::int64_t sid);
 	/// The confirmed sid, if any.
 	static std::optional<std::int64_t> sid_of(const Entry* entry);

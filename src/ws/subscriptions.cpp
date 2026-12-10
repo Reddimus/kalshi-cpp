@@ -306,10 +306,7 @@ Result<void> check_shards(const ws::SubscribeParams& params) {
 }
 
 Error unknown_subscription(ws::Subscription subscription) {
-	return Error{ErrorCode::InvalidRequest,
-				 "Unknown subscription " + std::to_string(subscription.id),
-				 0,
-				 {}};
+	return invalid_request("Unknown subscription " + std::to_string(subscription.id));
 }
 
 } // namespace
@@ -318,21 +315,17 @@ Result<ws::Subscription> SubscriptionRegistry::subscribe(ws::Channel channel,
 														 ws::SubscribeParams params, bool connected,
 														 std::vector<std::string>& frames) {
 	if (ws::to_string(channel).empty()) {
-		return std::unexpected(
-			Error{ErrorCode::InvalidRequest, "A known channel is required", 0, {}});
+		return std::unexpected(invalid_request("A known channel is required"));
 	}
 	if (Result<void> options = check_channel_options(channel, params); !options) {
 		return std::unexpected(std::move(options.error()));
 	}
 	if (params.update_interval_ms && ws::to_string(*params.update_interval_ms).empty()) {
-		return std::unexpected(Error{ErrorCode::InvalidRequest,
-									 "SubscribeParams.update_interval_ms must be 0, 100, or 1000",
-									 0,
-									 {}});
+		return std::unexpected(
+			invalid_request("SubscribeParams.update_interval_ms must be 0, 100, or 1000"));
 	}
 	if (params.user_filter && *params.user_filter == ws::UserFilter::Unknown) {
-		return std::unexpected(
-			Error{ErrorCode::InvalidRequest, "SubscribeParams.user_filter must be known", 0, {}});
+		return std::unexpected(invalid_request("SubscribeParams.user_filter must be known"));
 	}
 	if (Result<void> shards = check_shards(params); !shards) {
 		return std::unexpected(std::move(shards.error()));
@@ -352,11 +345,8 @@ Result<ws::Subscription> SubscriptionRegistry::subscribe(ws::Channel channel,
 						return item.second.handle.channel == channel;
 					})) {
 		return std::unexpected(
-			Error{ErrorCode::InvalidRequest,
-				  "A subscription to channel " + std::string{ws::to_string(channel)} +
-					  " already exists; update it, or wait for unsubscribe confirmation",
-				  0,
-				  {}});
+			invalid_request("A subscription to channel " + std::string{ws::to_string(channel)} +
+							" already exists; update it, or wait for unsubscribe confirmation"));
 	}
 	const ws::Subscription handle{next_id(), channel};
 	Entry& entry = entries_[handle.id];
@@ -397,16 +387,15 @@ Result<void> SubscriptionRegistry::update(ws::Subscription subscription,
 										  const ws::UpdateSubscriptionParams& params,
 										  bool connected, std::vector<std::string>& frames) {
 	if (ws::to_string(params.action).empty()) {
-		return std::unexpected(
-			Error{ErrorCode::InvalidRequest, "UpdateSubscriptionParams.action is required", 0, {}});
+		return std::unexpected(invalid_request("UpdateSubscriptionParams.action is required"));
 	}
 	Entry* entry = find(subscription.id);
 	if (entry == nullptr) {
 		return std::unexpected(unknown_subscription(subscription));
 	}
 	if (entry->unsubscribe_held || entry->state == State::Unsubscribing) {
-		return std::unexpected(Error{
-			ErrorCode::InvalidRequest, "Subscription is awaiting unsubscribe confirmation", 0, {}});
+		return std::unexpected(
+			invalid_request("Subscription is awaiting unsubscribe confirmation"));
 	}
 	if (Result<void> action = check_action(entry->handle.channel, params); !action) {
 		return std::unexpected(std::move(action.error()));
@@ -429,11 +418,9 @@ Result<void> SubscriptionRegistry::update(ws::Subscription subscription,
 		entry->state != State::Unsent) {
 		// Kalshi answers with error 13 and keeps streaming every market. An
 		// unsent subscription has no server state yet, so the change is its filter.
-		return std::unexpected(Error{ErrorCode::InvalidRequest,
-									 "A ticker subscription made without markets cannot change; "
-									 "unsubscribe, then subscribe with markets",
-									 0,
-									 {}});
+		return std::unexpected(
+			invalid_request("A ticker subscription made without markets cannot change; "
+							"unsubscribe, then subscribe with markets"));
 	}
 	if (entry->state == State::Unsent && !changes_subscription(params.action)) {
 		if (connected) {
@@ -560,7 +547,7 @@ void SubscriptionRegistry::clear() {
 
 Reaction SubscriptionRegistry::on_subscribed(const SubscribedFrame& frame) {
 	Reaction reaction;
-	std::optional<InFlight> command = take_if(frame.id, Kind::Subscribe);
+	std::optional<InFlight> command = take(frame.id, Kind::Subscribe);
 	if (!command && !frame.id) {
 		// The spec makes `id` optional, and a channel has one subscription here.
 		const ws::Channel channel = parse_ws_channel(frame.channel);
@@ -648,13 +635,8 @@ Reaction SubscriptionRegistry::on_subscribed(const SubscribedFrame& frame) {
 
 Reaction SubscriptionRegistry::on_unsubscribed(const UnsubscribedFrame& frame) {
 	Reaction reaction;
-	const std::optional<InFlight> command = take_if(frame.id, Kind::Unsubscribe);
-	std::int64_t subscription = command ? command->subscription : 0;
-	if (subscription == 0 && frame.sid) {
-		const std::unordered_map<std::int64_t, std::int64_t>::const_iterator found =
-			by_sid_.find(*frame.sid);
-		subscription = found == by_sid_.end() ? 0 : found->second;
-	}
+	const std::optional<InFlight> command = take(frame.id, Kind::Unsubscribe);
+	const std::int64_t subscription = subscription_for(command, frame.sid);
 	if (const Entry* entry = find(subscription)) {
 		reaction.message = ws::Unsubscribed{entry->handle, frame.sending_ts_ms};
 		erase(subscription);
@@ -776,17 +758,14 @@ Reaction SubscriptionRegistry::on_error(const ErrorFrame& frame, bool resync) {
 		error.message = std::string{ws::error_code_name(frame.code)};
 	}
 	const std::optional<InFlight> command = take(frame.id);
-	std::int64_t subscription = command ? command->subscription : 0;
-	if (subscription == 0 && frame.sid) {
-		const std::unordered_map<std::int64_t, std::int64_t>::const_iterator found =
-			by_sid_.find(*frame.sid);
-		subscription = found == by_sid_.end() ? 0 : found->second;
-	}
+	const std::int64_t subscription = subscription_for(command, frame.sid);
 	Entry* entry = find(subscription);
-	const bool terminal =
-		entry != nullptr &&
-		(frame.code == 10 || frame.code == 25 || (command && command->kind == Kind::Subscribe) ||
-		 (command && command->kind == Kind::Unsubscribe && frame.code == 7));
+	const bool unsubscribing = command && command->kind == Kind::Unsubscribe;
+	// The subscription ends, or the server no longer has it (unknown subscription ID).
+	const bool ends =
+		frame.code == 10 || frame.code == 25 || (command && command->kind == Kind::Subscribe);
+	const bool gone = unsubscribing && frame.code == 7;
+	const bool terminal = entry != nullptr && (ends || gone);
 	// A gap the error reveals is reported before it, but a terminated subscription
 	// no longer exists on the server so do not ask for snapshots on its dead sid.
 	// Its seq is trusted as on_ok() trusts a reply's.
@@ -796,13 +775,12 @@ Reaction SubscriptionRegistry::on_error(const ErrorFrame& frame, bool resync) {
 	}
 	if (entry != nullptr) {
 		error.subscription = entry->handle;
-		if (frame.code == 10 || frame.code == 25 || (command && command->kind == Kind::Subscribe)) {
+		if (ends) {
 			erase(subscription);
-		} else if (command && command->kind == Kind::Unsubscribe && frame.code == 7) {
-			// Unknown subscription ID: the server no longer has it.
+		} else if (gone) {
 			reaction.message = ws::Unsubscribed{entry->handle, frame.sending_ts_ms};
 			erase(subscription);
-		} else if (command && command->kind == Kind::Unsubscribe) {
+		} else if (unsubscribing) {
 			entry->state = State::Active; // rejection does not confirm removal
 		}
 	}
@@ -995,46 +973,35 @@ void SubscriptionRegistry::append_resync(Entry& entry, std::vector<std::string>&
 std::optional<WsError> SubscriptionRegistry::check_seq(Entry& entry, std::int64_t sid,
 													   std::int64_t seq, bool resync,
 													   std::vector<std::string>& frames) {
-	std::optional<WsError> gap;
+	std::optional<std::string> expected; // set when frames were missed
 	if (entry.last_seq) {
 		if (seq == *entry.last_seq) {
 			// Exact replay: nothing was missed, even at INT64_MAX.
 			return std::nullopt;
 		}
 		if (*entry.last_seq == kMaxSeq) {
-			gap = WsError{0,
-						  "Missed messages on subscription " + std::to_string(entry.handle.id) +
-							  ": expected seq beyond INT64_MAX, got " + std::to_string(seq),
-						  std::nullopt,
-						  sid,
-						  seq,
-						  entry.handle};
-			if (resync) {
-				append_resync(entry, frames);
-			}
-			entry.last_seq = seq;
-			return gap;
-		}
-		if (seq < *entry.last_seq) {
+			expected = "beyond INT64_MAX";
+		} else if (seq < *entry.last_seq) {
 			// Out-of-order frame: nothing was missed; keep last_seq intact.
 			return std::nullopt;
-		}
-		if (seq > *entry.last_seq + 1) {
-			gap = WsError{0,
-						  "Missed messages on subscription " + std::to_string(entry.handle.id) +
-							  ": expected seq " + std::to_string(*entry.last_seq + 1) + ", got " +
-							  std::to_string(seq),
-						  std::nullopt,
-						  sid,
-						  seq,
-						  entry.handle};
-			if (resync) {
-				append_resync(entry, frames);
-			}
+		} else if (seq > *entry.last_seq + 1) {
+			expected = std::to_string(*entry.last_seq + 1);
 		}
 	}
 	entry.last_seq = seq;
-	return gap;
+	if (!expected) {
+		return std::nullopt;
+	}
+	if (resync) {
+		append_resync(entry, frames);
+	}
+	return WsError{0,
+				   "Missed messages on subscription " + std::to_string(entry.handle.id) +
+					   ": expected seq " + *expected + ", got " + std::to_string(seq),
+				   std::nullopt,
+				   sid,
+				   seq,
+				   entry.handle};
 }
 
 std::optional<WsError> SubscriptionRegistry::check_frame_seq(std::optional<std::int64_t> sid,
@@ -1049,12 +1016,12 @@ std::optional<WsError> SubscriptionRegistry::check_frame_seq(std::optional<std::
 }
 
 std::optional<SubscriptionRegistry::InFlight>
-SubscriptionRegistry::take(std::optional<std::int64_t> command) {
+SubscriptionRegistry::take(std::optional<std::int64_t> command, std::optional<Kind> kind) {
 	if (!command) {
 		return std::nullopt;
 	}
 	const std::map<std::int64_t, InFlight>::iterator found = commands_.find(*command);
-	if (found == commands_.end()) {
+	if (found == commands_.end() || (kind && found->second.kind != *kind)) {
 		return std::nullopt;
 	}
 	InFlight in_flight = std::move(found->second);
@@ -1062,18 +1029,14 @@ SubscriptionRegistry::take(std::optional<std::int64_t> command) {
 	return in_flight;
 }
 
-std::optional<SubscriptionRegistry::InFlight>
-SubscriptionRegistry::take_if(std::optional<std::int64_t> command, Kind expected) {
-	if (!command) {
-		return std::nullopt;
+std::int64_t SubscriptionRegistry::subscription_for(const std::optional<InFlight>& command,
+													std::optional<std::int64_t> sid) const {
+	if (command && command->subscription != 0) {
+		return command->subscription;
 	}
-	const std::map<std::int64_t, InFlight>::iterator found = commands_.find(*command);
-	if (found == commands_.end() || found->second.kind != expected) {
-		return std::nullopt;
-	}
-	InFlight in_flight = std::move(found->second);
-	commands_.erase(found);
-	return in_flight;
+	const std::unordered_map<std::int64_t, std::int64_t>::const_iterator found =
+		sid ? by_sid_.find(*sid) : by_sid_.end();
+	return found == by_sid_.end() ? 0 : found->second;
 }
 
 std::string SubscriptionRegistry::subscribe_frame(Entry& entry) {

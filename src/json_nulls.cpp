@@ -16,14 +16,14 @@ std::string strip_null_members(std::string_view json) {
 	out.reserve(json.size());
 	std::size_t i = 0;
 
-	const auto skip_space = [&] { // auto-ok: lambda
+	const auto skip_space = [&] {
 		while (i < json.size() &&
 			   (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) {
 			++i;
 		}
 	};
 	// Returns the string token starting at json[i] (a quote) and advances past it.
-	const auto string_token = [&] { // auto-ok: lambda
+	const auto string_token = [&] {
 		const std::size_t start = i++;
 		while (i < json.size() && json[i] != '"') {
 			i += json[i] == '\\' ? 2 : 1;
@@ -32,7 +32,7 @@ std::string strip_null_members(std::string_view json) {
 		return json.substr(start, i - start);
 	};
 	// After a value ends inside an object, the next token is a key.
-	const auto value_done = [&] { // auto-ok: lambda
+	const auto value_done = [&] {
 		if (!frames.empty() && frames.back().object) {
 			frames.back().expect_key = true;
 			++frames.back().kept;

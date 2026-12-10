@@ -319,14 +319,9 @@ Result<Signer> Signer::from_pem_file(std::string_view api_key_id, std::string_vi
 			return std::unexpected(Error{ErrorCode::InvalidKey, "Failed to read key file '" +
 																	std::string(file_path) + "'"});
 		} catch (...) {
-			// Out of memory even for the message. This one fits the small-string
-			// storage of libstdc++'s C++11 ABI, libc++, and MSVC's library, and
-			// the Error's other string is empty, so building and returning it
-			// does not allocate there. It still can, and so can throw
-			// std::bad_alloc, when every std::string allocates: MSVC with a
-			// nonzero _ITERATOR_DEBUG_LEVEL (the Debug default) gives each one a
-			// heap-allocated proxy, and libstdc++'s old copy-on-write ABI has no
-			// small-string storage.
+			// Out of memory even for the message. This one fits small-string
+			// storage, so it does not allocate except where from_pem_file()'s
+			// documentation says std::bad_alloc can escape.
 			return std::unexpected(Error{ErrorCode::InvalidKey, "Key read failed"});
 		}
 	}

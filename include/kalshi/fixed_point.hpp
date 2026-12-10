@@ -30,14 +30,12 @@ public:
 
 	[[nodiscard]] static Result<FixedPoint> parse(std::string_view value) {
 		if (value.empty()) {
-			return std::unexpected(
-				Error{ErrorCode::InvalidRequest, "fixed-point value is empty", 0, {}});
+			return invalid("fixed-point value is empty");
 		}
 
 		std::size_t index = value.front() == '-' ? 1 : 0;
 		if (index == value.size()) {
-			return std::unexpected(
-				Error{ErrorCode::InvalidRequest, "fixed-point value has no digits", 0, {}});
+			return invalid("fixed-point value has no digits");
 		}
 
 		bool saw_digit = false;
@@ -54,12 +52,10 @@ public:
 				saw_decimal = true;
 				continue;
 			}
-			return std::unexpected(
-				Error{ErrorCode::InvalidRequest, "invalid fixed-point value", 0, {}});
+			return invalid("invalid fixed-point value");
 		}
 		if (!saw_digit || (saw_decimal && !fractional_digit)) {
-			return std::unexpected(
-				Error{ErrorCode::InvalidRequest, "invalid fixed-point value", 0, {}});
+			return invalid("invalid fixed-point value");
 		}
 		return FixedPoint(std::string(value));
 	}
@@ -71,13 +67,11 @@ public:
 	/// moved-from value.
 	[[nodiscard]] Result<std::int64_t> scaled_integer(std::uint8_t scale) const {
 		if (scale > 18) {
-			return std::unexpected(Error{
-				ErrorCode::InvalidRequest, "fixed-point scale exceeds int64 capacity", 0, {}});
+			return invalid("fixed-point scale exceeds int64 capacity");
 		}
 
 		if (wire_.empty()) { // moved from
-			return std::unexpected(
-				Error{ErrorCode::InvalidRequest, "fixed-point value is empty", 0, {}});
+			return invalid("fixed-point value is empty");
 		}
 		const bool negative = wire_.front() == '-';
 		const std::size_t first = negative ? 1 : 0;
@@ -90,10 +84,7 @@ public:
 		if (fractional_size > scale) {
 			for (std::size_t i = fractional_start + scale; i < wire_.size(); ++i) {
 				if (wire_[i] != '0') {
-					return std::unexpected(Error{ErrorCode::InvalidRequest,
-												 "fixed-point conversion would lose precision",
-												 0,
-												 {}});
+					return invalid("fixed-point conversion would lose precision");
 				}
 			}
 		}
@@ -113,13 +104,13 @@ public:
 
 		for (std::size_t i = first; i < whole_end; ++i) {
 			if (!append_digit(wire_[i])) {
-				return overflow_error();
+				return invalid("fixed-point value does not fit in int64");
 			}
 		}
 		for (std::uint8_t i = 0; i < scale; ++i) {
 			const char digit = i < fractional_size ? wire_[fractional_start + i] : '0';
 			if (!append_digit(digit)) {
-				return overflow_error();
+				return invalid("fixed-point value does not fit in int64");
 			}
 		}
 
@@ -133,9 +124,9 @@ public:
 private:
 	explicit FixedPoint(std::string wire) : wire_(std::move(wire)) {}
 
-	[[nodiscard]] static Result<std::int64_t> overflow_error() {
-		return std::unexpected(
-			Error{ErrorCode::InvalidRequest, "fixed-point value does not fit in int64", 0, {}});
+	// `0, {}` spelled out: consumers may build with -Wmissing-field-initializers.
+	[[nodiscard]] static std::unexpected<Error> invalid(const char* message) {
+		return std::unexpected(Error{ErrorCode::InvalidRequest, message, 0, {}});
 	}
 
 	std::string wire_;

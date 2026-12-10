@@ -1,16 +1,8 @@
-// Microbenchmarks for the SDK's CPU-bound paths. REST parsing runs through the
-// public client with an in-memory transport, so results stay comparable when
-// the internals change.
-//
-//   cmake -S . -B build-bench -DCMAKE_BUILD_TYPE=Release -DKALSHI_BUILD_BENCHMARKS=ON
-//   cmake --build build-bench --target kalshi_benchmarks
-//   ./build-bench/benchmarks/kalshi_benchmarks
-//
-// `allocs` and `alloc_bytes` are operator new calls and bytes per iteration on
-// the benchmark thread. OpenSSL and libcurl allocate with malloc, which the
-// counter does not see. Sanitizer and coverage builds report neither. On macOS,
-// `instructions` per iteration varies by less than 0.1% between runs, even on
-// a busy machine, so it is the steadiest way to compare two builds.
+// Microbenchmarks for the SDK's CPU-bound paths: `make bench`, described in
+// tools/README.md. REST parsing runs through the public client with an
+// in-memory transport, so results stay comparable when the internals change.
+// `allocs` counts operator new on the benchmark thread; OpenSSL and libcurl
+// allocate with malloc, which it does not see.
 
 #include "kalshi/kalshi.hpp"
 

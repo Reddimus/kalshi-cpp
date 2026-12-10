@@ -91,10 +91,6 @@ struct ParsedUpdated {
 /// dropping empty and repeated entries.
 [[nodiscard]] ParsedUpdated parse_updated_fields(const std::string& msg);
 
-/// Reads the lists in an update_subscription `ok` reply. A reply without a
-/// readable `msg` gives empty lists, not an error.
-[[nodiscard]] ws::Updated parse_updated(const std::string& msg);
-
 /// Reads the array in a list_subscriptions reply. std::nullopt unless `msg` is
 /// an array whose entries each carry a non-empty channel and a `sid` of at least 1.
 [[nodiscard]] std::optional<std::vector<ws::ListedSubscription>>

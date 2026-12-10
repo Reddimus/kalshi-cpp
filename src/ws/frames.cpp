@@ -192,10 +192,6 @@ ParsedUpdated parse_updated_fields(const std::string& msg) {
 	return parsed;
 }
 
-ws::Updated parse_updated(const std::string& msg) {
-	return parse_updated_fields(msg).updated;
-}
-
 std::optional<std::vector<ws::ListedSubscription>> parse_subscription_list(const std::string& msg) {
 	std::vector<ws::ListedSubscription> list;
 	if (glz::read<kControlReadOptions>(list, msg)) {

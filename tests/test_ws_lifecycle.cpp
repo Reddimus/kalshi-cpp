@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "callback_slot.hpp"
-#include "http_path.hpp"
 #include "orphans.hpp"
 #include "reconnect.hpp"
 #include "test_signer_fixture.hpp"
@@ -153,9 +152,6 @@ TEST(WsLifecycle, DefaultConfigUrlParsesToTheProductionEndpoint) {
 	EXPECT_EQ(result->path, "/trade-api/ws/v2");
 	EXPECT_EQ(result->port, 443);
 	EXPECT_TRUE(result->use_ssl);
-
-	// The signature covers the path without its query string.
-	EXPECT_EQ(kalshi::detail::request_signing_path("", result->path), "/trade-api/ws/v2");
 }
 
 TEST(WsLifecycle, ConcurrentConnectAttemptsAreSafe) {

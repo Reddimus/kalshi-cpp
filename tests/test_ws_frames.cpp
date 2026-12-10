@@ -52,7 +52,7 @@ TEST(WsFrames, OkRepliesKeepTheirPayloadForTheCommandThatAskedForIt) {
 		R"({"id":123,"sid":456,"seq":222,"type":"ok","msg":{"market_tickers":["A","B"]}})");
 	const kalshi::detail::OkFrame* ok = std::get_if<kalshi::detail::OkFrame>(&update);
 	ASSERT_NE(ok, nullptr);
-	EXPECT_EQ(kalshi::detail::parse_updated(ok->msg).market_tickers,
+	EXPECT_EQ(kalshi::detail::parse_updated_fields(ok->msg).updated.market_tickers,
 			  (std::vector<std::string>{"A", "B"}));
 
 	const kalshi::detail::Frame list = kalshi::detail::parse_frame(
@@ -275,7 +275,7 @@ TEST(WsFrames, ControlFramesKeepTheirOptionalMembersOptional) {
 	ASSERT_NE(ok, nullptr);
 	EXPECT_EQ(ok->id, 4);
 	EXPECT_TRUE(ok->msg.empty());
-	EXPECT_TRUE(kalshi::detail::parse_updated(ok->msg).market_tickers.empty());
+	EXPECT_TRUE(kalshi::detail::parse_updated_fields(ok->msg).updated.market_tickers.empty());
 }
 
 TEST(WsFrames, SubscriptionListsRejectEntriesMissingRequiredMembers) {
@@ -608,8 +608,10 @@ TEST(WsFrames, EbattleDataFramesAndMatchIdsOkRepliesParse) {
 	ASSERT_NE(list_msg, nullptr);
 	EXPECT_EQ(list_msg->msg.match_ids, (std::vector<std::string>{"m1", "m2"}));
 
-	const kalshi::ws::Updated updated = kalshi::detail::parse_updated(
-		R"({"market_tickers":["KXA"],"market_ids":null,"match_ids":["m1"]})");
+	const kalshi::ws::Updated updated =
+		kalshi::detail::parse_updated_fields(
+			R"({"market_tickers":["KXA"],"market_ids":null,"match_ids":["m1"]})")
+			.updated;
 	EXPECT_EQ(updated.market_tickers, (std::vector<std::string>{"KXA"}));
 	EXPECT_TRUE(updated.market_ids.empty());
 	EXPECT_EQ(updated.match_ids, (std::vector<std::string>{"m1"}));

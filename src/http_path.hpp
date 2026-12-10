@@ -130,25 +130,4 @@ namespace kalshi::detail {
 	return path.empty() ? std::string_view{"/"} : path;
 }
 
-/// Build the URL path covered by Kalshi's request signature.
-///
-/// Kalshi signs the full path from the host root, including the base URL's
-/// `/trade-api/v2` prefix, but excludes the query string. A fragment is never
-/// sent, so it is excluded too.
-[[nodiscard]] inline std::string request_signing_path(std::string_view base_url,
-													  std::string_view endpoint) {
-	const std::string_view base_path = base_url_path(base_url);
-	std::string result;
-	endpoint = endpoint.substr(0, endpoint.find_first_of("?#"));
-	result.reserve(base_path.size() + endpoint.size() + 1);
-	result.append(base_path);
-	if (result.back() == '/' && !endpoint.empty() && endpoint.front() == '/') {
-		result.pop_back();
-	} else if (result.back() != '/' && !endpoint.empty() && endpoint.front() != '/') {
-		result.push_back('/');
-	}
-	result.append(endpoint);
-	return result;
-}
-
 } // namespace kalshi::detail
