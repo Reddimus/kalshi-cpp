@@ -12,7 +12,7 @@
 | `test_dependency_pins.py` | Verifies every FetchContent dependency pin has a URL and SHA-256 hash |
 | `test_websockets_cmake.py` | Unit tests for `cmake/KalshiWebsockets.cmake` OpenSSL checks |
 
-`make lint` runs the audit, the generator check, and every test script above.
+`make lint` runs the audit, the generator check, and the five Python test scripts above.
 
 The generator needs PyYAML (`python3-yaml`, or pip in a virtual environment) and clang-format
 18. `make codegen` runs it, and `make lint` fails when its output is stale.
