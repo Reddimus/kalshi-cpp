@@ -424,7 +424,7 @@ class WsGenerator:
                        "\t\tif (known_type != nullptr) {\n\t\t\t*known_type = true;\n\t\t}\n")
             if len(group) == 1:
                 req_seq = "true" if message.requires_seq else "false"
-                out.append(f"\t\treturn read_update<ws::{message.struct}, {req_seq}>(json);\n\t}}\n")
+                out.append(f"\t\treturn read_update<ws::{message.struct}, {req_seq}>(type, json);\n\t}}\n")
                 continue
             for m in group:
                 req_seq = "true" if m.requires_seq else "false"
@@ -433,9 +433,9 @@ class WsGenerator:
                     if prop != "event_type":
                         raise SystemExit(f"add a reader for msg.{prop} to src/ws/frame_support.hpp")
                     out.append(f'\t\tif (msg_event_type(json) == "{value}") {{\n'
-                               f"\t\t\treturn read_update<ws::{m.struct}, {req_seq}>(json);\n\t\t}}\n")
+                               f"\t\t\treturn read_update<ws::{m.struct}, {req_seq}>(type, json);\n\t\t}}\n")
                 else:
-                    out.append(f"\t\treturn read_update<ws::{m.struct}, {req_seq}>(json);\n")
+                    out.append(f"\t\treturn read_update<ws::{m.struct}, {req_seq}>(type, json);\n")
             out.append("\t}\n")
         out.append("\treturn std::nullopt;\n}\n\n")
         types = sorted({m.type for m in self.messages})

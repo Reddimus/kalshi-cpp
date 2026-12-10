@@ -1439,10 +1439,10 @@ class WebSocketSpec(unittest.TestCase):
         self.stops("SubscribeParams.market-ticker needs a rename")
 
     def test_data_frames_require_seq_when_in_payload_required(self) -> None:
-        self.assertIn("return read_update<ws::Ticker, false>(json);", generate_ws(self.spec).wire_header())
+        self.assertIn("return read_update<ws::Ticker, false>(type, json);", generate_ws(self.spec).wire_header())
         self.schemas["tickerPayload"]["properties"]["seq"] = {"type": "integer"}
         self.schemas["tickerPayload"]["required"] = ["type", "sid", "seq", "msg"]
-        self.assertIn("return read_update<ws::Ticker, true>(json);", generate_ws(self.spec).wire_header())
+        self.assertIn("return read_update<ws::Ticker, true>(type, json);", generate_ws(self.spec).wire_header())
 
     def test_messages_belong_to_every_channel_that_lists_them(self) -> None:
         self.assertIn("inline bool carried_by(const ws::Ticker& /*message*/, ws::Channel channel) noexcept {\n"

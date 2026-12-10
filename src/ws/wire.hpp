@@ -425,208 +425,208 @@ inline std::optional<WsMessage> parse_data_frame(std::string_view type, const st
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::OrderbookSnapshot, true>(json);
+		return read_update<ws::OrderbookSnapshot, true>(type, json);
 	}
 	if (type == "orderbook_delta") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::OrderbookDelta, true>(json);
+		return read_update<ws::OrderbookDelta, true>(type, json);
 	}
 	if (type == "ticker") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::Ticker, false>(json);
+		return read_update<ws::Ticker, false>(type, json);
 	}
 	if (type == "trade") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::Trade, true>(json);
+		return read_update<ws::Trade, true>(type, json);
 	}
 	if (type == "fill") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::Fill, false>(json);
+		return read_update<ws::Fill, false>(type, json);
 	}
 	if (type == "market_position") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::MarketPosition, false>(json);
+		return read_update<ws::MarketPosition, false>(type, json);
 	}
 	if (type == "event_lifecycle") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::EventLifecycle, true>(json);
+		return read_update<ws::EventLifecycle, true>(type, json);
 	}
 	if (type == "milestone_updated") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::MilestoneUpdated, true>(json);
+		return read_update<ws::MilestoneUpdated, true>(type, json);
 	}
 	if (type == "event_fee_update") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::EventFeeUpdate, true>(json);
+		return read_update<ws::EventFeeUpdate, true>(type, json);
 	}
 	if (type == "multivariate_market_lifecycle") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::MultivariateMarketLifecycle, true>(json);
+		return read_update<ws::MultivariateMarketLifecycle, true>(type, json);
 	}
 	if (type == "cover_market_lifecycle") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::CoverMarketLifecycle, true>(json);
+		return read_update<ws::CoverMarketLifecycle, true>(type, json);
 	}
 	if (type == "rfq_created") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::RfqCreated, true>(json);
+		return read_update<ws::RfqCreated, true>(type, json);
 	}
 	if (type == "rfq_deleted") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::RfqDeleted, true>(json);
+		return read_update<ws::RfqDeleted, true>(type, json);
 	}
 	if (type == "quote_created") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::QuoteCreated, true>(json);
+		return read_update<ws::QuoteCreated, true>(type, json);
 	}
 	if (type == "quote_accepted") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::QuoteAccepted, true>(json);
+		return read_update<ws::QuoteAccepted, true>(type, json);
 	}
 	if (type == "quote_executed") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::QuoteExecuted, true>(json);
+		return read_update<ws::QuoteExecuted, true>(type, json);
 	}
 	if (type == "rfq_batch_created") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::RfqBatchCreated, true>(json);
+		return read_update<ws::RfqBatchCreated, true>(type, json);
 	}
 	if (type == "rfq_batch_deleted") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::RfqBatchDeleted, true>(json);
+		return read_update<ws::RfqBatchDeleted, true>(type, json);
 	}
 	if (type == "batch_quote_created") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::BatchQuoteCreated, true>(json);
+		return read_update<ws::BatchQuoteCreated, true>(type, json);
 	}
 	if (type == "rfq_batch_best_quotes") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::RfqBatchBestQuotes, true>(json);
+		return read_update<ws::RfqBatchBestQuotes, true>(type, json);
 	}
 	if (type == "batch_quote_accepted") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::BatchQuoteAccepted, true>(json);
+		return read_update<ws::BatchQuoteAccepted, true>(type, json);
 	}
 	if (type == "rfq_batch_executed") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::RfqBatchExecuted, true>(json);
+		return read_update<ws::RfqBatchExecuted, true>(type, json);
 	}
 	if (type == "batch_quote_executed") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::BatchQuoteExecuted, true>(json);
+		return read_update<ws::BatchQuoteExecuted, true>(type, json);
 	}
 	if (type == "order_group_updates") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::OrderGroupUpdates, true>(json);
+		return read_update<ws::OrderGroupUpdates, true>(type, json);
 	}
 	if (type == "user_order") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::UserOrder, false>(json);
+		return read_update<ws::UserOrder, false>(type, json);
 	}
 	if (type == "ebattle_scores") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::EbattleScores, true>(json);
+		return read_update<ws::EbattleScores, true>(type, json);
 	}
 	if (type == "ebattle_scores_matchlist") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::EbattleScoresMatchlist, true>(json);
+		return read_update<ws::EbattleScoresMatchlist, true>(type, json);
 	}
 	if (type == "cfbenchmarks_value") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::CfbenchmarksValue, true>(json);
+		return read_update<ws::CfbenchmarksValue, true>(type, json);
 	}
 	if (type == "cfbenchmarks_value_indexlist") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::CfbenchmarksIndexList, true>(json);
+		return read_update<ws::CfbenchmarksIndexList, true>(type, json);
 	}
 	if (type == "cfbenchmarks_value_5hz") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::CfbenchmarksValue5Hz, true>(json);
+		return read_update<ws::CfbenchmarksValue5Hz, true>(type, json);
 	}
 	if (type == "cfbenchmarks_value_5hz_indexlist") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::Cfbenchmarks5HzIndexList, true>(json);
+		return read_update<ws::Cfbenchmarks5HzIndexList, true>(type, json);
 	}
 	if (type == "pyth_value") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::PythValue, true>(json);
+		return read_update<ws::PythValue, true>(type, json);
 	}
 	if (type == "pyth_value_underlying_list") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
-		return read_update<ws::PythUnderlyingList, true>(json);
+		return read_update<ws::PythUnderlyingList, true>(type, json);
 	}
 	if (type == "market_lifecycle_v2") {
 		if (known_type != nullptr) {
 			*known_type = true;
 		}
 		if (msg_event_type(json) == "metadata_updated") {
-			return read_update<ws::MarketMetadataUpdated, true>(json);
+			return read_update<ws::MarketMetadataUpdated, true>(type, json);
 		}
-		return read_update<ws::MarketLifecycleV2, true>(json);
+		return read_update<ws::MarketLifecycleV2, true>(type, json);
 	}
 	return std::nullopt;
 }

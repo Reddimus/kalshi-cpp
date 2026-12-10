@@ -28,6 +28,7 @@ inline constexpr JsonReadOptions kWsEnvelopeReadOptions{
 inline constexpr glz::opts kWsPartialOptions{.error_on_unknown_keys = false, .partial_read = true};
 
 struct DataFrameEnvelope {
+	std::string_view type;
 	std::int64_t sid{0};
 	std::optional<std::int64_t> seq;
 	std::optional<std::int64_t> id;
@@ -49,6 +50,7 @@ struct SinglePassMsgRef {
 /// DataFrameEnvelope, but reading `msg` into the result instead of slicing it.
 template <typename T>
 struct TypedDataFrameEnvelope {
+	std::string_view type;
 	std::int64_t sid{0};
 	std::optional<std::int64_t> seq;
 	std::optional<std::int64_t> id;
@@ -320,6 +322,23 @@ template <ReflectedWsStruct T>
 	return envelope;
 }
 
+/// Whether a frame's last `type`, as raw JSON string text, is the one it was
+/// dispatched on. Dispatch reads the first `type` and full reads keep the last,
+/// so a frame naming two types is malformed rather than half of each.
+[[nodiscard]] inline bool is_dispatched_type(std::string_view raw, std::string_view dispatched) {
+	if (raw == dispatched) {
+		return true;
+	}
+	if (!needs_json_unescape(raw)) {
+		return false;
+	}
+	std::string quoted;
+	quoted.reserve(raw.size() + 2);
+	quoted.append(1, '"').append(raw).append(1, '"');
+	std::string decoded;
+	return !glz::read<kWsReadOptions>(decoded, quoted) && decoded == dispatched;
+}
+
 template <bool RequireSeq>
 [[nodiscard]] constexpr bool valid_envelope_seq(const std::optional<std::int64_t>& seq) noexcept {
 	if constexpr (RequireSeq) {
@@ -333,10 +352,11 @@ template <bool RequireSeq>
 /// then `msg` itself, so it can retry without null members and find explicit
 /// 0, false, or [] values in the text.
 template <typename T, bool RequireSeq>
-[[nodiscard]] std::optional<WsMessage> read_update_fallback(const std::string& json) {
+[[nodiscard]] std::optional<WsMessage> read_update_fallback(std::string_view type,
+															const std::string& json) {
 	DataFrameEnvelope envelope;
 	if (glz::read<kWsEnvelopeReadOptions>(envelope, json) || envelope.sid < 1 ||
-		!valid_envelope_seq<RequireSeq>(envelope.seq)) {
+		!valid_envelope_seq<RequireSeq>(envelope.seq) || !is_dispatched_type(envelope.type, type)) {
 		return std::nullopt;
 	}
 	if (!is_non_empty_json_object(envelope.msg.str)) {
@@ -373,18 +393,20 @@ template <typename T, bool RequireSeq>
 	return result;
 }
 
-/// Reads a data frame into ws::Update<T>, parsing `msg` in the same pass as the
-/// envelope. A frame that fails that read, or whose `msg` holds only defaults,
-/// goes through read_update_fallback(), which handles null members, explicit
-/// 0, false, or [] values, and an invalid `msg` that a later one replaces.
+/// Reads a data frame dispatched as `type` into ws::Update<T>, parsing `msg` in
+/// the same pass as the envelope. A frame that fails that read, or whose `msg`
+/// holds only defaults, goes through read_update_fallback(), which handles null
+/// members, explicit 0, false, or [] values, and an invalid `msg` that a later
+/// one replaces.
 template <typename T, bool RequireSeq = false>
-[[nodiscard]] std::optional<WsMessage> read_update(const std::string& json) {
+[[nodiscard]] std::optional<WsMessage> read_update(std::string_view type, const std::string& json) {
 	std::optional<WsMessage> result{std::in_place, std::in_place_type<ws::Update<T>>};
 	ws::Update<T>& update = std::get<ws::Update<T>>(*result);
 	TypedDataFrameEnvelope<T> envelope{.msg = SinglePassMsgRef<T>{update.msg}};
 	if (!glz::read<kWsReadOptions>(envelope, json)) {
 		if (envelope.sid < 1 || !envelope.msg.seen ||
-			!valid_envelope_seq<RequireSeq>(envelope.seq)) {
+			!valid_envelope_seq<RequireSeq>(envelope.seq) ||
+			!is_dispatched_type(envelope.type, type)) {
 			result.reset();
 			return result;
 		}
@@ -396,7 +418,7 @@ template <typename T, bool RequireSeq = false>
 			return result;
 		}
 	}
-	result = read_update_fallback<T, RequireSeq>(json);
+	result = read_update_fallback<T, RequireSeq>(type, json);
 	return result;
 }
 

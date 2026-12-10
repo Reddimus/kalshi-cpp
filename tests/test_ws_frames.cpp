@@ -761,3 +761,43 @@ TEST(WsFrames, LifecycleDiscriminatorComesFromTheLastMsg) {
 	EXPECT_EQ(metadata->msg.market_ticker, "KXB");
 	EXPECT_EQ(metadata->msg.floor_strike, 70.5);
 }
+
+TEST(WsFrames, DuplicateTypeKeysMustAgree) {
+	// Dispatch reads the first `type` and the full read keeps the last, so a frame
+	// naming two types is malformed rather than half of each.
+	const kalshi::detail::Frame crossed = kalshi::detail::parse_frame(
+		R"({"type":"ticker","type":"trade","sid":11,"seq":2,"msg":{"trade_id":"t1","market_ticker":"KXA","count_fp":"1.00"}})");
+	const kalshi::detail::MalformedFrame* malformed =
+		std::get_if<kalshi::detail::MalformedFrame>(&crossed);
+	ASSERT_NE(malformed, nullptr);
+	EXPECT_EQ(malformed->type, "ticker");
+	EXPECT_EQ(malformed->sid, 11);
+
+	for (
+		const std::string_view json : {
+			std::string_view{
+				R"({"type":"subscribed","type":"error","msg":{"channel":"ticker","sid":7,"code":1,"msg":"x"}})"},
+			std::string_view{R"({"type":"unsubscribed","type":"ok","id":3,"sid":2,"seq":4})"},
+			std::string_view{R"({"type":"ok","type":"error","id":3,"msg":{"code":2,"msg":"x"}})"},
+			std::string_view{R"({"type":"error","type":"ok","id":3,"msg":{"code":2,"msg":"x"}})"},
+		}) {
+		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
+		EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(frame)) << json;
+	}
+
+	// Repeating the same type is not a conflict, even when one copy is escaped.
+	const std::string backslash(1, static_cast<char>(92));
+	for (const std::string& second : {std::string{"ticker"}, "tick" + backslash + "u0065r"}) {
+		const std::string json =
+			R"({"type":"ticker","type":")" + second +
+			R"(","sid":5,"msg":{"market_ticker":"KXA","price_dollars":"0.55"}})";
+		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(json);
+		const kalshi::ws::Update<kalshi::ws::Ticker>* ticker =
+			as<kalshi::ws::Update<kalshi::ws::Ticker>>(frame);
+		ASSERT_NE(ticker, nullptr) << json;
+		EXPECT_EQ(ticker->msg.price_dollars, "0.55");
+	}
+	const kalshi::detail::Frame ack = kalshi::detail::parse_frame(
+		R"({"id":1,"type":"subscribed","type":"subscribed","msg":{"channel":"trade","sid":7}})");
+	EXPECT_TRUE(std::holds_alternative<kalshi::detail::SubscribedFrame>(ack));
+}

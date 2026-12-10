@@ -1,6 +1,7 @@
 #include "frames.hpp"
 
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 
 #include "wire.hpp"
@@ -12,9 +13,11 @@ namespace frame_wire {
 
 // Control frames are read with kControlReadOptions, which makes every member
 // that is not std::optional required. The split follows the `required` lists
-// of the response payloads in spec/asyncapi.yaml, except where noted.
+// of the response payloads in spec/asyncapi.yaml, except where noted. `type`
+// is the last one in the frame, checked against the one dispatched on.
 
 struct SubscribedWire {
+	std::string_view type;
 	std::optional<std::int64_t> id;
 	struct Msg {
 		std::string channel;
@@ -24,6 +27,7 @@ struct SubscribedWire {
 };
 
 struct UnsubscribedWire {
+	std::string_view type;
 	std::optional<std::int64_t> id;
 	std::int64_t sid{0};
 	// The spec requires `seq`, but nothing reads it here. Requiring it would
@@ -35,6 +39,7 @@ struct UnsubscribedWire {
 // The replies that share the type `ok` require different members, and only the
 // command they answer tells them apart, so nothing but `type` is required here.
 struct OkWire {
+	std::string_view type;
 	std::optional<std::int64_t> id;
 	std::optional<std::int64_t> sid;
 	std::optional<std::int64_t> seq;
@@ -43,6 +48,7 @@ struct OkWire {
 };
 
 struct ErrorWire {
+	std::string_view type;
 	std::optional<std::int64_t> id;
 	std::optional<std::int64_t> sid;
 	std::optional<std::int64_t> seq;
@@ -82,6 +88,24 @@ constexpr bool is_positive_or_absent(const std::optional<std::int64_t>& value) n
 	return !value || is_positive(*value);
 }
 
+/// A reply's list without empty or repeated entries, which subscribe() would
+/// reject and a resubscribe would send.
+std::vector<std::string> unique_non_empty(const std::optional<std::vector<std::string>>& items) {
+	if (!items) {
+		return {};
+	}
+	std::vector<std::string> kept;
+	kept.reserve(items->size());
+	std::unordered_set<std::string_view> seen;
+	seen.reserve(items->size());
+	for (const std::string& item : *items) {
+		if (!item.empty() && seen.insert(item).second) {
+			kept.push_back(item);
+		}
+	}
+	return kept;
+}
+
 MalformedFrame malformed_with_envelope(std::string_view type, const std::string& json) {
 	const PartialEnvelope envelope = partial_envelope(type, json);
 	return MalformedFrame{std::string(type), envelope.sid, envelope.seq, envelope.id};
@@ -94,7 +118,8 @@ Frame parse_frame(const std::string& json) {
 	const std::string_view type = decoded_type.view();
 	if (type == "subscribed") {
 		SubscribedWire wire;
-		if (glz::read<kControlReadOptions>(wire, json) || !is_positive(wire.msg.sid)) {
+		if (glz::read<kControlReadOptions>(wire, json) || !is_dispatched_type(wire.type, type) ||
+			!is_positive(wire.msg.sid)) {
 			return malformed_with_envelope(type, json);
 		}
 		return SubscribedFrame{wire.id, std::move(wire.msg.channel), wire.msg.sid,
@@ -102,16 +127,16 @@ Frame parse_frame(const std::string& json) {
 	}
 	if (type == "unsubscribed") {
 		UnsubscribedWire wire;
-		if (glz::read<kControlReadOptions>(wire, json) || !is_positive(wire.sid) ||
-			!is_positive_or_absent(wire.seq)) {
+		if (glz::read<kControlReadOptions>(wire, json) || !is_dispatched_type(wire.type, type) ||
+			!is_positive(wire.sid) || !is_positive_or_absent(wire.seq)) {
 			return malformed_with_envelope(type, json);
 		}
 		return UnsubscribedFrame{wire.id, wire.sid, wire.seq, wire.sending_ts_ms};
 	}
 	if (type == "ok") {
 		OkWire wire;
-		if (glz::read<kControlReadOptions>(wire, json) || !is_positive_or_absent(wire.sid) ||
-			!is_positive_or_absent(wire.seq)) {
+		if (glz::read<kControlReadOptions>(wire, json) || !is_dispatched_type(wire.type, type) ||
+			!is_positive_or_absent(wire.sid) || !is_positive_or_absent(wire.seq)) {
 			return malformed_with_envelope(type, json);
 		}
 		return OkFrame{wire.id, wire.sid, wire.seq,
@@ -119,8 +144,8 @@ Frame parse_frame(const std::string& json) {
 	}
 	if (type == "error") {
 		ErrorWire wire;
-		if (glz::read<kControlReadOptions>(wire, json) || !is_positive_or_absent(wire.sid) ||
-			!is_positive_or_absent(wire.seq)) {
+		if (glz::read<kControlReadOptions>(wire, json) || !is_dispatched_type(wire.type, type) ||
+			!is_positive_or_absent(wire.sid) || !is_positive_or_absent(wire.seq)) {
 			return malformed_with_envelope(type, json);
 		}
 		return ErrorFrame{
@@ -157,14 +182,13 @@ ParsedUpdated parse_updated_fields(const std::string& msg) {
 	parsed.has_index_ids = wire.index_ids.has_value();
 	parsed.has_underlying_tickers = wire.underlying_tickers.has_value();
 	parsed.has_match_ids = wire.match_ids.has_value();
-	parsed.updated = ws::Updated{
-		{},
-		wire.market_tickers ? std::move(*wire.market_tickers) : std::vector<std::string>{},
-		wire.market_ids ? std::move(*wire.market_ids) : std::vector<std::string>{},
-		wire.index_ids ? std::move(*wire.index_ids) : std::vector<std::string>{},
-		wire.underlying_tickers ? std::move(*wire.underlying_tickers) : std::vector<std::string>{},
-		std::nullopt,
-		wire.match_ids ? std::move(*wire.match_ids) : std::vector<std::string>{}};
+	parsed.updated = ws::Updated{{},
+								 unique_non_empty(wire.market_tickers),
+								 unique_non_empty(wire.market_ids),
+								 unique_non_empty(wire.index_ids),
+								 unique_non_empty(wire.underlying_tickers),
+								 std::nullopt,
+								 unique_non_empty(wire.match_ids)};
 	return parsed;
 }
 
