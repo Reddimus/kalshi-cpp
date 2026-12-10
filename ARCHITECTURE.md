@@ -2,8 +2,9 @@
 
 kalshi-cpp is a C++23 client for Kalshi's Predictions REST and WebSocket APIs.
 This page explains how the pieces fit together. [CONTRIBUTING.md](CONTRIBUTING.md)
-covers building and testing, and [docs/](docs/) has the per-operation and
-per-channel reference.
+covers building and testing, and [docs/operations.md](docs/operations.md) and
+[docs/channels.md](docs/channels.md) have the per-operation and per-channel
+reference.
 
 ## Upstream contracts
 
@@ -13,8 +14,8 @@ SHA-256 hashes and explains how to refresh them.
 
 | Interface | Source | Local copy | Becomes |
 | --- | --- | --- | --- |
-| REST | <https://docs.kalshi.com/openapi.yaml> | [`spec/openapi.yaml`](spec/openapi.yaml) | `KalshiClient` methods, their request and response types, routes, and local validation |
-| WebSocket | <https://docs.kalshi.com/asyncapi.yaml> | [`spec/asyncapi.yaml`](spec/asyncapi.yaml) | Channels, message types, subscribe and update parameters, and frame dispatch |
+| REST | <https://docs.kalshi.com/openapi.yaml> | [`spec/openapi.yaml`](https://github.com/Reddimus/kalshi-cpp/blob/main/spec/openapi.yaml) | `KalshiClient` methods, their request and response types, routes, and local validation |
+| WebSocket | <https://docs.kalshi.com/asyncapi.yaml> | [`spec/asyncapi.yaml`](https://github.com/Reddimus/kalshi-cpp/blob/main/spec/asyncapi.yaml) | Channels, message types, subscribe and update parameters, and frame dispatch |
 
 ## Layers
 
