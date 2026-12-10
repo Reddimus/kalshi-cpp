@@ -144,7 +144,9 @@ def doc_lines(text: str, indent: str, width: int = 96) -> list[str]:
     sentence = first_sentence(text)
     if not sentence:
         return []
-    return [f"{indent}/// {line}" for line in textwrap.wrap(sentence, width - len(indent) - 4)]
+    # A line break inside "per-subtrader" would render as "per- subtrader".
+    lines = textwrap.wrap(sentence, width - len(indent) - 4, break_on_hyphens=False)
+    return [f"{indent}/// {line}" for line in lines]
 
 
 @dataclass

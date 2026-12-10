@@ -656,6 +656,13 @@ TEST_F(OperationRoutes, CreateQuote) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
+TEST_F(OperationRoutes, GetQuoteStats) {
+	const Result<GetQuoteStatsResponse> result = client.get_quote_stats();
+	EXPECT_TRUE(result.has_value());
+	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
+	EXPECT_EQ(route(), "/communications/quotes/stats");
+}
+
 TEST_F(OperationRoutes, GetQuote) {
 	const Result<Quote> result = client.get_quote("p0");
 	EXPECT_TRUE(result.has_value());

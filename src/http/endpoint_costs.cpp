@@ -14,7 +14,7 @@ std::vector<EndpointCostRule> documented_endpoint_costs() {
 		{HttpMethod::POST, "/communications/quotes", 2.0},
 		{HttpMethod::DEL, "/communications/quotes/{quote_id}", 2.0},
 		{HttpMethod::GET, "/communications/quotes/{quote_id}", 2.0},
-		{HttpMethod::DEL, "/communications/rfqs/{rfq_id}/quotes/{quote_id}", 2.0},
+		{HttpMethod::DEL, "/communications/rfqs/{rfq_id}/quotes/{quote_id}", 1.0},
 		{HttpMethod::GET, "/communications/rfqs/{rfq_id}/quotes/{quote_id}", 2.0},
 		{HttpMethod::DEL, "/portfolio/events/orders", 2.0},
 		{HttpMethod::DEL, "/portfolio/events/orders/batched", 2.0},
@@ -26,7 +26,8 @@ std::vector<EndpointCostRule> documented_endpoint_costs() {
 namespace detail {
 
 bool is_shadowed_fixed_route(HttpMethod method, std::string_view route) noexcept {
-	return (method == HttpMethod::GET && route == "events/fee_changes") ||
+	return (method == HttpMethod::GET && route == "communications/quotes/stats") ||
+		   (method == HttpMethod::GET && route == "events/fee_changes") ||
 		   (method == HttpMethod::GET && route == "events/multivariate") ||
 		   (method == HttpMethod::GET && route == "markets/candlesticks") ||
 		   (method == HttpMethod::GET && route == "markets/orderbooks") ||

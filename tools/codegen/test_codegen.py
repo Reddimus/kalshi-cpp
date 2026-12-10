@@ -72,9 +72,10 @@ BASE = {
 }
 
 
-def generate(spec: dict, enum_pins: dict[str, str] | None = None) -> Generator:
-    # The real pins name Kalshi's schemas, which these small specs don't have.
-    gen = Generator(spec, enum_pins=enum_pins or {})
+def generate(spec: dict, enum_pins: dict[str, str] | None = None,
+             parameter_docs: dict[tuple[str, str], str] | None = None) -> Generator:
+    # The real pins and parameter docs name Kalshi's schemas, which these small specs don't have.
+    gen = Generator(spec, enum_pins=enum_pins or {}, parameter_docs=parameter_docs or {})
     gen.run()
     return gen
 
@@ -520,6 +521,14 @@ class SupportedSpec(unittest.TestCase):
             "Contracts canceled (i.e. not filled) during matching.",
         )
 
+    def test_doc_lines_do_not_break_hyphenated_words(self) -> None:
+        from common import doc_lines
+        text = "Present only when the minted key is bound to an FCM subtrader that is missing a per-subtrader rule."
+        lines = doc_lines(text, "\t")
+        self.assertGreater(len(lines), 1)
+        self.assertFalse(any(line.endswith("-") for line in lines))
+        self.assertIn("per-subtrader", " ".join(lines))
+
     def test_first_sentence_ends_at_a_blank_line(self) -> None:
         from common import first_sentence
         self.assertEqual(
@@ -585,6 +594,57 @@ class SupportedSpec(unittest.TestCase):
             "not": {"required": ["n"], "properties": {"n": {"minimum": 0}}},
         }
         self.assertTrue(generate(spec2).default_is_invalid("Thing"))
+
+    def test_parameter_doc_exception_replaces_the_shared_first_sentence(self) -> None:
+        spec = copy.deepcopy(BASE)
+        get = spec["paths"]["/things/{id}"]["get"]
+        get["summary"] = "Get Thing"
+        get["parameters"][0]["description"] = "Filter at or before this. Get Thing is the exception; it is exclusive."
+        gen = generate(spec, parameter_docs={("GetThing", "limit"): "Filter before this."})
+        query = dict(next(op for op in gen.operations if op.method_name == "get_thing").query)
+        self.assertEqual(query["limit"].doc, "Filter before this.")
+
+        get["parameters"][0]["description"] = "Filter at or before this."
+        with self.assertRaises(SystemExit):
+            generate(copy.deepcopy(spec), parameter_docs={("GetThing", "limit"): "Filter before this."})
+        with self.assertRaises(SystemExit):
+            generate(copy.deepcopy(spec), parameter_docs={("GetOther", "limit"): "Filter before this."})
+
+    def test_prose_rules_for_orders_quotes_and_order_groups_are_validated(self) -> None:
+        spec = copy.deepcopy(BASE)
+        schemas = spec["components"]["schemas"]
+        schemas["FixedPointDollars"] = {"type": "string"}
+        schemas["FixedPointCount"] = {"type": "string"}
+        schemas["CreateOrderV2Request"] = {
+            "type": "object", "required": ["ticker"], "properties": {"ticker": {"type": "string"}}}
+        schemas["CreateQuoteRequest"] = {
+            "type": "object", "required": ["yes_bid", "no_bid"],
+            "properties": {"yes_bid": ref("FixedPointDollars"), "no_bid": ref("FixedPointDollars")}}
+        schemas["CreateOrderGroupRequest"] = {
+            "type": "object",
+            "properties": {"contracts_limit": {"type": "integer"}, "contracts_limit_fp": ref("FixedPointCount")}}
+
+        def post(op_id: str, body: str) -> dict:
+            return {"post": {"operationId": op_id, "tags": ["things"],
+                             "requestBody": {"required": True, **json_content(ref(body))},
+                             "responses": {"201": json_content(ref("Thing"))}}}
+
+        spec["paths"]["/orders"] = post("CreateOrderV2", "CreateOrderV2Request")
+        spec["paths"]["/orders"]["get"] = {
+            "operationId": "GetOrders", "tags": ["things"],
+            "parameters": [{"name": "ticker", "in": "query", "schema": {"type": "string"}},
+                           {"name": "event_ticker", "in": "query", "schema": {"type": "string"}}],
+            "responses": {"200": json_content(ref("Thing"))}}
+        spec["paths"]["/quotes"] = post("CreateQuote", "CreateQuoteRequest")
+        spec["paths"]["/order_groups"] = post("CreateOrderGroup", "CreateOrderGroupRequest")
+        header = generate(spec).validate_header()
+        self.assertIn("value.post_only.value_or(false) && value.time_in_force != TimeInForce::GoodTillCanceled",
+                      header)
+        self.assertIn("fixed_point_at_least_one(value.yes_bid)", header)
+        self.assertIn("fixed_point_at_least_one(value.no_bid)", header)
+        self.assertIn("fixed_point_is_zero(value.yes_bid) && fixed_point_is_zero(value.no_bid)", header)
+        self.assertIn("!fixed_point_is_whole(*value.contracts_limit_fp)", header)
+        self.assertIn('"allows at most one of ticker or event_ticker"', header)
 
 
 class Rejected(unittest.TestCase):

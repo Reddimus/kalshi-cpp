@@ -67,6 +67,7 @@ AT_MOST_ONE_ALTERNATIVES = {
     "CreateRFQBatchRequest": (("contracts_fp", "target_cost_dollars"),),
     "GenerateApiKeyRequest": (("subaccount", "fcm_subtrader_id"),),
     "GetMultivariateEventsParams": (("series_ticker", "collection_ticker"),),
+    "GetOrdersParams": (("ticker", "event_ticker"),),
     "ProposeBlockTradeRequest": (
         ("buyer_subtrader_id", "buyer_subaccount"),
         ("seller_subtrader_id", "seller_subaccount"),
@@ -101,8 +102,10 @@ CUSTOM_PROSE_VALIDATORS = {
     "CreateRFQRequest",
     "CreateRFQBatchChild",
     "CreateRFQBatchRequest",
+    "CreateOrderGroupRequest",
     "CreateOrderV2Request",
     "CreateOrderWithExitTriggerRequest",
+    "CreateQuoteRequest",
     "CreateWeatherPointMarketRequest",
     "GenerateApiKeyRequest",
     "GetConcertsParams",
@@ -110,6 +113,7 @@ CUSTOM_PROSE_VALIDATORS = {
     "GetMarketsParams",
     "GetWeatherIndexParams",
     "GetHistoricalMarketsParams",
+    "UpdateOrderGroupLimitRequest",
 }
 
 # Custom prose validators whose default-constructed value fails validation.
@@ -172,6 +176,14 @@ METHOD_RENAMES = {
 # Property names too generic to name an enum on their own.
 GENERIC_ENUM_PROPERTIES = {"status", "type", "result", "market_result", "filter", "incentive_type", "sort_by"}
 
+# Docs for shared query parameters whose first sentence is wrong for one operation, which the
+# parameter's prose names after that sentence. Keyed by (operationId, parameter). The generator
+# stops when an entry is unused or its parameter no longer names the operation.
+PARAMETER_DOC_EXCEPTIONS = {
+    # MaxTsQuery: "Filter items at or before ... Get Credit History is the exception; ..."
+    ("GetCreditHistory", "max_ts"): "Filter items before this Unix timestamp.",
+}
+
 # Shared names for common inline enum value sets.
 ENUM_NAMES_BY_VALUES = {
     frozenset({"yes", "no"}): "Side",
@@ -209,10 +221,13 @@ class Operation:
 
 
 class Generator:
-    def __init__(self, spec: dict, enum_pins: dict[str, str] | None = None) -> None:
+    def __init__(self, spec: dict, enum_pins: dict[str, str] | None = None,
+                 parameter_docs: dict[tuple[str, str], str] | None = None) -> None:
         self.spec = spec
         self.enum_pins = dict(ENUM_NAMES_BY_CONTEXT if enum_pins is None else enum_pins)
         self.used_pins: set[str] = set()
+        self.parameter_docs = dict(PARAMETER_DOC_EXCEPTIONS if parameter_docs is None else parameter_docs)
+        self.used_parameter_docs: set[tuple[str, str]] = set()
         self.schemas: dict = spec["components"]["schemas"]
         self.parameters: dict = spec["components"].get("parameters", {})
         self.enums: dict[str, EnumType] = {}
@@ -326,6 +341,8 @@ class Generator:
         self.check_request_fields()
         if unused := sorted(set(self.enum_pins) - self.used_pins):
             raise SystemExit(f"enum name pins {unused} match no inline enum; update ENUM_NAMES_BY_CONTEXT")
+        if unused := sorted(set(self.parameter_docs) - self.used_parameter_docs):
+            raise SystemExit(f"parameter docs {unused} match no query parameter; update PARAMETER_DOC_EXCEPTIONS")
         check_enums(self.enums)
 
     @staticmethod
@@ -963,6 +980,13 @@ class Generator:
                         raise SystemExit(f"{op_id} parameter {p['name']}: {GO_TAG} on both the parameter and its schema")
                     schema[GO_TAG] = p[GO_TAG]
                 m = self.member(pascal(method_name), p["name"], schema, bool(p.get("required")), parameter=True)
+                if (doc := self.parameter_docs.get((op_id, p["name"]))) is not None:
+                    summary = op.get("summary") or op_id
+                    if summary not in p.get("description", ""):
+                        raise SystemExit(f"{op_id} parameter {p['name']}: its description no longer names "
+                                         f"{summary}; update PARAMETER_DOC_EXCEPTIONS")
+                    m.doc = doc
+                    self.used_parameter_docs.add((op_id, p["name"]))
                 if m.base_kind in ("struct", "map", "raw") or (m.base_kind == "vector" and m.element in self.structs):
                     raise SystemExit(f"{op_id} parameter {p['name']}: detail::Query cannot send {m.cpp_type}")
                 # detail::Query repeats the key for each array item, which is form with
@@ -1266,8 +1290,30 @@ class Generator:
                 "\tif (value.reduce_only.value_or(false) && value.time_in_force != TimeInForce::ImmediateOrCancel) {\n"
                 f'\t\treturn invalid("{name}", "reduce_only", "requires time_in_force to be immediate_or_cancel");\n'
                 "\t}\n"
+                "\tif (value.post_only.value_or(false) && value.time_in_force != TimeInForce::GoodTillCanceled) {\n"
+                f'\t\treturn invalid("{name}", "post_only", "requires time_in_force to be good_till_canceled");\n'
+                "\t}\n"
                 "\tif (value.client_order_id && !is_valid_client_order_id(*value.client_order_id)) {\n"
                 f'\t\treturn invalid("{name}", "client_order_id", "must be at most 64 characters from letters, digits, and _ - : + = /");\n'
+                "\t}\n"
+            )
+        if name == "CreateQuoteRequest":
+            # The bids already parsed as fixed-point decimals.
+            return (
+                "\tif (fixed_point_at_least_one(value.yes_bid)) {\n"
+                '\t\treturn invalid("CreateQuoteRequest", "yes_bid", "must be below 1.00");\n'
+                "\t}\n"
+                "\tif (fixed_point_at_least_one(value.no_bid)) {\n"
+                '\t\treturn invalid("CreateQuoteRequest", "no_bid", "must be below 1.00");\n'
+                "\t}\n"
+                "\tif (fixed_point_is_zero(value.yes_bid) && fixed_point_is_zero(value.no_bid)) {\n"
+                '\t\treturn invalid("CreateQuoteRequest", "fields", "cannot have both yes_bid and no_bid zero");\n'
+                "\t}\n"
+            )
+        if name in ("CreateOrderGroupRequest", "UpdateOrderGroupLimitRequest"):
+            return (
+                "\tif (value.contracts_limit_fp && !fixed_point_is_whole(*value.contracts_limit_fp)) {\n"
+                f'\t\treturn invalid("{name}", "contracts_limit_fp", "must be a whole number of contracts");\n'
                 "\t}\n"
             )
         if name == "GetMarketsParams":
@@ -1280,7 +1326,8 @@ class Generator:
                 "static_cast<int>(settled_ts) + static_cast<int>(updated_ts) > 1) {\n"
                 '\t\treturn invalid("GetMarketsParams", "fields", "timestamp filter groups are mutually exclusive");\n'
                 "\t}\n"
-                "\tif (created_ts && value.status && *value.status != GetMarketsStatus::Unopened && *value.status != GetMarketsStatus::Open) {\n"
+                "\tif (created_ts && value.status && *value.status != GetMarketsStatus::Unopened && *value.status != GetMarketsStatus::Open &&\n"
+                "\t\t*value.status != GetMarketsStatus::Paused) {\n"
                 '\t\treturn invalid("GetMarketsParams", "status", "is incompatible with created timestamp filters");\n'
                 "\t}\n"
                 "\tif (close_ts && value.status && *value.status != GetMarketsStatus::Closed) {\n"
@@ -1489,7 +1536,20 @@ class Generator:
                "\tconst Result<FixedPoint> value = FixedPoint::parse(text);\n"
                "\tif (!value) {\n\t\treturn false;\n\t}\n"
                "\tconst Result<std::int64_t> scaled = value->scaled_integer(0);\n"
-               "\treturn scaled && *scaled == whole;\n}\n\n"]
+               "\treturn scaled && *scaled == whole;\n}\n\n"
+               "// The three checks below read text that FixedPoint::parse accepted.\n\n"
+               "/// Whether the fixed-point `text` has only zeros after its point, as \"100.00\" does.\n"
+               "inline bool fixed_point_is_whole(std::string_view text) noexcept {\n"
+               "\tconst std::size_t point = text.find('.');\n"
+               "\treturn point == std::string_view::npos ||\n"
+               "\t\t   text.find_first_not_of('0', point + 1) == std::string_view::npos;\n}\n\n"
+               "/// Whether the fixed-point `text` is zero.\n"
+               "inline bool fixed_point_is_zero(std::string_view text) noexcept {\n"
+               "\treturn text.find_first_not_of(\"-0.\") == std::string_view::npos;\n}\n\n"
+               "/// Whether the fixed-point `text` is 1 or more.\n"
+               "inline bool fixed_point_at_least_one(std::string_view text) noexcept {\n"
+               "\treturn !text.starts_with('-') &&\n"
+               "\t\t   text.substr(0, text.find('.')).find_first_not_of('0') != std::string_view::npos;\n}\n\n"]
         for name in order:
             out.append(f"inline Result<void> validate(const {name}& value);\n")
         out.append("\n")

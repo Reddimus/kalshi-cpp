@@ -350,6 +350,11 @@ Result<std::string> KalshiClient::create_quote(const CreateQuoteRequest& body) {
 	return std::move(response->id);
 }
 
+Result<GetQuoteStatsResponse> KalshiClient::get_quote_stats() {
+	return detail::decode<GetQuoteStatsResponse>(Impl::send(
+		impl_.get(), HttpMethod::GET, "/communications/quotes/stats", {}, "get_quote_stats"));
+}
+
 Result<Quote> KalshiClient::get_quote(std::string_view quote_id) {
 	Result<std::string> target =
 		detail::expand_path("/communications/quotes/{quote_id}", {quote_id});

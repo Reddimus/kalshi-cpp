@@ -99,6 +99,9 @@ struct RateLimitConfig {
 	/// X-RateLimit-Limit header on a transfer's response gives the real capacity.
 	TokenBucket::Config fcm_transfer{
 		.capacity = 600.0, .refill_per_second = 10.0, .initial_tokens = {}};
+	/// GET /communications/quotes/stats has its own bucket: one call per second.
+	TokenBucket::Config quote_stats{
+		.capacity = 1.0, .refill_per_second = 1.0, .initial_tokens = {}};
 };
 
 /// Transport decorator that paces requests to Kalshi's Read and Write budgets
@@ -107,8 +110,9 @@ struct RateLimitConfig {
 /// Writes follow Kalshi's Write bucket: order, order-group, exit-trigger, RFQ,
 /// and quote mutations, block-trade accepts, weather-point, concert, and
 /// flight market creation, target balance allocation, and API usage upgrades.
-/// Other requests use the Read budget, except GET /portfolio/balance, which has
-/// its own one-token-per-call bucket, intra-account transfers, which use
+/// Other requests use the Read budget, except GET /portfolio/balance and
+/// GET /communications/quotes/stats, which have their own one-token-per-call
+/// buckets (`balance` and `quote_stats`), intra-account transfers, which use
 /// `transfer`, and FCM position transfers, which use `fcm_transfer`. Batch
 /// requests cost their per-item cost
 /// times the number of items. Per-shard Write buckets are not modeled
@@ -138,6 +142,7 @@ private:
 	mutable TokenBucket balance_;
 	mutable TokenBucket transfer_;
 	mutable TokenBucket fcm_transfer_;
+	mutable TokenBucket quote_stats_;
 };
 
 } // namespace kalshi

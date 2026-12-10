@@ -6,6 +6,19 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Follow Kalshi's OpenAPI 3.40.0 and its current AsyncAPI 2.0.0 contract:
+  - `KalshiClient::get_quote_stats()` (`GET /communications/quotes/stats`), with
+    `GetQuoteStatsResponse` and `QuoteCounts`. `RateLimitedTransport` paces it in its own
+    one-call-per-second bucket, `RateLimitConfig::quote_stats`, as Kalshi does. Kalshi's
+    changelog dates the endpoint to its December 10 release; until then production reads the
+    path as `GET /communications/quotes/{quote_id}` and answers 400.
+  - `ws::EventFinalized` (`event_finalized`) on `ws::Channel::MarketLifecycleV2`, sent once every
+    market in an event has settled.
+  - `MultivariateEventCollection::allowed_leg_misses`.
+  - `DepositType::BankTransfer` and `DepositType::CashVoucher`.
+
 ### Changed
 
 - `subscribe` rejects options the spec gives only to another channel, such as `use_yes_price`
@@ -13,6 +26,30 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Ticker`. Kalshi accepts them there and ignores them.
 - A sequenced data message whose `seq` is not past the subscription's last one is dropped
   instead of delivered; an older one is also reported through `on_error`.
+- `Withdrawal::type` is now `WithdrawalType`, which adds `BankTransfer`. It was `DepositType`,
+  whose values no longer match: deposits also take `cash_voucher`. Code that compares a
+  withdrawal's type with `DepositType` values must use `WithdrawalType`.
+- Requests Kalshi rejects now fail with `InvalidRequest` before they are sent:
+  - an order with `post_only` and a `time_in_force` other than `good_till_canceled`, in
+    `create_order`, `batch_create_orders`, and `create_order_with_exit_trigger`;
+  - a quote whose `yes_bid` or `no_bid` is 1.00 or more, or whose bids are both zero;
+  - an order group `contracts_limit_fp` that is not a whole number of contracts;
+  - `get_orders` with both `ticker` and `event_ticker`.
+- `get_markets` accepts `status=paused` with `min_created_ts` or `max_created_ts`, which Kalshi
+  now allows.
+- The WebSocket client rejects updates Kalshi acknowledges without applying, which left the
+  markets a resubscribe sends out of step with the server: any update on the three lifecycle
+  channels, and a `user_orders` market change that uses `market_ticker` instead of
+  `market_tickers`. An `orderbook_delta` subscribe without a market, which Kalshi answers with
+  error 2, is rejected too.
+- `DELETE /communications/rfqs/{rfq_id}/quotes/{quote_id}` now costs 1 token instead of 2 in
+  `documented_endpoint_costs()`, as Kalshi documents.
+- Doc comments no longer break a hyphenated word such as `per-subtrader` across two lines.
+
+### Removed
+
+- `Market::functional_strike`. Kalshi never filled it in and has removed it from the spec, so
+  code that reads it no longer compiles.
 
 ### Fixed
 

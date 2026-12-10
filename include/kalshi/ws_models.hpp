@@ -668,6 +668,14 @@ struct EventFeeUpdate {
 	std::optional<double> fee_multiplier_override;
 };
 
+/// Emitted once every market in an event has settled
+struct EventFinalized {
+	/// Unique identifier for the event
+	std::string event_ticker;
+	/// Unix timestamp for when the event's last market settled (in seconds).
+	std::int64_t finalized_ts{};
+};
+
 /// Event creation notification
 struct EventLifecycle {
 	/// Unique identifier for the event being created
@@ -1417,9 +1425,9 @@ struct SubscriptionList {
 using Message = std::variant<
 	Update<OrderbookSnapshot>, Update<OrderbookDelta>, Update<Ticker>, Update<Trade>, Update<Fill>,
 	Update<MarketPosition>, Update<EventLifecycle>, Update<MilestoneUpdated>,
-	Update<EventFeeUpdate>, Update<MultivariateMarketLifecycle>, Update<CoverMarketLifecycle>,
-	Update<RfqCreated>, Update<RfqDeleted>, Update<QuoteCreated>, Update<QuoteAccepted>,
-	Update<QuoteExecuted>, Update<RfqBatchCreated>, Update<RfqBatchDeleted>,
+	Update<EventFeeUpdate>, Update<EventFinalized>, Update<MultivariateMarketLifecycle>,
+	Update<CoverMarketLifecycle>, Update<RfqCreated>, Update<RfqDeleted>, Update<QuoteCreated>,
+	Update<QuoteAccepted>, Update<QuoteExecuted>, Update<RfqBatchCreated>, Update<RfqBatchDeleted>,
 	Update<BatchQuoteCreated>, Update<RfqBatchBestQuotes>, Update<BatchQuoteAccepted>,
 	Update<RfqBatchExecuted>, Update<BatchQuoteExecuted>, Update<OrderGroupUpdates>,
 	Update<UserOrder>, Update<EbattleScores>, Update<EbattleScoresMatchlist>,

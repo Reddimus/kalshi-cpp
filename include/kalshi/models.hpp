@@ -198,12 +198,14 @@ enum class DepositStatus : std::uint8_t {
 
 /// Payment method used for the deposit.
 enum class DepositType : std::uint8_t {
-	Unknown, ///< A value this SDK version does not know.
-	Ach,	 ///< `ach`
-	Wire,	 ///< `wire`
-	Crypto,	 ///< `crypto`
-	Debit,	 ///< `debit`
-	Apm,	 ///< `apm`
+	Unknown,	  ///< A value this SDK version does not know.
+	Ach,		  ///< `ach`
+	Wire,		  ///< `wire`
+	Crypto,		  ///< `crypto`
+	Debit,		  ///< `debit`
+	Apm,		  ///< `apm`
+	BankTransfer, ///< `bank_transfer`
+	CashVoucher,  ///< `cash_voucher`
 };
 
 [[nodiscard]] constexpr std::string_view to_string(DepositType value) noexcept {
@@ -218,6 +220,10 @@ enum class DepositType : std::uint8_t {
 			return "debit";
 		case DepositType::Apm:
 			return "apm";
+		case DepositType::BankTransfer:
+			return "bank_transfer";
+		case DepositType::CashVoucher:
+			return "cash_voucher";
 		case DepositType::Unknown:
 			break;
 	}
@@ -1150,6 +1156,37 @@ enum class WeatherPointVariable : std::uint8_t {
 	return "";
 }
 
+/// Payment type used for the withdrawal.
+enum class WithdrawalType : std::uint8_t {
+	Unknown,	  ///< A value this SDK version does not know.
+	Ach,		  ///< `ach`
+	Wire,		  ///< `wire`
+	Crypto,		  ///< `crypto`
+	Debit,		  ///< `debit`
+	Apm,		  ///< `apm`
+	BankTransfer, ///< `bank_transfer`
+};
+
+[[nodiscard]] constexpr std::string_view to_string(WithdrawalType value) noexcept {
+	switch (value) {
+		case WithdrawalType::Ach:
+			return "ach";
+		case WithdrawalType::Wire:
+			return "wire";
+		case WithdrawalType::Crypto:
+			return "crypto";
+		case WithdrawalType::Debit:
+			return "debit";
+		case WithdrawalType::Apm:
+			return "apm";
+		case WithdrawalType::BankTransfer:
+			return "bank_transfer";
+		case WithdrawalType::Unknown:
+			break;
+	}
+	return "";
+}
+
 // ----- Models -----------------------------------------------------------
 
 struct AcceptBlockTradeProposalRequest {
@@ -1215,12 +1252,13 @@ struct Quote {
 	std::optional<std::string> executed_ts;
 	/// Timestamp when the quote was cancelled
 	std::optional<std::string> cancelled_ts;
-	/// Whether to rest the remainder of the quote after execution
+	/// Whether to rest the remainder of the quote after execution (visible when the caller is the
+	/// quote creator)
 	std::optional<bool> rest_remainder;
 	/// Whether the quote creator's order is post-only (visible when the caller is the quote
 	/// creator)
 	std::optional<bool> post_only;
-	/// Reason for quote cancellation if cancelled
+	/// Reason for quote cancellation if cancelled (visible when the caller is the quote creator)
 	std::optional<std::string> cancellation_reason;
 	/// User ID of the quote creator (private field)
 	std::optional<std::string> creator_user_id;
@@ -1231,17 +1269,17 @@ struct Quote {
 	/// True when the RFQ's target cost is principal-only and the contracts-offered sizes were
 	/// computed without reserving taker fees (fees are charged on top of the target cost).
 	std::optional<bool> target_cost_excludes_fees;
-	/// Order ID for the RFQ creator (private field)
+	/// Order ID for the RFQ creator (visible when the caller is the RFQ creator)
 	std::optional<std::string> rfq_creator_order_id;
-	/// Order ID for the quote creator (private field)
+	/// Order ID for the quote creator (visible when the caller is the quote creator)
 	std::optional<std::string> creator_order_id;
 	/// Subaccount number of the quote creator (visible when the caller is the quote creator)
 	std::optional<std::int64_t> creator_subaccount;
 	/// Subaccount number of the RFQ creator (visible when the caller is the RFQ creator)
 	std::optional<std::int64_t> rfq_creator_subaccount;
-	/// Number of YES contracts offered in the quote (fixed-point)
+	/// Number of YES contracts offered in the quote (fixed-point).
 	std::optional<FixedPointCount> yes_contracts_fp;
-	/// Number of NO contracts offered in the quote (fixed-point)
+	/// Number of NO contracts offered in the quote (fixed-point).
 	std::optional<FixedPointCount> no_contracts_fp;
 };
 
@@ -1406,19 +1444,19 @@ struct ApiKey {
 	std::optional<std::int64_t> subaccount;
 	/// If set, the API key is bound to this single FCM subtrader ({fcm_user_id}_{suffix}) and is
 	/// usable only as that institution's trading credential - FIX sessions and subtrader-scoped
-	/// margin WebSocket sessions; every REST endpoint is denied.
+	/// margin WebSocket sessions.
 	std::optional<std::string> fcm_subtrader_id;
 };
 
 struct ApiUsageLevelGrant {
 	ExchangeInstance exchange_instance{};
-	/// API usage level this grant confers (for example, expert, premier, paragon, prime, or
-	/// prestige).
+	/// API usage level this grant confers (for example, advanced, expert, premier, paragon, prime,
+	/// or prestige).
 	std::string level;
 	/// Unix timestamp (seconds) when the grant expires.
 	std::optional<std::int64_t> expires_ts;
 	/// How the grant was created: "volume" (earned from trading volume) or "manual" (assigned by
-	/// Kalshi).
+	/// Kalshi, or created by Upgrade Account API Usage Level).
 	std::string source;
 };
 
@@ -1601,6 +1639,7 @@ struct CreateOrderV2Request {
 	std::optional<std::int64_t> expiration_time;
 	/// Specifies how long the order remains active.
 	TimeInForce time_in_force{};
+	/// If true, the order is rejected instead of trading when it would cross the book.
 	std::optional<bool> post_only;
 	SelfTradePreventionType self_trade_prevention_type{};
 	/// If this flag is set to true, the order will be canceled if the order is open and trading on
@@ -1648,7 +1687,7 @@ struct BatchGetMarketCandlesticksParams {
 	std::int64_t start_ts{};
 	/// End timestamp in Unix seconds
 	std::int64_t end_ts{};
-	/// Candlestick period interval in minutes
+	/// Candlestick period interval in minutes.
 	std::int64_t period_interval{};
 	/// If true, prepends the latest candlestick available before the start_ts.
 	std::optional<bool> include_latest_before_start;
@@ -1678,9 +1717,9 @@ struct PriceDistribution {
 	std::optional<FixedPointDollars> mean_dollars;
 	/// Last traded YES contract price on the market before the candlestick period (in dollars).
 	std::optional<FixedPointDollars> previous_dollars;
-	/// Minimum close price of any market during the candlestick period (in dollars).
+	/// Not populated.
 	std::optional<FixedPointDollars> min_dollars;
-	/// Maximum close price of any market during the candlestick period (in dollars).
+	/// Not populated.
 	std::optional<FixedPointDollars> max_dollars;
 };
 
@@ -1712,18 +1751,18 @@ struct MarketCandlesticksResponse {
 };
 
 struct BatchGetMarketCandlesticksResponse {
-	/// Array of market candlestick data, one entry per requested market.
+	/// Array of market candlestick data, one entry per market, in no guaranteed order.
 	std::vector<MarketCandlesticksResponse> markets;
 };
 
 struct BidAskDistributionHistorical {
-	/// Offer price on the market at the start of the candlestick period (in dollars).
+	/// Quoted price at the start of the candlestick period (in dollars).
 	FixedPointDollars open;
-	/// Lowest offer price on the market during the candlestick period (in dollars).
+	/// Lowest quoted price during the candlestick period (in dollars).
 	FixedPointDollars low;
-	/// Highest offer price on the market during the candlestick period (in dollars).
+	/// Highest quoted price during the candlestick period (in dollars).
 	FixedPointDollars high;
-	/// Offer price on the market at the end of the candlestick period (in dollars).
+	/// Quoted price at the end of the candlestick period (in dollars).
 	FixedPointDollars close;
 };
 
@@ -1742,9 +1781,9 @@ struct BlockTradeProposal {
 	std::optional<std::string> seller_subtrader_id;
 	/// The ticker of the market for this block trade
 	std::string market_ticker;
-	/// Price in centi-cents
+	/// Price per contract in centi-cents, hundredths of a cent (5000 is $0.50)
 	std::int64_t price_centi_cents{};
-	/// Number of contracts in centicounts
+	/// Number of contracts in centicounts, hundredths of a contract (100 is one contract)
 	std::int64_t centicount{};
 	/// The maker side of the trade
 	Side maker_side{};
@@ -1877,9 +1916,9 @@ struct CreateApiKeyRequest {
 struct CreateApiKeyResponse {
 	/// Unique identifier for the newly created API key
 	std::string api_key_id;
-	/// Present only when the minted key is bound to an FCM subtrader that is missing a per-
-	/// subtrader risk control - the initial-margin cap (margin lane) or the event-contract daily
-	/// cap.
+	/// Present only when the minted key is bound to an FCM subtrader that is missing a
+	/// per-subtrader risk control - the initial-margin cap (margin lane) or the event-contract
+	/// daily cap.
 	std::optional<std::string> warning;
 };
 
@@ -2076,8 +2115,6 @@ struct Market {
 	std::optional<double> floor_strike;
 	/// Maximum expiration value that leads to a YES settlement
 	std::optional<double> cap_strike;
-	/// Mapping from expiration values to settlement values
-	std::optional<std::string> functional_strike;
 	/// Expiration value for each target that leads to a YES settlement
 	std::optional<RawJson> custom_strike;
 	/// A plain language description of the most important market terms
@@ -2113,11 +2150,9 @@ struct CreateOrderGroupRequest {
 	/// Optional subaccount number to use for this order group (0 for primary, 1-63 for
 	/// subaccounts).
 	std::optional<std::int64_t> subaccount;
-	/// Specifies the maximum number of contracts that can be matched within this group over a
-	/// rolling 15-second window.
+	/// Specifies the contracts limit for this group over a rolling window.
 	std::optional<std::int64_t> contracts_limit;
-	/// String representation of the maximum number of contracts that can be matched within this
-	/// group over a rolling 15-second window.
+	/// String representation of the contracts limit for this group over a rolling window.
 	std::optional<FixedPointCount> contracts_limit_fp;
 	/// Identifier for an exchange shard.
 	std::optional<ExchangeIndex> exchange_index;
@@ -2163,6 +2198,7 @@ struct CreateOrderWithExitTriggerRequest {
 	std::optional<std::int64_t> expiration_time;
 	/// Specifies how long the order remains active.
 	TimeInForce time_in_force{};
+	/// If true, the order is rejected instead of trading when it would cross the book.
 	std::optional<bool> post_only;
 	SelfTradePreventionType self_trade_prevention_type{};
 	/// If this flag is set to true, the order will be canceled if the order is open and trading on
@@ -2182,9 +2218,9 @@ struct CreateOrderWithExitTriggerRequest {
 struct CreateQuoteRequest {
 	/// The UUID of the RFQ to quote on.
 	std::string rfq_id;
-	/// The bid price for YES contracts, in dollars
+	/// The bid price for YES contracts, in dollars.
 	FixedPointDollars yes_bid;
-	/// The bid price for NO contracts, in dollars
+	/// The bid price for NO contracts, in dollars.
 	FixedPointDollars no_bid;
 	/// Whether to rest the remainder of the quote after execution
 	bool rest_remainder{};
@@ -2297,17 +2333,18 @@ struct RFQ {
 	/// For an RFQ on a combo (`mve_collection_ticker` is set), the number of selected legs that
 	/// may lose while the combo still pays Yes.
 	std::optional<std::int64_t> allowed_leg_misses;
-	/// Whether to rest the remainder of the RFQ after execution
+	/// Whether to rest the remainder of the RFQ after execution (visible when the caller is the
+	/// RFQ creator)
 	std::optional<bool> rest_remainder;
-	/// Reason for RFQ cancellation if cancelled
+	/// Reason for RFQ cancellation if cancelled (visible when the caller is the RFQ creator)
 	std::optional<std::string> cancellation_reason;
 	/// User ID of the RFQ creator (private field)
 	std::optional<std::string> creator_user_id;
 	/// Subaccount number of the RFQ creator (visible when the caller is the RFQ creator)
 	std::optional<std::int64_t> creator_subaccount;
-	/// Timestamp when the RFQ was cancelled
+	/// Timestamp when the RFQ was cancelled (visible when the caller is the RFQ creator)
 	std::optional<std::string> cancelled_ts;
-	/// Timestamp when the RFQ was last updated
+	/// Timestamp when the RFQ was last updated (visible when the caller is the RFQ creator)
 	std::optional<std::string> updated_ts;
 	/// Identifier of the RFQ batch this RFQ is a child of.
 	std::optional<std::string> rfq_batch_id;
@@ -2679,7 +2716,7 @@ struct ExchangeStatus {
 	bool trading_active{};
 	/// True if intra-exchange transfers are currently permitted.
 	std::optional<bool> intra_exchange_transfers_active;
-	/// Estimated downtime for the current exchange maintenance window.
+	/// Estimated time at which the exchange resumes from the current maintenance window.
 	std::optional<std::string> exchange_estimated_resume_time;
 	/// Status of each exchange index.
 	std::optional<std::vector<ExchangeIndexStatus>> exchange_index_statuses;
@@ -2862,9 +2899,9 @@ struct GenerateApiKeyResponse {
 	/// Private key in PEM format - PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`) for `rsa`, PKCS#8
 	/// (`-----BEGIN PRIVATE KEY-----`) for `ed25519`.
 	std::string private_key;
-	/// Present only when the minted key is bound to an FCM subtrader that is missing a per-
-	/// subtrader risk control - the initial-margin cap (margin lane) or the event-contract daily
-	/// cap.
+	/// Present only when the minted key is bound to an FCM subtrader that is missing a
+	/// per-subtrader risk control - the initial-margin cap (margin lane) or the event-contract
+	/// daily cap.
 	std::optional<std::string> warning;
 };
 
@@ -2946,7 +2983,7 @@ struct GetBlockTradeProposalsParams {
 	std::optional<std::string> market_ticker;
 	/// Parameter to specify the number of results per page.
 	std::optional<std::int64_t> limit;
-	/// Filter block trade proposals by status
+	/// Filter block trade proposals by status: pending, executed, cancelled or rejected
 	std::optional<std::string> status;
 };
 
@@ -3008,9 +3045,9 @@ struct GetCreditHistoryParams {
 	std::optional<std::int64_t> limit;
 	/// Pagination cursor.
 	std::optional<std::string> cursor;
-	/// Filter items after this Unix timestamp
+	/// Filter items at or after this Unix timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Filter items before this Unix timestamp
+	/// Filter items before this Unix timestamp.
 	std::optional<std::int64_t> max_ts;
 };
 
@@ -3045,8 +3082,7 @@ struct GetEventCandlesticksResponse {
 	std::vector<std::string> market_tickers;
 	/// Array of market candlestick arrays, one for each market in the event.
 	std::vector<std::vector<MarketCandlestick>> market_candlesticks;
-	/// Adjusted end timestamp if the requested candlesticks would be larger than
-	/// maxAggregateCandidates.
+	/// End timestamp (Unix seconds) of the range the response covers.
 	std::int64_t adjusted_end_ts{};
 };
 
@@ -3064,6 +3100,7 @@ struct GetEventContractExitTriggersResponse {
 
 /// Query parameters for `get_event_fee_changes`.
 struct GetEventFeeChangesParams {
+	/// Only return fee changes for this event.
 	std::optional<std::string> event_ticker;
 	/// Number of results per page.
 	std::optional<std::int64_t> limit;
@@ -3191,7 +3228,7 @@ struct Milestone {
 	RawJson details;
 	/// List of event tickers directly related to the outcome of this milestone.
 	std::vector<std::string> primary_event_tickers;
-	/// Last time this structured target was updated.
+	/// Last time this milestone was updated.
 	std::string last_updated_ts;
 };
 
@@ -3266,9 +3303,9 @@ struct GetFcmEventContractDailyCapParams {
 
 /// Query parameters for `get_fcm_fills`.
 struct GetFcmFillsParams {
-	/// Filter items after this Unix timestamp
+	/// Filter items at or after this Unix timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Filter items before this Unix timestamp
+	/// Filter items at or before this Unix timestamp.
 	std::optional<std::int64_t> max_ts;
 	/// Pagination cursor.
 	std::optional<std::string> cursor;
@@ -3291,9 +3328,11 @@ struct GetFcmOrdersParams {
 	std::optional<std::string> event_ticker;
 	/// Filter by market ticker
 	std::optional<std::string> ticker;
-	/// Restricts the response to orders after a timestamp, formatted as a Unix Timestamp
+	/// Restricts the response to orders created at or after a timestamp, formatted as a Unix
+	/// Timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Restricts the response to orders before a timestamp, formatted as a Unix Timestamp
+	/// Restricts the response to orders created at or before a timestamp, formatted as a Unix
+	/// Timestamp
 	std::optional<std::int64_t> max_ts;
 	/// Restricts the response to orders that have a certain status
 	std::optional<OrderStatus> status;
@@ -3309,8 +3348,8 @@ struct GetFcmPositionsParams {
 	std::optional<std::string> ticker;
 	/// Event ticker of desired positions
 	std::optional<std::string> event_ticker;
-	/// Restricts the positions to those with any of following fields with non-zero values, as a
-	/// comma separated list
+	/// Comma-separated filters combined with OR: `position` (non-zero net contracts),
+	/// `total_traded` (any contracts traded, including fully exited positions).
 	std::optional<std::string> count_filter;
 	/// Settlement status of the markets to return.
 	std::optional<SettlementStatus> settlement_status;
@@ -3330,9 +3369,9 @@ struct GetFcmSubtraderBlockedCategoriesParams {
 struct GetFillsHistoricalParams {
 	/// Filter by market ticker.
 	std::optional<std::string> ticker;
-	/// Filter items after this Unix timestamp
+	/// Filter items at or after this Unix timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Filter items before this Unix timestamp
+	/// Filter items at or before this Unix timestamp.
 	std::optional<std::int64_t> max_ts;
 	/// Number of results per page.
 	std::optional<std::int64_t> limit;
@@ -3348,9 +3387,9 @@ struct GetFillsParams {
 	std::optional<std::string> ticker;
 	/// Filter by order ID
 	std::optional<std::string> order_id;
-	/// Filter items after this Unix timestamp
+	/// Filter items at or after this Unix timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Filter items before this Unix timestamp
+	/// Filter items at or before this Unix timestamp.
 	std::optional<std::int64_t> max_ts;
 	/// Number of results per page.
 	std::optional<std::int64_t> limit;
@@ -3439,7 +3478,8 @@ struct GetHistoricalCutoffResponse {
 	std::string trades_created_ts;
 	/// Cutoff based on **order cancellation or execution time**.
 	std::string orders_updated_ts;
-	/// Cutoff based on **position last-update time**.
+	/// Backfill horizon based on **position last-update time**, not a guaranteed
+	/// archive-visibility boundary.
 	std::optional<std::string> market_positions_last_updated_ts;
 };
 
@@ -3463,9 +3503,9 @@ struct GetHistoricalMarketsParams {
 struct GetHistoricalOrdersParams {
 	/// Filter by market ticker
 	std::optional<std::string> ticker;
-	/// Filter items after this Unix timestamp
+	/// Filter items at or after this Unix timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Filter items before this Unix timestamp
+	/// Filter items at or before this Unix timestamp.
 	std::optional<std::int64_t> max_ts;
 	/// Number of results per page.
 	std::optional<std::int64_t> limit;
@@ -3540,7 +3580,7 @@ struct IncentiveProgram {
 
 struct GetIncentiveProgramsResponse {
 	std::vector<IncentiveProgram> incentive_programs;
-	/// Cursor for pagination to get the next page of results
+	/// Cursor for pagination to get the next page of results.
 	std::optional<std::string> next_cursor;
 };
 
@@ -3879,21 +3919,21 @@ struct GetMarketsParams {
 	std::optional<std::string> event_ticker;
 	/// Filter by series ticker
 	std::optional<std::string> series_ticker;
-	/// Filter items that created after this Unix timestamp
+	/// Return markets created at or after this Unix timestamp (in seconds).
 	std::optional<std::int64_t> min_created_ts;
-	/// Filter items that created before this Unix timestamp
+	/// Return markets created at or before this Unix timestamp (in seconds).
 	std::optional<std::int64_t> max_created_ts;
 	/// Return markets with metadata updated later than this Unix timestamp (in seconds).
 	std::optional<std::int64_t> min_updated_ts;
 	/// Return markets with metadata updated at or before this Unix timestamp (in seconds).
 	std::optional<std::int64_t> max_updated_ts;
-	/// Filter items that close before this Unix timestamp
+	/// Return markets whose close time is at or before this Unix timestamp (in seconds).
 	std::optional<std::int64_t> max_close_ts;
-	/// Filter items that close after this Unix timestamp
+	/// Return markets whose close time is at or after this Unix timestamp (in seconds).
 	std::optional<std::int64_t> min_close_ts;
-	/// Filter items that settled after this Unix timestamp
+	/// Return markets settled at or after this Unix timestamp (in seconds).
 	std::optional<std::int64_t> min_settled_ts;
-	/// Filter items that settled before this Unix timestamp
+	/// Return markets settled at or before this Unix timestamp (in seconds).
 	std::optional<std::int64_t> max_settled_ts;
 	/// Filter by market status.
 	std::optional<GetMarketsStatus> status;
@@ -3915,7 +3955,7 @@ struct GetMilestoneResponse {
 
 /// Query parameters for `get_milestones`.
 struct GetMilestonesParams {
-	/// Number of milestones to return per page
+	/// Number of milestones to return per page.
 	std::int64_t limit{};
 	/// Minimum start date to filter milestones.
 	std::optional<std::string> minimum_start_date;
@@ -3964,15 +4004,13 @@ struct MultivariateEventCollection {
 	std::vector<std::string> associated_event_tickers;
 	/// Deprecated. Legacy field.
 	bool is_ordered{};
-	/// [DEPRECATED - Use associated_events instead] Whether the collection accepts multiple
-	/// markets from the same event passed into Create.
+	/// [DEPRECATED - Use associated_events instead] Legacy field.
 	bool is_single_market_per_event{};
-	/// [DEPRECATED - Use associated_events instead] Whether the collection requires that only the
-	/// market side of 'yes' may be used.
+	/// [DEPRECATED - Use associated_events instead] Legacy field.
 	bool is_all_yes{};
 	/// The minimum number of markets that must be passed into Create (inclusive).
 	std::int64_t size_min{};
-	/// The maximum number of markets that must be passed into Create (inclusive).
+	/// The maximum number of markets that may be passed into Create (inclusive).
 	std::int64_t size_max{};
 	/// A functional description of the collection describing how inputs affect the output.
 	std::string functional_description;
@@ -3981,6 +4019,9 @@ struct MultivariateEventCollection {
 	/// Price bands and tick sizes in fixed-point dollars for new markets created in this
 	/// collection.
 	std::vector<PriceRange> price_ranges;
+	/// The number of selected legs that may lose while a combo from this collection still pays
+	/// Yes.
+	std::optional<std::int64_t> allowed_leg_misses;
 };
 
 struct GetMultivariateEventCollectionResponse {
@@ -3996,7 +4037,7 @@ struct GetMultivariateEventCollectionsParams {
 	std::optional<std::string> associated_event_ticker;
 	/// Only return collections with a particular series ticker.
 	std::optional<std::string> series_ticker;
-	/// Specify the maximum number of results.
+	/// Specify the maximum number of results per page.
 	std::optional<std::int64_t> limit;
 	/// The Cursor represents a pointer to the next page of records in the pagination.
 	std::optional<std::string> cursor;
@@ -4039,12 +4080,11 @@ struct GetOrderGroupParams {
 };
 
 struct GetOrderGroupResponse {
-	/// Whether auto-cancel is enabled for this order group
+	/// Whether the order group is currently triggered.
 	bool is_auto_cancel_enabled{};
-	/// String representation of the current maximum contracts allowed over a rolling 15-second
-	/// window.
+	/// String representation of the current contracts limit over a rolling window.
 	std::optional<FixedPointCount> contracts_limit_fp;
-	/// List of order IDs that belong to this order group
+	/// List of IDs of the resting orders that belong to this order group
 	std::vector<std::string> orders;
 	std::optional<ExchangeIndex> exchange_index;
 };
@@ -4058,10 +4098,9 @@ struct GetOrderGroupsParams {
 struct OrderGroup {
 	/// Unique identifier for the order group
 	std::string id;
-	/// String representation of the current maximum contracts allowed over a rolling 15-second
-	/// window.
+	/// String representation of the current contracts limit over a rolling window.
 	std::optional<FixedPointCount> contracts_limit_fp;
-	/// Whether auto-cancel is enabled for this order group
+	/// Whether the order group is currently triggered.
 	bool is_auto_cancel_enabled{};
 	std::optional<ExchangeIndex> exchange_index;
 };
@@ -4071,15 +4110,17 @@ struct GetOrderGroupsResponse {
 };
 
 struct GetOrderQueuePositionResponse {
-	/// The number of preceding shares before the order in the queue.
+	/// The number of contracts currently resting ahead of the order on the same side at the same
+	/// price.
 	FixedPointCount queue_position_fp;
 };
 
 /// Query parameters for `get_order_queue_positions`.
 struct GetOrderQueuePositionsParams {
-	/// Comma-separated list of market tickers to filter by
+	/// Comma-separated list of market tickers to filter by.
 	std::optional<std::string> market_tickers;
-	/// Event ticker to filter by
+	/// Event ticker to filter by; only the event's markets matching the Get Markets `status=open`
+	/// filter are included.
 	std::optional<std::string> event_ticker;
 	/// Subaccount number (0 for primary, 1-63 for subaccounts).
 	std::optional<std::int64_t> subaccount;
@@ -4090,7 +4131,8 @@ struct OrderQueuePosition {
 	std::string order_id;
 	/// The market ticker
 	std::string market_ticker;
-	/// The number of preceding shares before the order in the queue.
+	/// The number of contracts currently resting ahead of the order on the same side at the same
+	/// price.
 	FixedPointCount queue_position_fp;
 };
 
@@ -4109,11 +4151,11 @@ struct GetOrdersParams {
 	std::optional<std::string> ticker;
 	/// Event tickers to filter by, as a comma-separated list (maximum 100).
 	std::optional<std::string> event_ticker;
-	/// Filter items after this Unix timestamp
+	/// Filter items at or after this Unix timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Filter items before this Unix timestamp
+	/// Filter items at or before this Unix timestamp.
 	std::optional<std::int64_t> max_ts;
-	/// Filter by status.
+	/// Filter by order status.
 	std::optional<std::string> status;
 	/// Number of results per page.
 	std::optional<std::int64_t> limit;
@@ -4144,7 +4186,7 @@ struct GetPortfolioRestingOrderTotalValueResponse {
 struct GetPositionsParams {
 	/// Cursor returned by the previous page.
 	std::optional<std::string> cursor;
-	/// Parameter to specify the number of results per page.
+	/// Number of events (`event_positions` entries) per page.
 	std::optional<std::int64_t> limit;
 	/// Comma-separated filters combined with OR: `position` (non-zero net contracts),
 	/// `total_traded` (any contracts traded, including fully exited positions).
@@ -4201,19 +4243,37 @@ struct GetQuoteResponse {
 	Quote quote;
 };
 
+struct QuoteCounts {
+	/// Accepted quotes.
+	std::int64_t accepted_count{};
+	/// Of those, the quotes you confirmed, apart from any in `penalized_count`.
+	std::int64_t confirmed_count{};
+	/// Of those, the quotes cancelled in a way that counts toward your quote timeout.
+	std::int64_t penalized_count{};
+};
+
+struct GetQuoteStatsResponse {
+	/// Your accepted quotes on single RFQs.
+	QuoteCounts single;
+	/// Your accepted quotes on RFQ batches.
+	QuoteCounts batch;
+	/// When your latest burst began.
+	std::optional<std::string> last_burst_started_ts;
+};
+
 /// Query parameters for `get_quotes`.
 struct GetQuotesParams {
 	/// Pagination cursor.
 	std::optional<std::string> cursor;
-	/// Restricts the response to quotes last updated after a timestamp, formatted as a Unix
+	/// Restricts the response to quotes last updated at or after a timestamp, formatted as a Unix
 	/// Timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Restricts the response to quotes last updated before a timestamp, formatted as a Unix
+	/// Restricts the response to quotes last updated at or before a timestamp, formatted as a Unix
 	/// Timestamp
 	std::optional<std::int64_t> max_ts;
 	/// Parameter to specify the number of results per page.
 	std::optional<std::int64_t> limit;
-	/// Filter quotes by status
+	/// Filter quotes by status: open, accepted, confirmed, executed or cancelled
 	std::optional<std::string> status;
 	/// Deprecated. Filter quotes by quote creator user ID
 	std::optional<std::string> quote_creator_user_id;
@@ -4363,7 +4423,7 @@ struct GetRfqsParams {
 	std::optional<std::int64_t> subaccount;
 	/// Parameter to specify the number of results per page.
 	std::optional<std::int64_t> limit;
-	/// Filter RFQs by status
+	/// Filter RFQs by status: open or closed
 	std::optional<std::string> status;
 	/// Deprecated. Filter RFQs by creator user UUID.
 	std::optional<std::string> creator_user_id;
@@ -4372,7 +4432,9 @@ struct GetRfqsParams {
 
 /// Query parameters for `get_series_fee_changes`.
 struct GetSeriesFeeChangesParams {
+	/// Only return fee changes for this series.
 	std::optional<std::string> series_ticker;
+	/// If true, also returns fee changes that have already taken effect.
 	std::optional<bool> show_historical;
 };
 
@@ -4397,7 +4459,9 @@ struct GetSeriesFeeChangesResponse {
 struct GetSeriesListParams {
 	/// Return series whose `categories` list contains this value.
 	std::optional<std::string> category;
+	/// Comma-separated list of tags.
 	std::optional<std::string> tags;
+	/// If true, includes `product_metadata` in each returned series.
 	std::optional<bool> include_product_metadata;
 	/// If true, includes the total volume traded across all events in each series.
 	std::optional<bool> include_volume;
@@ -4467,9 +4531,9 @@ struct GetSettlementsParams {
 	std::optional<std::string> ticker;
 	/// Event ticker to filter by.
 	std::optional<std::string> event_ticker;
-	/// Filter items after this Unix timestamp
+	/// Filter items at or after this Unix timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Filter items before this Unix timestamp
+	/// Filter items at or before this Unix timestamp.
 	std::optional<std::int64_t> max_ts;
 	/// Subaccount number (0 for primary, 1-63 for subaccounts).
 	std::optional<std::int64_t> subaccount;
@@ -4631,9 +4695,9 @@ struct GetTargetBalanceAllocationResponse {
 struct GetTradesHistoricalParams {
 	/// Filter by market ticker
 	std::optional<std::string> ticker;
-	/// Filter items after this Unix timestamp
+	/// Filter items at or after this Unix timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Filter items before this Unix timestamp
+	/// Filter items at or before this Unix timestamp.
 	std::optional<std::int64_t> max_ts;
 	/// Number of results per page.
 	std::optional<std::int64_t> limit;
@@ -4651,9 +4715,9 @@ struct GetTradesParams {
 	std::optional<std::string> cursor;
 	/// Filter by market ticker
 	std::optional<std::string> ticker;
-	/// Filter items after this Unix timestamp
+	/// Filter items at or after this Unix timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Filter items before this Unix timestamp
+	/// Filter items at or before this Unix timestamp.
 	std::optional<std::int64_t> max_ts;
 	/// Filter trades by whether they are block trades.
 	std::optional<bool> is_block_trade;
@@ -4844,7 +4908,7 @@ struct Withdrawal {
 	/// Current status of the withdrawal.
 	DepositStatus status{};
 	/// Payment type used for the withdrawal.
-	DepositType type{};
+	WithdrawalType type{};
 	/// Withdrawal amount in cents.
 	std::int64_t amount_cents{};
 	/// Fee charged for the withdrawal in cents.
@@ -4867,7 +4931,7 @@ struct IntraExchangeInstanceTransferRequest {
 	ExchangeInstance source{};
 	/// The destination exchange instance
 	ExchangeInstance destination{};
-	/// The amount to transfer in centicents
+	/// The amount to transfer in centicents (1/100 of a cent, so 10000 is $1.00).
 	std::int64_t amount{};
 	/// Source exchange shard index (default 0)
 	std::optional<std::int64_t> source_exchange_shard;
@@ -4904,9 +4968,9 @@ struct ProposeBlockTradeRequest {
 	std::optional<std::int64_t> seller_subaccount;
 	/// The ticker of the market for this block trade
 	std::string market_ticker;
-	/// Price in centi-cents
+	/// Price per contract in centi-cents, hundredths of a cent (5000 is $0.50).
 	std::int64_t price_centi_cents{};
-	/// Number of contracts in centicounts
+	/// Number of contracts in centicounts, hundredths of a contract (2500000 is 25,000 contracts)
 	std::int64_t centicount{};
 	/// The maker side of the trade
 	Side maker_side{};
@@ -4975,6 +5039,7 @@ struct TriggerOrderGroupParams {
 struct UpdateFCMEventContractDailyCapRequest {
 	/// The subtrader whose daily cap should be set.
 	std::string subtrader_id;
+	/// Daily premium cap in dollars.
 	FixedPointDollars limit;
 };
 
@@ -5002,11 +5067,9 @@ struct UpdateOrderGroupLimitParams {
 };
 
 struct UpdateOrderGroupLimitRequest {
-	/// New maximum number of contracts that can be matched within this group over a rolling
-	/// 15-second window.
+	/// New contracts limit for this group over a rolling window.
 	std::optional<std::int64_t> contracts_limit;
-	/// String representation of the new maximum number of contracts that can be matched within
-	/// this group over a rolling 15-second window.
+	/// String representation of the new contracts limit for this group over a rolling window.
 	std::optional<FixedPointCount> contracts_limit_fp;
 };
 

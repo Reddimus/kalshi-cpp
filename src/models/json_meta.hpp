@@ -128,6 +128,12 @@ inline DepositType parse_deposit_type(std::string_view text) noexcept {
 	if (text == "apm") {
 		return DepositType::Apm;
 	}
+	if (text == "bank_transfer") {
+		return DepositType::BankTransfer;
+	}
+	if (text == "cash_voucher") {
+		return DepositType::CashVoucher;
+	}
 	return DepositType::Unknown;
 }
 
@@ -693,6 +699,28 @@ inline WeatherPointVariable parse_weather_point_variable(std::string_view text) 
 		return WeatherPointVariable::MinTemp;
 	}
 	return WeatherPointVariable::Unknown;
+}
+
+inline WithdrawalType parse_withdrawal_type(std::string_view text) noexcept {
+	if (text == "ach") {
+		return WithdrawalType::Ach;
+	}
+	if (text == "wire") {
+		return WithdrawalType::Wire;
+	}
+	if (text == "crypto") {
+		return WithdrawalType::Crypto;
+	}
+	if (text == "debit") {
+		return WithdrawalType::Debit;
+	}
+	if (text == "apm") {
+		return WithdrawalType::Apm;
+	}
+	if (text == "bank_transfer") {
+		return WithdrawalType::BankTransfer;
+	}
+	return WithdrawalType::Unknown;
 }
 
 } // namespace kalshi::detail
@@ -1582,6 +1610,24 @@ template <>
 struct to<JSON, kalshi::WeatherPointVariable> {
 	template <auto Opts>
 	static void op(const kalshi::WeatherPointVariable& value, auto&& ctx, auto&&... args) {
+		const std::string_view text = kalshi::to_string(value);
+		serialize<JSON>::op<Opts>(text, ctx, args...);
+	}
+};
+
+template <>
+struct from<JSON, kalshi::WithdrawalType> {
+	template <auto Opts>
+	static void op(kalshi::WithdrawalType& value, auto&& ctx, auto&& it, auto&& end) {
+		kalshi::detail::parse_enum_string<Opts>(value, kalshi::detail::parse_withdrawal_type, ctx,
+												it, end);
+	}
+};
+
+template <>
+struct to<JSON, kalshi::WithdrawalType> {
+	template <auto Opts>
+	static void op(const kalshi::WithdrawalType& value, auto&& ctx, auto&&... args) {
 		const std::string_view text = kalshi::to_string(value);
 		serialize<JSON>::op<Opts>(text, ctx, args...);
 	}

@@ -409,7 +409,7 @@ TEST(ApiSupport, ValidationRejectsCountsWithMoreThanTwoDecimalPlaces) {
 	EXPECT_FALSE(
 		kalshi::detail::validate(kalshi::CreateOrderGroupRequest{.contracts_limit_fp = "5.555"}));
 	EXPECT_TRUE(
-		kalshi::detail::validate(kalshi::CreateOrderGroupRequest{.contracts_limit_fp = "5.50"}));
+		kalshi::detail::validate(kalshi::CreateOrderGroupRequest{.contracts_limit_fp = "5.00"}));
 
 	// Dollar fields keep their looser rule: the spec says only that "most" accept 2-4
 	// places, so no field's limit is certain.
@@ -638,6 +638,8 @@ TEST(ApiSupport, ValidationEnforcesQueryParameterRules) {
 	// GetMarketsParams: timestamp groups, status compatibility, and limit bounds
 	EXPECT_TRUE(kalshi::detail::validate(kalshi::GetMarketsParams{
 		.min_created_ts = 1700000000, .status = kalshi::GetMarketsStatus::Open}));
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::GetMarketsParams{
+		.min_created_ts = 1700000000, .status = kalshi::GetMarketsStatus::Paused}));
 	EXPECT_FALSE(kalshi::detail::validate(kalshi::GetMarketsParams{
 		.min_created_ts = 1700000000, .status = kalshi::GetMarketsStatus::Closed}));
 	EXPECT_FALSE(kalshi::detail::validate(
@@ -1206,4 +1208,50 @@ TEST(ApiSupport, BareEnumStringsParseWithoutANullTerminator) {
 		kalshi::Action action{};
 		EXPECT_TRUE(glz::read<kSliceOptions>(action, json)) << json;
 	}
+}
+
+TEST(ApiSupport, ValidationEnforcesPostOnlyQuoteBidAndOrderGroupWholeLimitRules) {
+	// post_only works only with good_till_canceled.
+	kalshi::CreateOrderV2Request order;
+	order.ticker = "KXTEST";
+	order.side = kalshi::BookSide::Bid;
+	order.count = "1.00";
+	order.price = "0.5000";
+	order.time_in_force = kalshi::TimeInForce::GoodTillCanceled;
+	order.self_trade_prevention_type = kalshi::SelfTradePreventionType::TakerAtCross;
+	order.post_only = true;
+	EXPECT_TRUE(kalshi::detail::validate(order));
+	for (const kalshi::TimeInForce tif :
+		 {kalshi::TimeInForce::ImmediateOrCancel, kalshi::TimeInForce::FillOrKill}) {
+		order.time_in_force = tif;
+		const kalshi::Result<void> rejected = kalshi::detail::validate(order);
+		EXPECT_NE(rejected.error_or(kalshi::Error{}).message.find("post_only"), std::string::npos);
+	}
+	order.post_only = false;
+	EXPECT_TRUE(kalshi::detail::validate(order));
+
+	// Quote bids are below 1.00, and at most one of them is zero.
+	const kalshi::CreateQuoteRequest quote{
+		.rfq_id = "rfq-1", .yes_bid = "0.5600", .no_bid = "0.0000"};
+	EXPECT_TRUE(kalshi::detail::validate(quote));
+	EXPECT_TRUE(valid_with(quote, [](kalshi::CreateQuoteRequest& r) { r.yes_bid = "0.9999"; }));
+	EXPECT_FALSE(valid_with(quote, [](kalshi::CreateQuoteRequest& r) { r.yes_bid = "1.0000"; }));
+	EXPECT_FALSE(valid_with(quote, [](kalshi::CreateQuoteRequest& r) { r.no_bid = "1"; }));
+	EXPECT_FALSE(valid_with(quote, [](kalshi::CreateQuoteRequest& r) { r.yes_bid = "0.00"; }));
+
+	// Order group limits are whole contracts.
+	EXPECT_FALSE(
+		kalshi::detail::validate(kalshi::CreateOrderGroupRequest{.contracts_limit_fp = "5.50"}));
+	EXPECT_TRUE(
+		kalshi::detail::validate(kalshi::CreateOrderGroupRequest{.contracts_limit_fp = "5.00"}));
+	EXPECT_TRUE(
+		kalshi::detail::validate(kalshi::CreateOrderGroupRequest{.contracts_limit_fp = "5"}));
+	EXPECT_FALSE(kalshi::detail::validate(
+		kalshi::UpdateOrderGroupLimitRequest{.contracts_limit_fp = "0.01"}));
+
+	// GetOrdersParams takes ticker or event_ticker, not both.
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::GetOrdersParams{.ticker = "KXA"}));
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::GetOrdersParams{.event_ticker = "KXE"}));
+	EXPECT_FALSE(
+		kalshi::detail::validate(kalshi::GetOrdersParams{.ticker = "KXA", .event_ticker = "KXE"}));
 }

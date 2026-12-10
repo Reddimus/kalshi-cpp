@@ -197,6 +197,10 @@ public:
 	/// `POST /communications/quotes`
 	[[nodiscard]] Result<std::string> create_quote(const CreateQuoteRequest& body);
 
+	/// Get Quote Stats
+	/// `GET /communications/quotes/stats`
+	[[nodiscard]] Result<GetQuoteStatsResponse> get_quote_stats();
+
 	/// Get Quote
 	/// `GET /communications/quotes/{quote_id}`
 	[[deprecated("deprecated by Kalshi")]] [[nodiscard]] Result<Quote>

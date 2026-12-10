@@ -611,6 +611,31 @@ TEST(RateLimitedTransport, FcmPositionTransfersArePacedByTheirOwnBucket) {
 	EXPECT_DOUBLE_EQ(defaults.fcm_transfer.refill_per_second, 10.0);
 }
 
+// Kalshi meters GET /communications/quotes/stats in its own bucket: one call per second.
+TEST(RateLimitedTransport, QuoteStatsArePacedByTheirOwnBucket) {
+	const std::shared_ptr<ScriptedTransport> inner = std::make_shared<ScriptedTransport>();
+	inner->responses.emplace_back(status(200));
+	inner->responses.emplace_back(status(200));
+	kalshi::RateLimitConfig config;
+	config.read = {.capacity = 10.0, .refill_per_second = 0.001, .initial_tokens = 0.0};
+	config.max_wait = 0ms;
+	const kalshi::RateLimitedTransport transport(inner, config);
+	EXPECT_DOUBLE_EQ(transport.cost(kalshi::HttpMethod::GET, "/communications/quotes/stats", ""),
+					 1.0);
+
+	// Read is empty, so the first call passes through its own bucket alone.
+	ASSERT_TRUE(transport.get("/trade-api/v2/communications/quotes/stats").has_value());
+	const kalshi::Result<kalshi::HttpResponse> second =
+		transport.get("/communications/quotes/stats");
+	ASSERT_FALSE(second.has_value());
+	EXPECT_EQ(second.error().code, kalshi::ErrorCode::RateLimited);
+	EXPECT_EQ(inner->calls, 1);
+
+	const kalshi::RateLimitConfig defaults;
+	EXPECT_DOUBLE_EQ(defaults.quote_stats.capacity, 1.0);
+	EXPECT_DOUBLE_EQ(defaults.quote_stats.refill_per_second, 1.0);
+}
+
 // HttpClient adds a missing leading slash, so a relative path is the same
 // operation and must reach the same bucket at the same cost.
 TEST(RateLimitedTransport, RelativePathsUseTheSameBucketsAndCosts) {

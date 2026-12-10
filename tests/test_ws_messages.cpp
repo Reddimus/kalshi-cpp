@@ -87,14 +87,14 @@ TEST(WsMessages, FillExample0) {
 
 TEST(WsMessages, MarketPositionExample0) {
 	const std::optional<kalshi::WsMessage> message = kalshi::detail::parse_message(
-		R"json({"type":"market_position","sending_ts_ms":1669149841234,"sid":14,"msg":{"user_id":"user123","market_ticker":"FED-23DEC-T3.00","position_fp":"100.00","position_cost_dollars":"50.0000","realized_pnl_dollars":"10.0000","fees_paid_dollars":"1.0000","position_fee_cost_dollars":"0.5000","volume_fp":"15.00"}})json");
+		R"json({"type":"market_position","sending_ts_ms":1669149841234,"sid":14,"msg":{"user_id":"a1b2c3d4-e5f6-7890-abcd-ef1234567890","market_ticker":"FED-23DEC-T3.00","position_fp":"100.00","position_cost_dollars":"50.000000","realized_pnl_dollars":"10.000000","fees_paid_dollars":"1.000000","position_fee_cost_dollars":"0.500000","volume_fp":"15.00"}})json");
 	ASSERT_TRUE(message.has_value());
 	const kalshi::ws::Update<kalshi::ws::MarketPosition>* update =
 		std::get_if<kalshi::ws::Update<kalshi::ws::MarketPosition>>(&*message);
 	ASSERT_NE(update, nullptr);
 	EXPECT_EQ(update->sid, 14);
 	EXPECT_EQ(update->sending_ts_ms, 1669149841234);
-	EXPECT_EQ(update->msg.user_id, "user123");
+	EXPECT_EQ(update->msg.user_id, "a1b2c3d4-e5f6-7890-abcd-ef1234567890");
 }
 
 TEST(WsMessages, EventLifecycleExample0) {
@@ -145,6 +145,19 @@ TEST(WsMessages, EventFeeUpdateExample1) {
 	ASSERT_NE(update, nullptr);
 	EXPECT_EQ(update->sid, 5);
 	EXPECT_EQ(update->seq, 10);
+	EXPECT_EQ(update->sending_ts_ms, 1669149841234);
+	EXPECT_EQ(update->msg.event_ticker, "KXBTCD-26MAY2018");
+}
+
+TEST(WsMessages, EventFinalizedExample0) {
+	const std::optional<kalshi::WsMessage> message = kalshi::detail::parse_message(
+		R"json({"type":"event_finalized","sending_ts_ms":1669149841234,"sid":5,"seq":11,"msg":{"event_ticker":"KXBTCD-26MAY2018","finalized_ts":1669149841}})json");
+	ASSERT_TRUE(message.has_value());
+	const kalshi::ws::Update<kalshi::ws::EventFinalized>* update =
+		std::get_if<kalshi::ws::Update<kalshi::ws::EventFinalized>>(&*message);
+	ASSERT_NE(update, nullptr);
+	EXPECT_EQ(update->sid, 5);
+	EXPECT_EQ(update->seq, 11);
 	EXPECT_EQ(update->sending_ts_ms, 1669149841234);
 	EXPECT_EQ(update->msg.event_ticker, "KXBTCD-26MAY2018");
 }
