@@ -554,7 +554,11 @@ class WsGenerator:
                "reconnect. Updates the old connection had not confirmed are sent again, one\n"
                "command each, once the new subscription is confirmed; a rejected one is\n"
                "reported and leaves the subscription in place. Snapshot requests are not.\n"
-               "Set `update_interval_ms` to `V0`, `V100`, or `V1000`, or omit it for zero milliseconds.\n\n",
+               "Set `update_interval_ms` to `V0`, `V100`, or `V1000`, or omit it for zero milliseconds.\n"
+               "Options the spec gives one channel are rejected on others, where Kalshi ignores\n"
+               "them: `use_yes_price` and `update_interval_ms` (`OrderbookDelta`), `user_filter`\n"
+               "and sharding (`Communications`), `index_ids` (the CF Benchmarks channels),\n"
+               "`underlying_tickers` (`PythValue`), and `send_initial_snapshot` (`Ticker`).\n\n",
                "| Channel | `ws::Channel` | Messages |\n| --- | --- | --- |\n"]
         for channel in self.channels:
             types = ", ".join(f"`ws::{m.struct}`" for m in self.messages if channel in m.channels)
