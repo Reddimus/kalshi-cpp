@@ -3047,7 +3047,7 @@ struct GetCreditHistoryParams {
 	std::optional<std::string> cursor;
 	/// Filter items at or after this Unix timestamp
 	std::optional<std::int64_t> min_ts;
-	/// Filter items at or before this Unix timestamp.
+	/// Filter items before this Unix timestamp.
 	std::optional<std::int64_t> max_ts;
 };
 

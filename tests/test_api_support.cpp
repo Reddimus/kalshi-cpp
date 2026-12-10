@@ -638,6 +638,8 @@ TEST(ApiSupport, ValidationEnforcesQueryParameterRules) {
 	// GetMarketsParams: timestamp groups, status compatibility, and limit bounds
 	EXPECT_TRUE(kalshi::detail::validate(kalshi::GetMarketsParams{
 		.min_created_ts = 1700000000, .status = kalshi::GetMarketsStatus::Open}));
+	EXPECT_TRUE(kalshi::detail::validate(kalshi::GetMarketsParams{
+		.min_created_ts = 1700000000, .status = kalshi::GetMarketsStatus::Paused}));
 	EXPECT_FALSE(kalshi::detail::validate(kalshi::GetMarketsParams{
 		.min_created_ts = 1700000000, .status = kalshi::GetMarketsStatus::Closed}));
 	EXPECT_FALSE(kalshi::detail::validate(

@@ -176,6 +176,14 @@ METHOD_RENAMES = {
 # Property names too generic to name an enum on their own.
 GENERIC_ENUM_PROPERTIES = {"status", "type", "result", "market_result", "filter", "incentive_type", "sort_by"}
 
+# Docs for shared query parameters whose first sentence is wrong for one operation, which the
+# parameter's prose names after that sentence. Keyed by (operationId, parameter). The generator
+# stops when an entry is unused or its parameter no longer names the operation.
+PARAMETER_DOC_EXCEPTIONS = {
+    # MaxTsQuery: "Filter items at or before ... Get Credit History is the exception; ..."
+    ("GetCreditHistory", "max_ts"): "Filter items before this Unix timestamp.",
+}
+
 # Shared names for common inline enum value sets.
 ENUM_NAMES_BY_VALUES = {
     frozenset({"yes", "no"}): "Side",
@@ -213,10 +221,13 @@ class Operation:
 
 
 class Generator:
-    def __init__(self, spec: dict, enum_pins: dict[str, str] | None = None) -> None:
+    def __init__(self, spec: dict, enum_pins: dict[str, str] | None = None,
+                 parameter_docs: dict[tuple[str, str], str] | None = None) -> None:
         self.spec = spec
         self.enum_pins = dict(ENUM_NAMES_BY_CONTEXT if enum_pins is None else enum_pins)
         self.used_pins: set[str] = set()
+        self.parameter_docs = dict(PARAMETER_DOC_EXCEPTIONS if parameter_docs is None else parameter_docs)
+        self.used_parameter_docs: set[tuple[str, str]] = set()
         self.schemas: dict = spec["components"]["schemas"]
         self.parameters: dict = spec["components"].get("parameters", {})
         self.enums: dict[str, EnumType] = {}
@@ -330,6 +341,8 @@ class Generator:
         self.check_request_fields()
         if unused := sorted(set(self.enum_pins) - self.used_pins):
             raise SystemExit(f"enum name pins {unused} match no inline enum; update ENUM_NAMES_BY_CONTEXT")
+        if unused := sorted(set(self.parameter_docs) - self.used_parameter_docs):
+            raise SystemExit(f"parameter docs {unused} match no query parameter; update PARAMETER_DOC_EXCEPTIONS")
         check_enums(self.enums)
 
     @staticmethod
@@ -967,6 +980,13 @@ class Generator:
                         raise SystemExit(f"{op_id} parameter {p['name']}: {GO_TAG} on both the parameter and its schema")
                     schema[GO_TAG] = p[GO_TAG]
                 m = self.member(pascal(method_name), p["name"], schema, bool(p.get("required")), parameter=True)
+                if (doc := self.parameter_docs.get((op_id, p["name"]))) is not None:
+                    summary = op.get("summary") or op_id
+                    if summary not in p.get("description", ""):
+                        raise SystemExit(f"{op_id} parameter {p['name']}: its description no longer names "
+                                         f"{summary}; update PARAMETER_DOC_EXCEPTIONS")
+                    m.doc = doc
+                    self.used_parameter_docs.add((op_id, p["name"]))
                 if m.base_kind in ("struct", "map", "raw") or (m.base_kind == "vector" and m.element in self.structs):
                     raise SystemExit(f"{op_id} parameter {p['name']}: detail::Query cannot send {m.cpp_type}")
                 # detail::Query repeats the key for each array item, which is form with
@@ -1306,7 +1326,8 @@ class Generator:
                 "static_cast<int>(settled_ts) + static_cast<int>(updated_ts) > 1) {\n"
                 '\t\treturn invalid("GetMarketsParams", "fields", "timestamp filter groups are mutually exclusive");\n'
                 "\t}\n"
-                "\tif (created_ts && value.status && *value.status != GetMarketsStatus::Unopened && *value.status != GetMarketsStatus::Open) {\n"
+                "\tif (created_ts && value.status && *value.status != GetMarketsStatus::Unopened && *value.status != GetMarketsStatus::Open &&\n"
+                "\t\t*value.status != GetMarketsStatus::Paused) {\n"
                 '\t\treturn invalid("GetMarketsParams", "status", "is incompatible with created timestamp filters");\n'
                 "\t}\n"
                 "\tif (close_ts && value.status && *value.status != GetMarketsStatus::Closed) {\n"

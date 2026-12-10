@@ -72,9 +72,10 @@ BASE = {
 }
 
 
-def generate(spec: dict, enum_pins: dict[str, str] | None = None) -> Generator:
-    # The real pins name Kalshi's schemas, which these small specs don't have.
-    gen = Generator(spec, enum_pins=enum_pins or {})
+def generate(spec: dict, enum_pins: dict[str, str] | None = None,
+             parameter_docs: dict[tuple[str, str], str] | None = None) -> Generator:
+    # The real pins and parameter docs name Kalshi's schemas, which these small specs don't have.
+    gen = Generator(spec, enum_pins=enum_pins or {}, parameter_docs=parameter_docs or {})
     gen.run()
     return gen
 
@@ -593,6 +594,21 @@ class SupportedSpec(unittest.TestCase):
             "not": {"required": ["n"], "properties": {"n": {"minimum": 0}}},
         }
         self.assertTrue(generate(spec2).default_is_invalid("Thing"))
+
+    def test_parameter_doc_exception_replaces_the_shared_first_sentence(self) -> None:
+        spec = copy.deepcopy(BASE)
+        get = spec["paths"]["/things/{id}"]["get"]
+        get["summary"] = "Get Thing"
+        get["parameters"][0]["description"] = "Filter at or before this. Get Thing is the exception; it is exclusive."
+        gen = generate(spec, parameter_docs={("GetThing", "limit"): "Filter before this."})
+        query = dict(next(op for op in gen.operations if op.method_name == "get_thing").query)
+        self.assertEqual(query["limit"].doc, "Filter before this.")
+
+        get["parameters"][0]["description"] = "Filter at or before this."
+        with self.assertRaises(SystemExit):
+            generate(copy.deepcopy(spec), parameter_docs={("GetThing", "limit"): "Filter before this."})
+        with self.assertRaises(SystemExit):
+            generate(copy.deepcopy(spec), parameter_docs={("GetOther", "limit"): "Filter before this."})
 
     def test_prose_rules_for_orders_quotes_and_order_groups_are_validated(self) -> None:
         spec = copy.deepcopy(BASE)

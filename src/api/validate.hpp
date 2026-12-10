@@ -1379,7 +1379,7 @@ inline Result<void> validate(const GetMarketsParams& value) {
 					   "timestamp filter groups are mutually exclusive");
 	}
 	if (created_ts && value.status && *value.status != GetMarketsStatus::Unopened &&
-		*value.status != GetMarketsStatus::Open) {
+		*value.status != GetMarketsStatus::Open && *value.status != GetMarketsStatus::Paused) {
 		return invalid("GetMarketsParams", "status",
 					   "is incompatible with created timestamp filters");
 	}

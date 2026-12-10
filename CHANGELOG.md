@@ -35,6 +35,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - a quote whose `yes_bid` or `no_bid` is 1.00 or more, or whose bids are both zero;
   - an order group `contracts_limit_fp` that is not a whole number of contracts;
   - `get_orders` with both `ticker` and `event_ticker`.
+- `get_markets` accepts `status=paused` with `min_created_ts` or `max_created_ts`, which Kalshi
+  now allows.
 - The WebSocket client rejects updates Kalshi acknowledges without applying, which left the
   markets a resubscribe sends out of step with the server: any update on the three lifecycle
   channels, and a `user_orders` market change that uses `market_ticker` instead of
