@@ -1,5 +1,4 @@
-# Targets are layered: core <- auth <- http <- api, and core <- models <- ws, api.
-# kalshi::kalshi links all of them.
+# Targets are layered as the diagram in ARCHITECTURE.md shows.
 
 # The static libraries can end up inside a consumer's shared library.
 if(NOT DEFINED CMAKE_POSITION_INDEPENDENT_CODE)

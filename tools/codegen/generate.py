@@ -1714,9 +1714,14 @@ class Generator:
                "// A request body that fails validation never reaches the transport.\n\n",
                '#include "kalshi/api.hpp"\n\n#include <gtest/gtest.h>\n#include <memory>\n#include <string>\n\n'
                '#include "support/recording_transport.hpp"\n\n',
-               "using namespace kalshi; // generated tests name many model types\n\n"
-               "namespace {\n\nstd::string route(const std::string& target) {\n"
-               "\treturn target.substr(0, target.find('?'));\n}\n\n} // namespace\n\n"]
+               "using namespace kalshi; // the tests name many model types\n\n"
+               "namespace {\n\nclass OperationRoutes : public ::testing::Test {\nprotected:\n"
+               "\t/// The target the transport received, without its query string.\n"
+               "\t[[nodiscard]] std::string route() const {\n"
+               "\t\treturn transport->target.substr(0, transport->target.find('?'));\n\t}\n\n"
+               "\tconst std::shared_ptr<kalshi::test::RecordingTransport> transport =\n"
+               "\t\tstd::make_shared<kalshi::test::RecordingTransport>();\n"
+               "\tkalshi::KalshiClient client{transport};\n};\n\n} // namespace\n\n"]
         for op in self.operations:
             args = [f'"p{i}"' for i, _ in enumerate(op.path_params)]
             if op.body_type:
@@ -1727,10 +1732,7 @@ class Generator:
             for i, name in enumerate(op.path_params):
                 path = path.replace("{" + name + "}", f"p{i}")
             method = "DEL" if op.http_method == "DELETE" else op.http_method
-            out.append(f"TEST(OperationRoutes, {op.operation_id}) {{\n"
-                       "\tconst std::shared_ptr<kalshi::test::RecordingTransport> transport =\n"
-                       "\t\tstd::make_shared<kalshi::test::RecordingTransport>();\n"
-                       "\tkalshi::KalshiClient client(transport);\n"
+            out.append(f"TEST_F(OperationRoutes, {op.operation_id}) {{\n"
                        f"\tconst {self.result_type(op)} result =\n"
                        f"\t\tclient.{op.method_name}({', '.join(args)});\n")
             if (op.body_type and self.default_is_invalid(op.body_type)) or (
@@ -1741,7 +1743,7 @@ class Generator:
             else:
                 out.append("\tEXPECT_TRUE(result.has_value());\n"
                            f"\tEXPECT_EQ(transport->method, kalshi::HttpMethod::{method});\n"
-                           f'\tEXPECT_EQ(route(transport->target), "{path}");\n}}\n\n')
+                           f'\tEXPECT_EQ(route(), "{path}");\n}}\n\n')
         return "".join(out)
 
     def operations_doc(self) -> str:

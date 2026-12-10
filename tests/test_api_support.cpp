@@ -114,16 +114,18 @@ TEST(ApiSupport, DotSegmentPathParametersAreRejected) {
 			  "/markets/..%2Fx");
 }
 
-TEST(ApiSupport, DotSegmentPathParametersNeverReachTheTransport) {
+TEST(ApiSupport, EmptyOrDotSegmentPathParametersNeverReachTheTransport) {
 	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
 		std::make_shared<kalshi::test::RecordingTransport>();
 	// What GET /markets answers; it parsed as a Market with an empty ticker.
 	transport->response_body = R"({"markets":[],"cursor":""})";
 	kalshi::KalshiClient client{transport};
 
-	const kalshi::Result<kalshi::Market> market = client.get_market(".");
-	ASSERT_FALSE(market.has_value());
-	EXPECT_EQ(market.error().code, kalshi::ErrorCode::InvalidRequest);
+	for (const char* ticker : {"", "."}) {
+		const kalshi::Result<kalshi::Market> market = client.get_market(ticker);
+		ASSERT_FALSE(market.has_value()) << ticker;
+		EXPECT_EQ(market.error().code, kalshi::ErrorCode::InvalidRequest);
+	}
 	const kalshi::Result<kalshi::Order> order = client.get_order("..");
 	ASSERT_FALSE(order.has_value());
 	EXPECT_EQ(order.error().code, kalshi::ErrorCode::InvalidRequest);
@@ -180,8 +182,7 @@ TEST(ApiSupport, ErrorBodiesKeepKalshisCodeAndMessage) {
 }
 
 TEST(ApiSupport, ErrorsCarryTheServersRetryDelay) {
-	const auto with_header = [](int status, std::string name,
-								std::string value) { // auto-ok: lambda
+	const auto with_header = [](int status, std::string name, std::string value) {
 		kalshi::HttpResponse answer = response(status, "{}");
 		answer.headers.emplace_back(std::move(name), std::move(value));
 		return kalshi::detail::http_error(answer, "op").retry_after;

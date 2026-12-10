@@ -3,21 +3,25 @@
 
 #include "kalshi/websocket.hpp"
 
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include "frames.hpp"
 #include "subscriptions.hpp"
+#include "support/ws_frames.hpp"
 
 namespace {
 
 using kalshi::detail::Reaction;
 using kalshi::detail::SubscriptionRegistry;
+using kalshi::test::id_of;
 using kalshi::ws::Channel;
 
 kalshi::WsMessage delta(std::int64_t sid, std::int64_t seq) {
@@ -27,12 +31,19 @@ kalshi::WsMessage delta(std::int64_t sid, std::int64_t seq) {
 	return update;
 }
 
-std::int64_t id_of(std::string_view command) {
-	const std::size_t key = command.find(R"("id":)");
-	if (key == std::string_view::npos) {
-		return 0;
-	}
-	return std::stoll(std::string(command.substr(key + 5)));
+/// Subscribes while connected and confirms with `sid`, as Kalshi would.
+kalshi::ws::Subscription confirmed(SubscriptionRegistry& registry, Channel channel,
+								   kalshi::ws::SubscribeParams params, std::int64_t sid) {
+	std::vector<std::string> frames;
+	const kalshi::Result<kalshi::ws::Subscription> subscription =
+		registry.subscribe(channel, std::move(params), true, frames);
+	EXPECT_TRUE(subscription.has_value());
+	EXPECT_EQ(frames.size(), 1U);
+	const Reaction ack =
+		registry.on_subscribed({id_of(frames.empty() ? std::string{} : frames.back()),
+								std::string{kalshi::ws::to_string(channel)}, sid});
+	EXPECT_TRUE(ack.message && std::holds_alternative<kalshi::ws::Subscribed>(*ack.message));
+	return subscription.value_or(kalshi::ws::Subscription{});
 }
 
 } // namespace
@@ -128,9 +139,7 @@ TEST(WsSubscriptions, ReconnectingResubscribesWithTheCurrentMarkets) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_tickers = {"A"}}, true, frames)
-			.value();
-	registry.on_subscribed({2, "orderbook_delta", 5});
+		confirmed(registry, Channel::OrderbookDelta, {.market_tickers = {"A"}}, 5);
 	ASSERT_TRUE(
 		registry
 			.update(book, {.market_tickers = {"B"}, .action = kalshi::ws::UpdateAction::AddMarkets},
@@ -178,8 +187,7 @@ TEST(WsSubscriptions, UpdateRepliesReplaceTheMarketList) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription ticker =
-		registry.subscribe(Channel::Ticker, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 4});
+		confirmed(registry, Channel::Ticker, {.market_ticker = "A"}, 4);
 	ASSERT_TRUE(
 		registry
 			.update(ticker,
@@ -204,9 +212,7 @@ TEST(WsSubscriptions, GapsAreReportedAndOrderbookGapsRequestSnapshots) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_tickers = {"A"}}, true, frames)
-			.value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
+		confirmed(registry, Channel::OrderbookDelta, {.market_tickers = {"A"}}, 3);
 
 	kalshi::WsMessage first = delta(3, 1);
 	kalshi::WsMessage second = delta(3, 2);
@@ -320,8 +326,7 @@ TEST(WsSubscriptions, RejectedUpdatesAreNotResubscribed) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription ticker =
-		registry.subscribe(Channel::Ticker, {.market_tickers = {"A"}}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 4});
+		confirmed(registry, Channel::Ticker, {.market_tickers = {"A"}}, 4);
 	ASSERT_TRUE(
 		registry
 			.update(ticker,
@@ -344,8 +349,7 @@ TEST(WsSubscriptions, EmptiedSubscriptionsWaitForMarketsBeforeResubscribing) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription ticker =
-		registry.subscribe(Channel::Ticker, {.market_tickers = {"A"}}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 4});
+		confirmed(registry, Channel::Ticker, {.market_tickers = {"A"}}, 4);
 	ASSERT_TRUE(
 		registry
 			.update(ticker,
@@ -377,9 +381,7 @@ TEST(WsSubscriptions, SequencedRepliesAdvanceTheSequence) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_tickers = {"A"}}, true, frames)
-			.value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
+		confirmed(registry, Channel::OrderbookDelta, {.market_tickers = {"A"}}, 3);
 	kalshi::WsMessage first = delta(3, 5);
 	registry.on_data(first, true);
 
@@ -396,8 +398,7 @@ TEST(WsSubscriptions, SequencedRepliesAdvanceTheSequence) {
 TEST(WsSubscriptions, MaximumSequenceCannotOverflowGapDetection) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
-	ASSERT_TRUE(registry.subscribe(Channel::OrderbookDelta, {}, true, frames));
-	registry.on_subscribed({2, "orderbook_delta", 9});
+	confirmed(registry, Channel::OrderbookDelta, {}, 9);
 	kalshi::WsMessage first = delta(9, std::numeric_limits<std::int64_t>::max());
 	registry.on_data(first, false);
 	kalshi::WsMessage next = delta(9, 1);
@@ -425,10 +426,7 @@ TEST(WsSubscriptions, RemovingAnAddedFilterDoesNotBroadenAfterReconnect) {
 TEST(WsSubscriptions, RejectedUnsubscribeKeepsTheSubscriptionRetryable) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
-	const kalshi::ws::Subscription ticker =
-		registry.subscribe(Channel::Ticker, {}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 7});
-	frames.clear();
+	const kalshi::ws::Subscription ticker = confirmed(registry, Channel::Ticker, {}, 7);
 	ASSERT_TRUE(registry.unsubscribe(ticker, frames));
 	const Reaction failed = registry.on_error({3, 7, std::nullopt, 2, "invalid parameters"});
 	ASSERT_TRUE(failed.error);
@@ -516,9 +514,7 @@ TEST(WsSubscriptions, TerminalChannelErrorsAllowOrderbookReplacement) {
 			SubscriptionRegistry registry;
 			std::vector<std::string> frames;
 			const kalshi::ws::Subscription book =
-				registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames)
-					.value();
-			registry.on_subscribed({2, "orderbook_delta", 9});
+				confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 9);
 			ASSERT_TRUE(registry.update(
 				book, {.market_ticker = "B", .action = kalshi::ws::UpdateAction::AddMarkets}, true,
 				frames));
@@ -555,11 +551,8 @@ TEST(WsSubscriptions, NonterminalChannelErrorsKeepTheActiveHandle) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 9});
-	const kalshi::ws::Subscription ticker =
-		registry.subscribe(Channel::Ticker, {}, true, frames).value();
-	registry.on_subscribed({4, "ticker", 10});
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 9);
+	const kalshi::ws::Subscription ticker = confirmed(registry, Channel::Ticker, {}, 10);
 	const Reaction failed =
 		registry.on_error({std::nullopt, 9, std::nullopt, 11, "invalid parameter"});
 	ASSERT_TRUE(failed.error);
@@ -591,9 +584,7 @@ TEST(WsSubscriptions, MarketIdsAreRejectedOutsideTheTickerChannel) {
 	EXPECT_TRUE(registry.subscriptions().empty());
 
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
-	frames.clear();
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 3);
 	EXPECT_FALSE(registry
 					 .update(book,
 							 {.market_ids = {"M2"}, .action = kalshi::ws::UpdateAction::AddMarkets},
@@ -632,10 +623,7 @@ TEST(WsSubscriptions, AnUnfilteredTickerSubscriptionCannotChangeMarkets) {
 	SubscriptionRegistry filtered_registry;
 	std::vector<std::string> filtered_frames;
 	const kalshi::ws::Subscription filtered =
-		filtered_registry.subscribe(Channel::Ticker, {.market_ticker = "B"}, true, filtered_frames)
-			.value();
-	filtered_registry.on_subscribed({2, "ticker", 5});
-	filtered_frames.clear();
+		confirmed(filtered_registry, Channel::Ticker, {.market_ticker = "B"}, 5);
 	ASSERT_TRUE(filtered_registry.update(filtered, add, true, filtered_frames).has_value());
 	EXPECT_EQ(filtered_frames.size(), 1U);
 }
@@ -751,8 +739,7 @@ TEST(WsSubscriptions, SnapshotRepliesCompleteTheirCommand) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 3);
 	for (std::int64_t i = 0; i < 3; ++i) {
 		ASSERT_TRUE(
 			registry
@@ -789,8 +776,7 @@ TEST(WsSubscriptions, UnknownSubscriptionIdCompletesAnUnsubscribe) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 9});
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 9);
 	ASSERT_TRUE(registry.unsubscribe(book, frames).has_value());
 	const Reaction unknown = registry.on_error({3, 9, std::nullopt, 7, "Unknown subscription ID"});
 	ASSERT_TRUE(unknown.message.has_value());
@@ -816,9 +802,7 @@ TEST(WsSubscriptions, UnsubscribedWithoutASequenceCompletesTheUnsubscribe) {
 		SubscriptionRegistry registry;
 		std::vector<std::string> frames;
 		const kalshi::ws::Subscription book =
-			registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames)
-				.value();
-		registry.on_subscribed({2, "orderbook_delta", 9});
+			confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 9);
 		ASSERT_TRUE(registry.unsubscribe(book, frames).has_value());
 
 		const kalshi::detail::Frame frame = kalshi::detail::parse_frame(std::string{json});
@@ -914,9 +898,7 @@ TEST(WsSubscriptions, EmptyMarketSelectorsAreRejected) {
 	EXPECT_TRUE(frames.empty());
 
 	const kalshi::ws::Subscription ticker =
-		registry.subscribe(Channel::Ticker, {.market_tickers = {"A"}}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 4});
-	frames.clear();
+		confirmed(registry, Channel::Ticker, {.market_tickers = {"A"}}, 4);
 	expect_invalid(registry.update(
 		ticker, {.market_ticker = "", .action = UpdateAction::AddMarkets}, true, frames));
 	expect_invalid(registry.update(
@@ -1009,9 +991,7 @@ TEST(WsSubscriptions, UpdatesRejectContradictorySelectors) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription ticker =
-		registry.subscribe(Channel::Ticker, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 9});
-	frames.clear();
+		confirmed(registry, Channel::Ticker, {.market_ticker = "A"}, 9);
 	expect_invalid(registry.update(
 		ticker, {.market_ticker = "B", .market_id = "uuid-9", .action = UpdateAction::AddMarkets},
 		true, frames));
@@ -1127,8 +1107,7 @@ TEST(WsSubscriptions, UnconfirmedUpdatesAreResentAfterTheNewConfirmation) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription ticker =
-		registry.subscribe(Channel::Ticker, {.market_tickers = {"A"}}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 4});
+		confirmed(registry, Channel::Ticker, {.market_tickers = {"A"}}, 4);
 	ASSERT_TRUE(registry.update(
 		ticker, {.market_tickers = {"GOOD", "BAD"}, .action = UpdateAction::AddMarkets}, true,
 		frames));
@@ -1209,8 +1188,7 @@ TEST(WsSubscriptions, SnapshotRequestsAreNotResentAfterAReconnect) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 3);
 	ASSERT_TRUE(registry.update(
 		book, {.market_tickers = {"A"}, .action = UpdateAction::GetSnapshot}, true, frames));
 	ASSERT_TRUE(registry.update(book, {.market_tickers = {"B"}, .action = UpdateAction::AddMarkets},
@@ -1236,8 +1214,7 @@ TEST(WsSubscriptions, AnEmptiedSubscriptionSubscribesWithItsUnconfirmedMarkets) 
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription ticker =
-		registry.subscribe(Channel::Ticker, {.market_tickers = {"A"}}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 4});
+		confirmed(registry, Channel::Ticker, {.market_tickers = {"A"}}, 4);
 	ASSERT_TRUE(registry.update(
 		ticker, {.market_tickers = {"A"}, .action = UpdateAction::DeleteMarkets}, true, frames));
 	registry.on_ok({3, 4, std::nullopt, R"({"market_tickers":[]})"});
@@ -1257,9 +1234,7 @@ TEST(WsSubscriptions, AnEmptiedSubscriptionSubscribesWithItsUnconfirmedMarkets) 
 TEST(WsSubscriptions, UnconfirmedMatchesFollowTheConfirmedOnes) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
-	const kalshi::ws::Subscription scores =
-		registry.subscribe(Channel::EbattleScores, {}, true, frames).value();
-	registry.on_subscribed({2, "ebattle_scores", 6});
+	const kalshi::ws::Subscription scores = confirmed(registry, Channel::EbattleScores, {}, 6);
 	ASSERT_TRUE(registry.update(
 		scores, {.action = UpdateAction::SubscribeMatches, .match_ids = {"m1"}}, true, frames));
 	registry.on_ok({3, 6});
@@ -1450,8 +1425,7 @@ TEST(WsSubscriptions, DuplicateSubscribedForLiveSidDoesNotUnsubscribe) {
 TEST(WsSubscriptions, ReplayedAndOutOfOrderSeqsDoNotGapOrPoisonLastSeq) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
-	ASSERT_TRUE(registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames));
-	registry.on_subscribed({2, "orderbook_delta", 3});
+	(void)confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 3);
 
 	kalshi::WsMessage s1 = delta(3, 1);
 	kalshi::WsMessage s2 = delta(3, 2);
@@ -1489,8 +1463,7 @@ TEST(WsSubscriptions, UnknownSidDataFramesAreMarkedDropped) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription a =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 5});
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 5);
 
 	kalshi::WsMessage live = delta(5, 1);
 	const Reaction ok = registry.on_data(live, true);
@@ -1511,8 +1484,7 @@ TEST(WsSubscriptions, MalformedOrderbookFrameReportsSubscriptionAndResyncs) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 3);
 
 	const Reaction malformed =
 		registry.on_malformed(kalshi::detail::MalformedFrame{"orderbook_snapshot", 3, 1}, true);
@@ -1531,79 +1503,56 @@ TEST(WsSubscriptions, MalformedOrderbookFrameReportsSubscriptionAndResyncs) {
 	EXPECT_NE(gap.error->message.find("expected seq 2, got 3"), std::string::npos);
 }
 
-// A malformed frame can skip a seq too. Without a resync, its gap report is the
-// only sign that the skipped message is lost.
-TEST(WsSubscriptions, MalformedFrameThatSkipsASeqReportsTheGap) {
-	SubscriptionRegistry registry;
-	std::vector<std::string> frames;
-	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
-	kalshi::WsMessage five = delta(3, 5);
-	ASSERT_FALSE(registry.on_data(five, false).error.has_value());
+// A malformed frame can skip a seq too. Without a resync, or on trades, which
+// have no snapshot, its gap report is the only sign that a message is lost.
+TEST(WsSubscriptions, MalformedFramesThatSkipASeqReportTheGap) {
+	struct Case {
+		Channel channel;
+		bool resync;
+	};
+	for (const Case test : {Case{Channel::OrderbookDelta, false},
+							Case{Channel::OrderbookDelta, true}, Case{Channel::Trade, true}}) {
+		const std::string type{kalshi::ws::to_string(test.channel)};
+		SCOPED_TRACE(type + (test.resync ? " with resync" : " without resync"));
+		const auto data = [&test](std::int64_t seq) -> kalshi::WsMessage {
+			if (test.channel == Channel::Trade) {
+				return kalshi::ws::Update<kalshi::ws::Trade>{.sid = 3, .seq = seq};
+			}
+			return delta(3, seq);
+		};
+		SubscriptionRegistry registry;
+		const kalshi::ws::Subscription subscription =
+			confirmed(registry, test.channel, {.market_ticker = "A"}, 3);
+		kalshi::WsMessage five = data(5);
+		ASSERT_FALSE(registry.on_data(five, test.resync).error.has_value());
 
-	const Reaction malformed =
-		registry.on_malformed(kalshi::detail::MalformedFrame{"orderbook_delta", 3, 7}, false);
-	ASSERT_TRUE(malformed.gap.has_value());
-	EXPECT_NE(malformed.gap->message.find("expected seq 6, got 7"), std::string::npos)
-		<< malformed.gap->message;
-	EXPECT_EQ(malformed.gap->subscription, book);
-	EXPECT_EQ(malformed.gap->sid, 3);
-	EXPECT_EQ(malformed.gap->seq, 7);
-	ASSERT_TRUE(malformed.error.has_value());
-	EXPECT_EQ(malformed.error->message, "Could not parse a orderbook_delta frame");
-	EXPECT_EQ(malformed.error->seq, 7);
-	EXPECT_TRUE(malformed.frames.empty());
+		const Reaction malformed =
+			registry.on_malformed(kalshi::detail::MalformedFrame{type, 3, 7}, test.resync);
+		ASSERT_TRUE(malformed.gap.has_value());
+		EXPECT_NE(malformed.gap->message.find("expected seq 6, got 7"), std::string::npos)
+			<< malformed.gap->message;
+		EXPECT_EQ(malformed.gap->subscription, subscription);
+		EXPECT_EQ(malformed.gap->sid, 3);
+		EXPECT_EQ(malformed.gap->seq, 7);
+		ASSERT_TRUE(malformed.error.has_value());
+		EXPECT_EQ(malformed.error->message, "Could not parse a " + type + " frame");
+		EXPECT_EQ(malformed.error->seq, 7);
+		// Only an order book resyncs, with one request for both reports.
+		if (test.resync && test.channel == Channel::OrderbookDelta) {
+			ASSERT_EQ(malformed.frames.size(), 1U);
+			EXPECT_NE(malformed.frames[0].find(R"("action":"get_snapshot")"), std::string::npos);
+		} else {
+			EXPECT_TRUE(malformed.frames.empty());
+		}
 
-	// A replayed malformed frame skips nothing and leaves seq 7 recorded.
-	const Reaction replay =
-		registry.on_malformed(kalshi::detail::MalformedFrame{"orderbook_delta", 3, 6}, false);
-	EXPECT_FALSE(replay.gap.has_value());
-	EXPECT_TRUE(replay.error.has_value());
-	kalshi::WsMessage eight = delta(3, 8);
-	EXPECT_FALSE(registry.on_data(eight, false).error.has_value());
-}
-
-TEST(WsSubscriptions, MalformedFrameGapRequestsOneResync) {
-	SubscriptionRegistry registry;
-	std::vector<std::string> frames;
-	ASSERT_TRUE(registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames));
-	registry.on_subscribed({2, "orderbook_delta", 3});
-	kalshi::WsMessage five = delta(3, 5);
-	ASSERT_FALSE(registry.on_data(five, true).error.has_value());
-
-	const Reaction malformed =
-		registry.on_malformed(kalshi::detail::MalformedFrame{"orderbook_delta", 3, 7}, true);
-	ASSERT_TRUE(malformed.gap.has_value());
-	EXPECT_NE(malformed.gap->message.find("expected seq 6, got 7"), std::string::npos)
-		<< malformed.gap->message;
-	EXPECT_TRUE(malformed.error.has_value());
-	ASSERT_EQ(malformed.frames.size(), 1U);
-	EXPECT_NE(malformed.frames[0].find(R"("action":"get_snapshot")"), std::string::npos);
-}
-
-// Trades have no snapshot to resync from, so only the gap report tells the
-// caller a trade was missed.
-TEST(WsSubscriptions, MalformedTradeFrameThatSkipsASeqReportsTheGap) {
-	SubscriptionRegistry registry;
-	std::vector<std::string> frames;
-	const kalshi::ws::Subscription trades =
-		registry.subscribe(Channel::Trade, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "trade", 4});
-	kalshi::ws::Update<kalshi::ws::Trade> trade;
-	trade.sid = 4;
-	trade.seq = 5;
-	kalshi::WsMessage five = trade;
-	ASSERT_FALSE(registry.on_data(five, true).error.has_value());
-
-	const Reaction malformed =
-		registry.on_malformed(kalshi::detail::MalformedFrame{"trade", 4, 7}, true);
-	ASSERT_TRUE(malformed.gap.has_value());
-	EXPECT_NE(malformed.gap->message.find("expected seq 6, got 7"), std::string::npos)
-		<< malformed.gap->message;
-	EXPECT_EQ(malformed.gap->subscription, trades);
-	EXPECT_TRUE(malformed.error.has_value());
-	EXPECT_TRUE(malformed.frames.empty());
+		// A replayed malformed frame skips nothing and leaves seq 7 recorded.
+		const Reaction replay =
+			registry.on_malformed(kalshi::detail::MalformedFrame{type, 3, 6}, test.resync);
+		EXPECT_FALSE(replay.gap.has_value());
+		EXPECT_TRUE(replay.error.has_value());
+		kalshi::WsMessage eight = data(8);
+		EXPECT_FALSE(registry.on_data(eight, test.resync).error.has_value());
+	}
 }
 
 // An `error` frame on a sequenced channel shares the data's seq, so a skip it
@@ -1612,8 +1561,7 @@ TEST(WsSubscriptions, SequencedErrorFrameThatSkipsASeqReportsTheGap) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 3);
 	kalshi::WsMessage five = delta(3, 5);
 	ASSERT_FALSE(registry.on_data(five, false).error.has_value());
 
@@ -1635,8 +1583,7 @@ TEST(WsSubscriptions, MalformedListReplyPreservesSequenceGap) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 5});
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 5);
 	kalshi::WsMessage ten = delta(5, 10);
 	ASSERT_FALSE(registry.on_data(ten, true).error.has_value());
 
@@ -1675,8 +1622,7 @@ TEST(WsSubscriptions, ReplayedFrameAtMaxSequenceDoesNotReportGap) {
 	constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
-	ASSERT_TRUE(registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames));
-	registry.on_subscribed({2, "orderbook_delta", 9});
+	confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 9);
 
 	kalshi::WsMessage prev = delta(9, kMax - 1);
 	kalshi::WsMessage at_max = delta(9, kMax);
@@ -1703,10 +1649,7 @@ TEST(WsSubscriptions, ReplayedFrameAtMaxSequenceDoesNotReportGap) {
 TEST(WsSubscriptions, EbattleReplayDoesNotAmplifyAcrossFlappingDrops) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
-	const kalshi::ws::Subscription scores =
-		registry.subscribe(Channel::EbattleScores, {}, true, frames).value();
-	registry.on_subscribed({2, "ebattle_scores", 6});
-	frames.clear();
+	const kalshi::ws::Subscription scores = confirmed(registry, Channel::EbattleScores, {}, 6);
 	ASSERT_TRUE(registry
 					.update(scores, {.action = UpdateAction::SubscribeMatches, .match_ids = {"m1"}},
 							true, frames)
@@ -1831,9 +1774,7 @@ TEST(WsSubscriptions, TerminalErrorGapDoesNotRequestSnapshotAndMismatchedIdsAreI
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_tickers = {"KXA"}}, true, frames)
-			.value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
+		confirmed(registry, Channel::OrderbookDelta, {.market_tickers = {"KXA"}}, 3);
 	kalshi::WsMessage first = delta(3, 1);
 	ASSERT_FALSE(registry.on_data(first, true).error.has_value());
 
@@ -2249,8 +2190,7 @@ TEST(WsSubscriptions, OptionsOfOtherChannelsAreRejected) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 3);
 	EXPECT_FALSE(registry
 					 .update(book,
 							 {.market_ticker = "B",
@@ -2264,8 +2204,7 @@ TEST(WsSubscriptions, ReplyListsKeepEachEntryOnce) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription ticker =
-		registry.subscribe(Channel::Ticker, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 4});
+		confirmed(registry, Channel::Ticker, {.market_ticker = "A"}, 4);
 	ASSERT_TRUE(registry.update(
 		ticker, {.market_tickers = {"B"}, .action = kalshi::ws::UpdateAction::AddMarkets}, true,
 		frames));
@@ -2276,9 +2215,7 @@ TEST(WsSubscriptions, ReplyListsKeepEachEntryOnce) {
 			  (std::vector<std::string>{"A", "B"}));
 
 	const kalshi::ws::Subscription indices =
-		registry.subscribe(Channel::CfbenchmarksValue, {.index_ids = {"BRTI"}}, true, frames)
-			.value();
-	registry.on_subscribed({5, "cfbenchmarks_value", 6});
+		confirmed(registry, Channel::CfbenchmarksValue, {.index_ids = {"BRTI"}}, 6);
 	ASSERT_TRUE(registry.update(
 		indices, {.action = kalshi::ws::UpdateAction::SubscribeIndices, .index_ids = {"ETH"}}, true,
 		frames));
@@ -2295,8 +2232,7 @@ TEST(WsSubscriptions, AReplyNamingAnotherSubscriptionChangesNeither) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription a =
-		registry.subscribe(Channel::Ticker, {.market_ticker = "KXA"}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 5});
+		confirmed(registry, Channel::Ticker, {.market_ticker = "KXA"}, 5);
 	ASSERT_TRUE(
 		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "KXB"}, true, frames));
 	registry.on_subscribed({4, "orderbook_delta", 9});
@@ -2339,8 +2275,7 @@ TEST(WsSubscriptions, AReplyWithAnUnownedSidStillAnswersItsCommand) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription a =
-		registry.subscribe(Channel::Ticker, {.market_ticker = "KXA"}, true, frames).value();
-	registry.on_subscribed({2, "ticker", 5});
+		confirmed(registry, Channel::Ticker, {.market_ticker = "KXA"}, 5);
 	ASSERT_TRUE(registry.update(
 		a, {.market_ticker = "KXC", .action = kalshi::ws::UpdateAction::AddMarkets}, true, frames));
 	const Reaction ok = registry.on_ok(
@@ -2355,9 +2290,7 @@ TEST(WsSubscriptions, AGapAtAnUpdateReplyResyncsTheMarketsItConfirmed) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_tickers = {"A", "B"}}, true, frames)
-			.value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
+		confirmed(registry, Channel::OrderbookDelta, {.market_tickers = {"A", "B"}}, 3);
 	kalshi::WsMessage first = delta(3, 1);
 	ASSERT_FALSE(registry.on_data(first, true).error.has_value());
 
@@ -2387,8 +2320,7 @@ TEST(WsSubscriptions, ASidlessReplysSeqBelongsToTheSubscriptionItAnswers) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 3);
 	kalshi::WsMessage first = delta(3, 1);
 	ASSERT_FALSE(registry.on_data(first, true).error.has_value());
 
@@ -2414,10 +2346,8 @@ TEST(WsSubscriptions, DataCompletesOnlyItsOwnSubscriptionsRequests) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
 	const kalshi::ws::Subscription book =
-		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
-	registry.on_subscribed({2, "orderbook_delta", 3});
-	ASSERT_TRUE(registry.subscribe(Channel::Ticker, {.market_ticker = "T"}, true, frames));
-	registry.on_subscribed({4, "ticker", 5});
+		confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 3);
+	confirmed(registry, Channel::Ticker, {.market_ticker = "T"}, 5);
 	ASSERT_TRUE(registry.update(
 		book, {.market_ticker = "A", .action = kalshi::ws::UpdateAction::GetSnapshot}, true,
 		frames));

@@ -8,19 +8,14 @@
 
 #include "kalshi/websocket.hpp"
 
-#include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
 #include <gtest/gtest.h>
-#include <mutex>
 #include <openssl/crypto.h>
-#include <string>
-#include <string_view>
-#include <vector>
 
+#include "support/ws_recorder.hpp"
 #include "support/ws_test_server.hpp"
 #include "test_signer_fixture.hpp"
 
@@ -45,32 +40,6 @@ void openssl_free(void* block, const char* /*file*/, int /*line*/) {
 const bool allocator_installed =
 	CRYPTO_set_mem_functions(openssl_malloc, openssl_realloc, openssl_free) == 1;
 
-/// Collects the errors a client reports so the test thread can wait for one.
-class Errors {
-public:
-	void record(const kalshi::WsError& error) {
-		const std::lock_guard lock(mutex_);
-		messages_.push_back(error.message);
-		changed_.notify_all();
-	}
-
-	/// Waits for an error whose message contains `text`.
-	bool saw(std::string_view text, std::chrono::milliseconds timeout) {
-		std::unique_lock lock(mutex_);
-		return changed_.wait_for(lock, timeout, [&] {
-			return std::any_of(messages_.begin(), messages_.end(),
-							   [text](const std::string& message) {
-								   return message.find(text) != std::string::npos;
-							   });
-		});
-	}
-
-private:
-	std::mutex mutex_;
-	std::condition_variable changed_;
-	std::vector<std::string> messages_;
-};
-
 TEST(WsSigningFailure, AReconnectThatCannotSignIsReportedAndRetried) {
 	if (!allocator_installed) {
 		GTEST_SKIP() << "OpenSSL had already allocated memory, so it kept its own allocator";
@@ -84,20 +53,20 @@ TEST(WsSigningFailure, AReconnectThatCannotSignIsReportedAndRetried) {
 	config.connect_timeout = 5s;
 	config.reconnect_delay = 20ms;
 	config.max_reconnect_delay = 50ms;
-	Errors errors;
+	kalshi::test::Recorder recorder;
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
-	ws.on_error([&errors](const kalshi::WsError& error) { errors.record(error); });
+	recorder.attach(ws);
 	ASSERT_TRUE(ws.connect().has_value());
 	ASSERT_TRUE(server.wait_for_connections(1));
 
 	// An ordinary failed attempt first: the server refuses the handshake.
 	server.reject(true);
 	server.drop();
-	ASSERT_TRUE(errors.saw("Reconnect failed", 5s));
+	ASSERT_TRUE(recorder.next_error(5s, "Reconnect failed"));
 
 	// Then an attempt that cannot even be signed.
 	openssl_out_of_memory = true;
-	const bool reported = errors.saw("signing", 3s);
+	const bool reported = recorder.next_error(3s, "signing").has_value();
 	openssl_out_of_memory = false;
 	EXPECT_TRUE(reported) << "the attempt that could not be signed was never reported";
 

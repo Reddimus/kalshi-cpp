@@ -4,28 +4,15 @@ Report security issues privately via [SECURITY.md](SECURITY.md), not in a public
 
 ## Set up
 
-```bash
-git clone https://github.com/Reddimus/kalshi-cpp.git
-cd kalshi-cpp
-```
-
-On Ubuntu 24.04 (apt ships CMake older than 3.31):
+Install the [README's dependencies](README.md#install), then the development tools:
 
 ```bash
-sudo apt install build-essential ninja-build pkg-config clang-format-18 python3-yaml \
-    pipx jq libssl-dev libcurl4-openssl-dev libwebsockets-dev
-pipx install cmake && pipx ensurepath   # then open a new shell
-make test
-```
-
-On macOS, `make` picks up Homebrew's keg-only `llvm@18` automatically, and PyYAML runs from a virtual environment:
-
-```bash
-brew install cmake ninja pkg-config libwebsockets llvm@18 jq
-# Link against the same OpenSSL that Homebrew's libwebsockets uses; CMake warns when it can tell they differ.
-export CMAKE_PREFIX_PATH="$(brew --prefix "$(brew deps libwebsockets | grep -E '^openssl@[0-9]+$' | head -n 1)")"
-python3 -m venv .venv && .venv/bin/pip install pyyaml
-export PYTHON=.venv/bin/python
+git clone https://github.com/Reddimus/kalshi-cpp.git && cd kalshi-cpp
+# Ubuntu 24.04
+sudo apt install ninja-build clang-format-18 python3-yaml jq
+# macOS: make finds Homebrew's keg-only llvm@18, and PyYAML runs from a virtual environment
+brew install ninja llvm@18 jq
+python3 -m venv .venv && .venv/bin/pip install pyyaml && export PYTHON=.venv/bin/python
 make test lint
 ```
 
@@ -34,20 +21,13 @@ Windows builds use vcpkg; see the `build-windows` job in `.github/workflows/ci.y
 ## Everyday commands
 
 ```bash
-make test            # Release build and tests
-make debug           # Debug build in build-debug/
-make sanitize tsan   # ASan + UBSan and ThreadSanitizer
-make tidy            # clang-tidy build
-make lint            # clang-format 18, explicit-type audit, generated-code check
-make format          # Apply clang-format
-make codegen         # Regenerate REST/WebSocket code and docs from spec/
-make docs            # Doxygen API reference in build-docs/html (needs Doxygen)
-make bench           # Google Benchmark suite
-make consumers       # Build installed and FetchContent consumers
-make coverage        # lcov report (needs lcov)
-make lint-docs       # markdownlint (needs markdownlint-cli2)
+make test        # Release build and tests
+make format      # Apply clang-format
+make lint        # clang-format 18, explicit-type audit, stale codegen check
+make lint-docs   # markdownlint (needs markdownlint-cli2)
 ```
 
+`make help` lists the rest, such as sanitizer, clang-tidy, coverage, and benchmark builds.
 Run `make format lint test` before pushing, plus `make lint-docs` after editing Markdown (`make install-hooks` runs `make lint` on each commit). CI checks Linux, macOS, Windows, sanitizers, `clang-tidy`, and consumers.
 
 `make tidy` needs clang-tidy 18. On Ubuntu, match CI with clang and `libc++`:
@@ -61,7 +41,7 @@ container or VM instead.
 
 ## Generated code
 
-`tools/codegen/generate.py` generates the REST client from `spec/openapi.yaml` and WebSocket types from `spec/asyncapi.yaml` (`include/kalshi/api.hpp`, `models.hpp`, `ws_models.hpp`, `src/api/operations/`, `src/api/validate.hpp`, `src/http/endpoint_costs.cpp`, `src/models/json_meta.hpp`, `src/ws/wire.hpp`, `tests/test_operation_routes.cpp`, `tests/test_ws_messages.cpp`, `docs/operations.md`, and `docs/channels.md`).
+`tools/codegen/generate.py` writes the REST client from `spec/openapi.yaml` and the WebSocket types from `spec/asyncapi.yaml`; [ARCHITECTURE.md](ARCHITECTURE.md#from-the-specs-to-c) shows every file it writes.
 
 After editing a spec, generator script, or `tools/codegen/*.in` template, run `make codegen` and commit the result (`make lint` rejects stale output). See [docs/research.md](docs/research.md) for spec refresh steps, and review `REQUIRED_ALTERNATIVES` when updating exit-trigger contracts.
 

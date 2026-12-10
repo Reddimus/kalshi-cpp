@@ -31,34 +31,6 @@
 #include "support/scratch_directory.hpp"
 #include "test_signer_fixture.hpp"
 
-TEST(Signer, FromInvalidPemFails) {
-	kalshi::Result<kalshi::Signer> result =
-		kalshi::Signer::from_pem("test_key_id", "invalid pem data");
-	ASSERT_FALSE(result.has_value());
-}
-
-TEST(Signer, ApiKeyIdStored) {
-	kalshi::Result<kalshi::Signer> result =
-		kalshi::Signer::from_pem("my_api_key", kalshi::test::private_key_pem());
-	ASSERT_TRUE(result.has_value());
-	ASSERT_EQ(std::string(result->api_key_id()), std::string("my_api_key"));
-}
-
-TEST(Signer, SignProducesHeaders) {
-	kalshi::Result<kalshi::Signer> signer_result =
-		kalshi::Signer::from_pem("test_key", kalshi::test::private_key_pem());
-	ASSERT_TRUE(signer_result.has_value());
-
-	kalshi::Result<kalshi::AuthHeaders> headers_result =
-		signer_result->sign_with_timestamp("GET", "/trade-api/v2/markets", 1234567890000);
-	ASSERT_TRUE(headers_result.has_value()) << "Failed to sign: " << headers_result.error().message;
-
-	const kalshi::AuthHeaders& headers = *headers_result;
-	ASSERT_EQ(headers.access_key, std::string("test_key"));
-	ASSERT_EQ(headers.timestamp, std::string("1234567890000"));
-	ASSERT_FALSE(headers.signature.empty());
-}
-
 TEST(Signer, MovedFromInstanceRemainsSafe) {
 	kalshi::Result<kalshi::Signer> signer_result =
 		kalshi::Signer::from_pem("test_key", kalshi::test::private_key_pem());
@@ -88,33 +60,20 @@ TEST(HttpClient, MovedFromInstanceRemainsSafe) {
 	EXPECT_FALSE(moved_to.config().base_url.empty());
 }
 
-TEST(HttpSigningPath, UsesFullApiPathAndOmitsQuery) {
-	EXPECT_EQ(kalshi::detail::request_signing_path("https://external-api.kalshi.com/trade-api/v2",
-												   "/portfolio/orders?limit=5"),
-			  "/trade-api/v2/portfolio/orders");
-	EXPECT_EQ(kalshi::detail::request_signing_path("https://example.test/custom/root/",
-												   "portfolio/balance?subaccount=7"),
-			  "/custom/root/portfolio/balance");
-}
-
-TEST(HttpSigningPath, BaseUrlQueriesAndFragmentsNeverReachTheSignedPath) {
-	using kalshi::detail::request_signing_path;
+TEST(HttpBaseUrl, PathEndsAtTheQueryOrFragmentAndOnlyFollowsAScheme) {
+	using kalshi::detail::base_url_path;
 	// A slash inside a query or fragment is not the start of the path.
-	EXPECT_EQ(request_signing_path("https://host?x=/y", "/markets"), "/markets");
-	EXPECT_EQ(request_signing_path("https://host#f/x", "/markets"), "/markets");
-	EXPECT_EQ(request_signing_path("https://host?x=1", "/markets"), "/markets");
-	// The path ends at the first `?` or `#`.
-	EXPECT_EQ(request_signing_path("https://host/trade-api/v2#frag", "/markets"),
-			  "/trade-api/v2/markets");
-	EXPECT_EQ(request_signing_path("https://host/trade-api/v2?x=/y#f/z", "/markets"),
-			  "/trade-api/v2/markets");
-	EXPECT_EQ(request_signing_path("https://host/trade-api/v2/#f?x", "markets?limit=1"),
-			  "/trade-api/v2/markets");
-	EXPECT_EQ(request_signing_path("https://user@host:8443?next=/a/b", "/markets"), "/markets");
+	EXPECT_EQ(base_url_path("https://host?x=/y"), "/");
+	EXPECT_EQ(base_url_path("https://host#f/x"), "/");
+	EXPECT_EQ(base_url_path("https://user@host:8443?next=/a/b"), "/");
+	EXPECT_EQ(base_url_path("https://host/trade-api/v2#frag"), "/trade-api/v2");
+	EXPECT_EQ(base_url_path("https://host/trade-api/v2?x=/y#f/z"), "/trade-api/v2");
+	EXPECT_EQ(base_url_path("https://host"), "/");
+	EXPECT_EQ(base_url_path("https://host:8443/v2"), "/v2");
 	// `://` only marks a scheme when it comes before the path, query, and fragment.
-	EXPECT_EQ(request_signing_path("host/v2?next=https://other/evil", "/markets"), "/v2/markets");
-	EXPECT_EQ(request_signing_path("host?next=https://other/evil", "/markets"), "/markets");
-	EXPECT_EQ(request_signing_path("host/a://b", "/markets"), "/a://b/markets");
+	EXPECT_EQ(base_url_path("host/v2?next=https://other/evil"), "/v2");
+	EXPECT_EQ(base_url_path("host?next=https://other/evil"), "/");
+	EXPECT_EQ(base_url_path("host/a://b"), "/a://b");
 }
 
 TEST(HttpBaseUrl, OnlyHttpBasesThatNameAHostAreAccepted) {
@@ -149,28 +108,7 @@ TEST(HttpPath, DotSegmentsAreSegmentsOfOnlyOneOrTwoDots) {
 	}
 }
 
-TEST(HttpSigningPath, EndpointFragmentsAreNotSigned) {
-	using kalshi::detail::request_signing_path;
-	// libcurl never sends a fragment, so the server cannot have signed over it.
-	EXPECT_EQ(request_signing_path("https://host/trade-api/v2", "/markets#frag"),
-			  "/trade-api/v2/markets");
-	EXPECT_EQ(request_signing_path("https://host/trade-api/v2", "/markets#frag?limit=1"),
-			  "/trade-api/v2/markets");
-	EXPECT_EQ(request_signing_path("https://host/trade-api/v2", "/markets?limit=1#frag"),
-			  "/trade-api/v2/markets");
-}
-
-TEST(HttpSigningPath, BasesWithoutAPathOrSchemeKeepTheirDocumentedJoin) {
-	using kalshi::detail::request_signing_path;
-	EXPECT_EQ(request_signing_path("https://host", "/markets"), "/markets");
-	EXPECT_EQ(request_signing_path("https://host", "markets"), "/markets");
-	EXPECT_EQ(request_signing_path("https://host/", "/markets"), "/markets");
-	EXPECT_EQ(request_signing_path("https://host:8443/v2", "markets"), "/v2/markets");
-	EXPECT_EQ(request_signing_path("host/v2", "/markets"), "/v2/markets");
-	EXPECT_EQ(request_signing_path("https://host/v2", ""), "/v2");
-}
-
-TEST(HttpSigningPath, RequestUrlUsesTheSameNormalizedJoin) {
+TEST(HttpPath, RequestUrlJoinsTheBaseUrlAndEndpoint) {
 	EXPECT_EQ(kalshi::detail::request_url("https://example.test/trade-api/v2/",
 										  "/portfolio/orders?limit=5"),
 			  "https://example.test/trade-api/v2/portfolio/orders?limit=5");
@@ -178,18 +116,6 @@ TEST(HttpSigningPath, RequestUrlUsesTheSameNormalizedJoin) {
 			  "https://example.test/trade-api/v2?limit=5");
 	EXPECT_EQ(kalshi::detail::request_url("https://example.test/trade-api/v2", "#frag"),
 			  "https://example.test/trade-api/v2#frag");
-}
-
-TEST(HttpSigningPath, WebSocketCallSitePassesAnEmptyBaseUrl) {
-	// WebSocketClient::connect() signs `request_signing_path("", endpoint.path)`
-	// because the WS URL already carries the full path from the host root.
-	// Pin that empty-base behaviour: the path is passed through untouched
-	// and any query string is dropped, matching the REST contract above.
-	EXPECT_EQ(kalshi::detail::request_signing_path("", "/trade-api/ws/v2"), "/trade-api/ws/v2");
-	EXPECT_EQ(kalshi::detail::request_signing_path("", "/trade-api/ws/v2?token=value"),
-			  "/trade-api/ws/v2");
-	EXPECT_EQ(kalshi::detail::request_signing_path("", "/"), "/");
-	EXPECT_EQ(kalshi::detail::request_signing_path("", "/?token=value"), "/");
 }
 
 namespace {
@@ -210,12 +136,14 @@ TEST(Signer, SignatureVerifiesOverTimestampMethodAndPath) {
 	const std::string& pem = kalshi::test::private_key_pem();
 	kalshi::Result<kalshi::Signer> signer_result = kalshi::Signer::from_pem("test_key", pem);
 	ASSERT_TRUE(signer_result.has_value());
+	EXPECT_EQ(signer_result->api_key_id(), "test_key");
 
 	// The WebSocket handshake signs the endpoint path with no query string.
 	const std::string path = "/trade-api/ws/v2";
 	const kalshi::Result<kalshi::AuthHeaders> headers =
 		signer_result->sign_with_timestamp("GET", path, 1234567890000);
 	ASSERT_TRUE(headers.has_value());
+	EXPECT_EQ(headers->access_key, "test_key");
 	EXPECT_EQ(headers->timestamp, "1234567890000");
 
 	EXPECT_TRUE(
@@ -642,11 +570,12 @@ TEST(SignerKeyFile, FilesWhoseReadsFailAreErrorsNotExceptions) {
 }
 #endif
 
-TEST(Signer, RejectsEmptyPemAndEmptyOrNullFilePaths) {
-	const kalshi::Result<kalshi::Signer> empty_pem =
-		kalshi::Signer::from_pem("key", std::string_view{});
-	ASSERT_FALSE(empty_pem.has_value());
-	EXPECT_EQ(empty_pem.error().code, kalshi::ErrorCode::InvalidKey);
+TEST(Signer, RejectsEmptyOrInvalidPemAndEmptyOrNullFilePaths) {
+	for (const std::string_view pem : {std::string_view{}, std::string_view{"invalid pem data"}}) {
+		const kalshi::Result<kalshi::Signer> signer = kalshi::Signer::from_pem("key", pem);
+		ASSERT_FALSE(signer.has_value()) << pem;
+		EXPECT_EQ(signer.error().code, kalshi::ErrorCode::InvalidKey) << pem;
+	}
 
 	const kalshi::Result<kalshi::Signer> empty_path = kalshi::Signer::from_pem_file("key", "");
 	ASSERT_FALSE(empty_path.has_value());

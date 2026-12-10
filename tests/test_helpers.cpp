@@ -2,6 +2,7 @@
 #include "kalshi/pagination.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <gtest/gtest.h>
 #include <optional>
 #include <string>
@@ -67,17 +68,20 @@ struct Page {
 
 } // namespace
 
-TEST(Helpers, CollectPagesStopsWhenTheCursorDoesNotAdvance) {
-	int calls = 0;
-	const kalshi::Result<std::vector<int>> items = kalshi::collect_pages(
-		[&](std::string_view) {
-			++calls;
-			return kalshi::Result<Page>{Page{{1}, "same"}};
-		},
-		&Page::items);
-	ASSERT_FALSE(items.has_value());
-	EXPECT_EQ(items.error().code, kalshi::ErrorCode::ParseError);
-	EXPECT_EQ(calls, 2);
+// A cursor that does not advance, and one that cycles through two values.
+TEST(Helpers, CollectPagesRejectsRepeatedCursors) {
+	for (const std::vector<std::string>& cursors :
+		 {std::vector<std::string>{"same"}, std::vector<std::string>{"a", "b"}}) {
+		std::size_t calls = 0;
+		const kalshi::Result<std::vector<int>> items = kalshi::collect_pages(
+			[&](std::string_view) {
+				return kalshi::Result<Page>{Page{{1}, cursors[calls++ % cursors.size()]}};
+			},
+			&Page::items, 4);
+		ASSERT_FALSE(items);
+		EXPECT_EQ(items.error().code, kalshi::ErrorCode::ParseError);
+		EXPECT_EQ(calls, cursors.size() + 1);
+	}
 }
 
 TEST(Helpers, CollectPagesHonorsMaxPages) {
@@ -120,15 +124,79 @@ TEST(Helpers, LeapSecondsCannotSilentlyBecomeAnotherInstant) {
 	}
 }
 
-TEST(Helpers, CollectPagesRejectsMultiCursorCycles) {
+TEST(Pagination, CollectPagesHandlesOptionalItemContainers) {
 	int calls = 0;
-	const kalshi::Result<std::vector<int>> items = kalshi::collect_pages(
-		[&](std::string_view) {
+	const kalshi::Result<std::vector<kalshi::StructuredTarget>> collected = kalshi::collect_pages(
+		[&](std::string_view cursor) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
 			++calls;
-			return kalshi::Result<Page>{Page{{calls}, calls % 2 == 1 ? "a" : "b"}};
+			if (calls == 1) {
+				EXPECT_TRUE(cursor.empty());
+				return kalshi::GetStructuredTargetsResponse{
+					.structured_targets =
+						std::vector<kalshi::StructuredTarget>{{.id = "t1"}, {.id = "t2"}},
+					.cursor = "c1"};
+			}
+			if (calls == 2) {
+				EXPECT_EQ(cursor, "c1");
+				return kalshi::GetStructuredTargetsResponse{.structured_targets = std::nullopt,
+															.cursor = "c2"};
+			}
+			EXPECT_EQ(cursor, "c2");
+			return kalshi::GetStructuredTargetsResponse{
+				.structured_targets = std::vector<kalshi::StructuredTarget>{{.id = "t3"}},
+				.cursor = std::nullopt};
 		},
-		&Page::items, 4);
-	ASSERT_FALSE(items);
-	EXPECT_EQ(items.error().code, kalshi::ErrorCode::ParseError);
-	EXPECT_EQ(calls, 3);
+		&kalshi::GetStructuredTargetsResponse::structured_targets);
+	ASSERT_TRUE(collected.has_value()) << collected.error().message;
+	ASSERT_EQ(collected->size(), 3U);
+	EXPECT_EQ((*collected)[0].id, "t1");
+	EXPECT_EQ((*collected)[1].id, "t2");
+	EXPECT_EQ((*collected)[2].id, "t3");
+
+	const kalshi::Result<std::vector<kalshi::StructuredTarget>> single = kalshi::collect_pages(
+		[](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
+			return kalshi::GetStructuredTargetsResponse{
+				.structured_targets = std::vector<kalshi::StructuredTarget>{{.id = "only"}},
+				.cursor = std::nullopt};
+		},
+		&kalshi::GetStructuredTargetsResponse::structured_targets);
+	ASSERT_TRUE(single.has_value());
+	ASSERT_EQ(single->size(), 1U);
+	EXPECT_EQ((*single)[0].id, "only");
+
+	const kalshi::Result<std::vector<kalshi::StructuredTarget>> empty = kalshi::collect_pages(
+		[](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
+			return kalshi::GetStructuredTargetsResponse{.structured_targets = std::nullopt,
+														.cursor = std::nullopt};
+		},
+		&kalshi::GetStructuredTargetsResponse::structured_targets);
+	ASSERT_TRUE(empty.has_value());
+	EXPECT_TRUE(empty->empty());
+
+	// Error on page 2 propagates immediately; max_pages = 0 stops without fetching.
+	int err_calls = 0;
+	const kalshi::Result<std::vector<kalshi::StructuredTarget>> failed = kalshi::collect_pages(
+		[&](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
+			++err_calls;
+			if (err_calls == 1) {
+				return kalshi::GetStructuredTargetsResponse{
+					.structured_targets = std::vector<kalshi::StructuredTarget>{{.id = "t1"}},
+					.cursor = "c1"};
+			}
+			return std::unexpected(kalshi::Error::network("boom"));
+		},
+		&kalshi::GetStructuredTargetsResponse::structured_targets);
+	ASSERT_FALSE(failed.has_value());
+	EXPECT_EQ(failed.error().code, kalshi::ErrorCode::NetworkError);
+
+	int zero_calls = 0;
+	const kalshi::Result<std::vector<kalshi::StructuredTarget>> capped = kalshi::collect_pages(
+		[&](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
+			++zero_calls;
+			return kalshi::GetStructuredTargetsResponse{};
+		},
+		&kalshi::GetStructuredTargetsResponse::structured_targets, 0);
+	ASSERT_TRUE(capped.has_value());
+	EXPECT_TRUE(capped->empty());
+	EXPECT_EQ(zero_calls, 0);
 }

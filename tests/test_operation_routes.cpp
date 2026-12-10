@@ -10,31 +10,33 @@
 
 #include "support/recording_transport.hpp"
 
-using namespace kalshi; // generated tests name many model types
+using namespace kalshi; // the tests name many model types
 
 namespace {
 
-std::string route(const std::string& target) {
-	return target.substr(0, target.find('?'));
-}
+class OperationRoutes : public ::testing::Test {
+protected:
+	/// The target the transport received, without its query string.
+	[[nodiscard]] std::string route() const {
+		return transport->target.substr(0, transport->target.find('?'));
+	}
+
+	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
+		std::make_shared<kalshi::test::RecordingTransport>();
+	kalshi::KalshiClient client{transport};
+};
 
 } // namespace
 
-TEST(OperationRoutes, GetEventContractExitTriggers) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetEventContractExitTriggers) {
 	const Result<GetEventContractExitTriggersResponse> result =
 		client.get_event_contract_exit_triggers("p0", GetEventContractExitTriggersParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/positions/p0/exit_trigger");
+	EXPECT_EQ(route(), "/portfolio/positions/p0/exit_trigger");
 }
 
-TEST(OperationRoutes, SetEventContractExitTrigger) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, SetEventContractExitTrigger) {
 	const Result<EventContractExitTrigger> result = client.set_event_contract_exit_trigger(
 		"p0", SetEventContractExitTriggerRequest{}, SetEventContractExitTriggerParams{});
 	ASSERT_FALSE(result.has_value());
@@ -42,62 +44,44 @@ TEST(OperationRoutes, SetEventContractExitTrigger) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, DeleteEventContractExitTrigger) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, DeleteEventContractExitTrigger) {
 	const Result<void> result =
 		client.delete_event_contract_exit_trigger("p0", DeleteEventContractExitTriggerParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/portfolio/positions/p0/exit_trigger");
+	EXPECT_EQ(route(), "/portfolio/positions/p0/exit_trigger");
 }
 
-TEST(OperationRoutes, GetExchangeStatus) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetExchangeStatus) {
 	const Result<ExchangeStatus> result = client.get_exchange_status();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/exchange/status");
+	EXPECT_EQ(route(), "/exchange/status");
 }
 
-TEST(OperationRoutes, GetSeriesFeeChanges) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetSeriesFeeChanges) {
 	const Result<std::vector<SeriesFeeChange>> result =
 		client.get_series_fee_changes(GetSeriesFeeChangesParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/series/fee_changes");
+	EXPECT_EQ(route(), "/series/fee_changes");
 }
 
-TEST(OperationRoutes, GetExchangeSchedule) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetExchangeSchedule) {
 	const Result<Schedule> result = client.get_exchange_schedule();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/exchange/schedule");
+	EXPECT_EQ(route(), "/exchange/schedule");
 }
 
-TEST(OperationRoutes, GetUserDataTimestamp) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetUserDataTimestamp) {
 	const Result<std::string> result = client.get_user_data_timestamp();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/exchange/user_data_timestamp");
+	EXPECT_EQ(route(), "/exchange/user_data_timestamp");
 }
 
-TEST(OperationRoutes, GetMarketCandlesticks) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMarketCandlesticks) {
 	const Result<GetMarketCandlesticksResponse> result =
 		client.get_market_candlesticks("p0", "p1", GetMarketCandlesticksParams{});
 	ASSERT_FALSE(result.has_value());
@@ -105,31 +89,22 @@ TEST(OperationRoutes, GetMarketCandlesticks) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetTrades) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetTrades) {
 	const Result<GetTradesResponse> result = client.get_trades(GetTradesParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/markets/trades");
+	EXPECT_EQ(route(), "/markets/trades");
 }
 
-TEST(OperationRoutes, GetMarketOrderbook) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMarketOrderbook) {
 	const Result<OrderbookCountFp> result =
 		client.get_market_orderbook("p0", GetMarketOrderbookParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/markets/p0/orderbook");
+	EXPECT_EQ(route(), "/markets/p0/orderbook");
 }
 
-TEST(OperationRoutes, GetMarketOrderbooks) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMarketOrderbooks) {
 	const Result<std::vector<MarketOrderbookFp>> result =
 		client.get_market_orderbooks(GetMarketOrderbooksParams{});
 	ASSERT_FALSE(result.has_value());
@@ -137,50 +112,35 @@ TEST(OperationRoutes, GetMarketOrderbooks) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetSeries) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetSeries) {
 	const Result<Series> result = client.get_series("p0", GetSeriesParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/series/p0");
+	EXPECT_EQ(route(), "/series/p0");
 }
 
-TEST(OperationRoutes, GetSeriesList) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetSeriesList) {
 	const Result<std::vector<Series>> result = client.get_series_list(GetSeriesListParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/series");
+	EXPECT_EQ(route(), "/series");
 }
 
-TEST(OperationRoutes, GetMarkets) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMarkets) {
 	const Result<GetMarketsResponse> result = client.get_markets(GetMarketsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/markets");
+	EXPECT_EQ(route(), "/markets");
 }
 
-TEST(OperationRoutes, GetMarket) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMarket) {
 	const Result<Market> result = client.get_market("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/markets/p0");
+	EXPECT_EQ(route(), "/markets/p0");
 }
 
-TEST(OperationRoutes, BatchGetMarketCandlesticks) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, BatchGetMarketCandlesticks) {
 	const Result<std::vector<MarketCandlesticksResponse>> result =
 		client.batch_get_market_candlesticks(BatchGetMarketCandlesticksParams{});
 	ASSERT_FALSE(result.has_value());
@@ -188,10 +148,7 @@ TEST(OperationRoutes, BatchGetMarketCandlesticks) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetMarketCandlesticksByEvent) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMarketCandlesticksByEvent) {
 	const Result<GetEventCandlesticksResponse> result =
 		client.get_market_candlesticks_by_event("p0", "p1", GetMarketCandlesticksByEventParams{});
 	ASSERT_FALSE(result.has_value());
@@ -199,62 +156,44 @@ TEST(OperationRoutes, GetMarketCandlesticksByEvent) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetEvents) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetEvents) {
 	const Result<GetEventsResponse> result = client.get_events(GetEventsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/events");
+	EXPECT_EQ(route(), "/events");
 }
 
-TEST(OperationRoutes, GetMultivariateEvents) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMultivariateEvents) {
 	const Result<GetMultivariateEventsResponse> result =
 		client.get_multivariate_events(GetMultivariateEventsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/events/multivariate");
+	EXPECT_EQ(route(), "/events/multivariate");
 }
 
-TEST(OperationRoutes, GetEventFeeChanges) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetEventFeeChanges) {
 	const Result<GetEventFeeChangesResponse> result =
 		client.get_event_fee_changes(GetEventFeeChangesParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/events/fee_changes");
+	EXPECT_EQ(route(), "/events/fee_changes");
 }
 
-TEST(OperationRoutes, GetEvent) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetEvent) {
 	const Result<GetEventResponse> result = client.get_event("p0", GetEventParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/events/p0");
+	EXPECT_EQ(route(), "/events/p0");
 }
 
-TEST(OperationRoutes, GetEventMetadata) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetEventMetadata) {
 	const Result<GetEventMetadataResponse> result = client.get_event_metadata("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/events/p0/metadata");
+	EXPECT_EQ(route(), "/events/p0/metadata");
 }
 
-TEST(OperationRoutes, GetEventForecastPercentilesHistory) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetEventForecastPercentilesHistory) {
 	const Result<std::vector<ForecastPercentilesPoint>> result =
 		client.get_event_forecast_percentiles_history("p0", "p1",
 													  GetEventForecastPercentilesHistoryParams{});
@@ -263,71 +202,50 @@ TEST(OperationRoutes, GetEventForecastPercentilesHistory) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetOrders) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetOrders) {
 	const Result<GetOrdersResponse> result = client.get_orders(GetOrdersParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/orders");
+	EXPECT_EQ(route(), "/portfolio/orders");
 }
 
-TEST(OperationRoutes, GetOrder) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetOrder) {
 	const Result<Order> result = client.get_order("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/orders/p0");
+	EXPECT_EQ(route(), "/portfolio/orders/p0");
 }
 
-TEST(OperationRoutes, GetOrderQueuePositions) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetOrderQueuePositions) {
 	const Result<std::vector<OrderQueuePosition>> result =
 		client.get_order_queue_positions(GetOrderQueuePositionsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/orders/queue_positions");
+	EXPECT_EQ(route(), "/portfolio/orders/queue_positions");
 }
 
-TEST(OperationRoutes, GetOrderQueuePosition) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetOrderQueuePosition) {
 	const Result<FixedPointCount> result = client.get_order_queue_position("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/orders/p0/queue_position");
+	EXPECT_EQ(route(), "/portfolio/orders/p0/queue_position");
 }
 
-TEST(OperationRoutes, CreateOrderV2) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateOrderV2) {
 	const Result<CreateOrderV2Response> result = client.create_order(CreateOrderV2Request{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, CancelAllOrders) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CancelAllOrders) {
 	const Result<void> result = client.cancel_all_orders(CancelAllOrdersParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/portfolio/events/orders");
+	EXPECT_EQ(route(), "/portfolio/events/orders");
 }
 
-TEST(OperationRoutes, BatchCreateOrdersV2) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, BatchCreateOrdersV2) {
 	const Result<std::vector<BatchCreateOrdersV2ResponseOrdersItem>> result =
 		client.batch_create_orders(BatchCreateOrdersV2Request{});
 	ASSERT_FALSE(result.has_value());
@@ -335,10 +253,7 @@ TEST(OperationRoutes, BatchCreateOrdersV2) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, BatchCancelOrdersV2) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, BatchCancelOrdersV2) {
 	const Result<std::vector<BatchCancelOrdersV2ResponseOrdersItem>> result =
 		client.batch_cancel_orders(BatchCancelOrdersV2Request{});
 	ASSERT_FALSE(result.has_value());
@@ -346,10 +261,7 @@ TEST(OperationRoutes, BatchCancelOrdersV2) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, CreateOrderWithExitTrigger) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateOrderWithExitTrigger) {
 	const Result<CreateOrderV2Response> result =
 		client.create_order_with_exit_trigger(CreateOrderWithExitTriggerRequest{});
 	ASSERT_FALSE(result.has_value());
@@ -357,20 +269,14 @@ TEST(OperationRoutes, CreateOrderWithExitTrigger) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, CancelOrderV2) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CancelOrderV2) {
 	const Result<CancelOrderV2Response> result = client.cancel_order("p0", CancelOrderParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/portfolio/events/orders/p0");
+	EXPECT_EQ(route(), "/portfolio/events/orders/p0");
 }
 
-TEST(OperationRoutes, AmendOrderV2) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, AmendOrderV2) {
 	const Result<AmendOrderV2Response> result =
 		client.amend_order("p0", AmendOrderV2Request{}, AmendOrderParams{});
 	ASSERT_FALSE(result.has_value());
@@ -378,10 +284,7 @@ TEST(OperationRoutes, AmendOrderV2) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, DecreaseOrderV2) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, DecreaseOrderV2) {
 	const Result<DecreaseOrderV2Response> result =
 		client.decrease_order("p0", DecreaseOrderV2Request{}, DecreaseOrderParams{});
 	ASSERT_FALSE(result.has_value());
@@ -389,21 +292,15 @@ TEST(OperationRoutes, DecreaseOrderV2) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetOrderGroups) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetOrderGroups) {
 	const Result<std::optional<std::vector<OrderGroup>>> result =
 		client.get_order_groups(GetOrderGroupsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/order_groups");
+	EXPECT_EQ(route(), "/portfolio/order_groups");
 }
 
-TEST(OperationRoutes, CreateOrderGroup) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateOrderGroup) {
 	const Result<CreateOrderGroupResponse> result =
 		client.create_order_group(CreateOrderGroupRequest{});
 	ASSERT_FALSE(result.has_value());
@@ -411,51 +308,36 @@ TEST(OperationRoutes, CreateOrderGroup) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetOrderGroup) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetOrderGroup) {
 	const Result<GetOrderGroupResponse> result =
 		client.get_order_group("p0", GetOrderGroupParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/order_groups/p0");
+	EXPECT_EQ(route(), "/portfolio/order_groups/p0");
 }
 
-TEST(OperationRoutes, DeleteOrderGroup) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, DeleteOrderGroup) {
 	const Result<void> result = client.delete_order_group("p0", DeleteOrderGroupParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/portfolio/order_groups/p0");
+	EXPECT_EQ(route(), "/portfolio/order_groups/p0");
 }
 
-TEST(OperationRoutes, ResetOrderGroup) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, ResetOrderGroup) {
 	const Result<void> result = client.reset_order_group("p0", ResetOrderGroupParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::PUT);
-	EXPECT_EQ(route(transport->target), "/portfolio/order_groups/p0/reset");
+	EXPECT_EQ(route(), "/portfolio/order_groups/p0/reset");
 }
 
-TEST(OperationRoutes, TriggerOrderGroup) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, TriggerOrderGroup) {
 	const Result<void> result = client.trigger_order_group("p0", TriggerOrderGroupParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::PUT);
-	EXPECT_EQ(route(transport->target), "/portfolio/order_groups/p0/trigger");
+	EXPECT_EQ(route(), "/portfolio/order_groups/p0/trigger");
 }
 
-TEST(OperationRoutes, UpdateOrderGroupLimit) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, UpdateOrderGroupLimit) {
 	const Result<void> result = client.update_order_group_limit(
 		"p0", UpdateOrderGroupLimitRequest{}, UpdateOrderGroupLimitParams{});
 	ASSERT_FALSE(result.has_value());
@@ -463,20 +345,14 @@ TEST(OperationRoutes, UpdateOrderGroupLimit) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetBalance) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetBalance) {
 	const Result<GetBalanceResponse> result = client.get_balance(GetBalanceParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/balance");
+	EXPECT_EQ(route(), "/portfolio/balance");
 }
 
-TEST(OperationRoutes, IntraExchangeInstanceTransfer) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, IntraExchangeInstanceTransfer) {
 	const Result<std::string> result =
 		client.intra_exchange_instance_transfer(IntraExchangeInstanceTransferRequest{});
 	ASSERT_FALSE(result.has_value());
@@ -484,357 +360,252 @@ TEST(OperationRoutes, IntraExchangeInstanceTransfer) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetIntraExchangeInstanceTransfers) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetIntraExchangeInstanceTransfers) {
 	const Result<GetIntraExchangeInstanceTransfersResponse> result =
 		client.get_intra_exchange_instance_transfers(GetIntraExchangeInstanceTransfersParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/intra_exchange_instance_transfers");
+	EXPECT_EQ(route(), "/portfolio/intra_exchange_instance_transfers");
 }
 
-TEST(OperationRoutes, GetIntraExchangeInstanceTransfer) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetIntraExchangeInstanceTransfer) {
 	const Result<IntraExchangeInstanceTransfer> result =
 		client.get_intra_exchange_instance_transfer("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/intra_exchange_instance_transfers/p0");
+	EXPECT_EQ(route(), "/portfolio/intra_exchange_instance_transfers/p0");
 }
 
-TEST(OperationRoutes, CreateSubaccount) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateSubaccount) {
 	const Result<std::int64_t> result = client.create_subaccount(CreateSubaccountRequest{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::POST);
-	EXPECT_EQ(route(transport->target), "/portfolio/subaccounts");
+	EXPECT_EQ(route(), "/portfolio/subaccounts");
 }
 
-TEST(OperationRoutes, ApplySubaccountTransfer) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, ApplySubaccountTransfer) {
 	const Result<void> result = client.apply_subaccount_transfer(ApplySubaccountTransferRequest{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetSubaccountBalances) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetSubaccountBalances) {
 	const Result<std::vector<SubaccountBalance>> result = client.get_subaccount_balances();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/subaccounts/balances");
+	EXPECT_EQ(route(), "/portfolio/subaccounts/balances");
 }
 
-TEST(OperationRoutes, GetSubaccountTransfers) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetSubaccountTransfers) {
 	const Result<GetSubaccountTransfersResponse> result =
 		client.get_subaccount_transfers(GetSubaccountTransfersParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/subaccounts/transfers");
+	EXPECT_EQ(route(), "/portfolio/subaccounts/transfers");
 }
 
-TEST(OperationRoutes, GetSubaccountNetting) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetSubaccountNetting) {
 	const Result<std::vector<SubaccountNettingConfig>> result = client.get_subaccount_netting();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/subaccounts/netting");
+	EXPECT_EQ(route(), "/portfolio/subaccounts/netting");
 }
 
-TEST(OperationRoutes, UpdateSubaccountNetting) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, UpdateSubaccountNetting) {
 	const Result<void> result = client.update_subaccount_netting(UpdateSubaccountNettingRequest{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::PUT);
-	EXPECT_EQ(route(transport->target), "/portfolio/subaccounts/netting");
+	EXPECT_EQ(route(), "/portfolio/subaccounts/netting");
 }
 
-TEST(OperationRoutes, GetPositions) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetPositions) {
 	const Result<GetPositionsResponse> result = client.get_positions(GetPositionsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/positions");
+	EXPECT_EQ(route(), "/portfolio/positions");
 }
 
-TEST(OperationRoutes, GetSettlements) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetSettlements) {
 	const Result<GetSettlementsResponse> result = client.get_settlements(GetSettlementsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/settlements");
+	EXPECT_EQ(route(), "/portfolio/settlements");
 }
 
-TEST(OperationRoutes, GetCreditHistory) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetCreditHistory) {
 	const Result<GetCreditHistoryResponse> result =
 		client.get_credit_history(GetCreditHistoryParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/credit_history");
+	EXPECT_EQ(route(), "/portfolio/credit_history");
 }
 
-TEST(OperationRoutes, GetDeposits) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetDeposits) {
 	const Result<GetDepositsResponse> result = client.get_deposits(GetDepositsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/deposits");
+	EXPECT_EQ(route(), "/portfolio/deposits");
 }
 
-TEST(OperationRoutes, GetWithdrawals) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetWithdrawals) {
 	const Result<GetWithdrawalsResponse> result = client.get_withdrawals(GetWithdrawalsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/withdrawals");
+	EXPECT_EQ(route(), "/portfolio/withdrawals");
 }
 
-TEST(OperationRoutes, GetPortfolioRestingOrderTotalValue) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetPortfolioRestingOrderTotalValue) {
 	const Result<GetPortfolioRestingOrderTotalValueResponse> result =
 		client.get_portfolio_resting_order_total_value();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/summary/total_resting_order_value");
+	EXPECT_EQ(route(), "/portfolio/summary/total_resting_order_value");
 }
 
-TEST(OperationRoutes, GetFills) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetFills) {
 	const Result<GetFillsResponse> result = client.get_fills(GetFillsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/fills");
+	EXPECT_EQ(route(), "/portfolio/fills");
 }
 
-TEST(OperationRoutes, GetCommunicationsID) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetCommunicationsID) {
 	const Result<std::string> result = client.get_communications_id();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/communications/id");
+	EXPECT_EQ(route(), "/communications/id");
 }
 
-TEST(OperationRoutes, GetBlockTradeProposals) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetBlockTradeProposals) {
 	const Result<GetBlockTradeProposalsResponse> result =
 		client.get_block_trade_proposals(GetBlockTradeProposalsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/communications/block-trade-proposals");
+	EXPECT_EQ(route(), "/communications/block-trade-proposals");
 }
 
-TEST(OperationRoutes, ProposeBlockTrade) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, ProposeBlockTrade) {
 	const Result<std::string> result = client.propose_block_trade(ProposeBlockTradeRequest{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, CancelBlockTradeProposal) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CancelBlockTradeProposal) {
 	const Result<void> result = client.cancel_block_trade_proposal("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/communications/block-trade-proposals/p0");
+	EXPECT_EQ(route(), "/communications/block-trade-proposals/p0");
 }
 
-TEST(OperationRoutes, AcceptBlockTradeProposal) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, AcceptBlockTradeProposal) {
 	const Result<void> result =
 		client.accept_block_trade_proposal("p0", AcceptBlockTradeProposalRequest{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::POST);
-	EXPECT_EQ(route(transport->target), "/communications/block-trade-proposals/p0/accept");
+	EXPECT_EQ(route(), "/communications/block-trade-proposals/p0/accept");
 }
 
-TEST(OperationRoutes, RejectBlockTradeProposal) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, RejectBlockTradeProposal) {
 	const Result<void> result = client.reject_block_trade_proposal("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::POST);
-	EXPECT_EQ(route(transport->target), "/communications/block-trade-proposals/p0/reject");
+	EXPECT_EQ(route(), "/communications/block-trade-proposals/p0/reject");
 }
 
-TEST(OperationRoutes, GetRFQs) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetRFQs) {
 	const Result<GetRFQsResponse> result = client.get_rfqs(GetRfqsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/communications/rfqs");
+	EXPECT_EQ(route(), "/communications/rfqs");
 }
 
-TEST(OperationRoutes, CreateRFQ) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateRFQ) {
 	const Result<std::string> result = client.create_rfq(CreateRFQRequest{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetRFQ) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetRFQ) {
 	const Result<RFQ> result = client.get_rfq("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/communications/rfqs/p0");
+	EXPECT_EQ(route(), "/communications/rfqs/p0");
 }
 
-TEST(OperationRoutes, DeleteRFQ) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, DeleteRFQ) {
 	const Result<void> result = client.delete_rfq("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/communications/rfqs/p0");
+	EXPECT_EQ(route(), "/communications/rfqs/p0");
 }
 
-TEST(OperationRoutes, GetRFQQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetRFQQuote) {
 	const Result<Quote> result = client.get_rfq_quote("p0", "p1");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/communications/rfqs/p0/quotes/p1");
+	EXPECT_EQ(route(), "/communications/rfqs/p0/quotes/p1");
 }
 
-TEST(OperationRoutes, DeleteRFQQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, DeleteRFQQuote) {
 	const Result<void> result = client.delete_rfq_quote("p0", "p1");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/communications/rfqs/p0/quotes/p1");
+	EXPECT_EQ(route(), "/communications/rfqs/p0/quotes/p1");
 }
 
-TEST(OperationRoutes, AcceptRFQQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, AcceptRFQQuote) {
 	const Result<void> result = client.accept_rfq_quote("p0", "p1", AcceptQuoteRequest{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, ConfirmRFQQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, ConfirmRFQQuote) {
 	const Result<void> result = client.confirm_rfq_quote("p0", "p1");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::PUT);
-	EXPECT_EQ(route(transport->target), "/communications/rfqs/p0/quotes/p1/confirm");
+	EXPECT_EQ(route(), "/communications/rfqs/p0/quotes/p1/confirm");
 }
 
-TEST(OperationRoutes, GetRFQBatches) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetRFQBatches) {
 	const Result<GetRFQBatchesResponse> result = client.get_rfq_batches(GetRfqBatchesParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/communications/rfq_batches");
+	EXPECT_EQ(route(), "/communications/rfq_batches");
 }
 
-TEST(OperationRoutes, CreateRFQBatch) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateRFQBatch) {
 	const Result<RFQBatch> result = client.create_rfq_batch(CreateRFQBatchRequest{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetRFQBatch) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetRFQBatch) {
 	const Result<RFQBatch> result = client.get_rfq_batch("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/communications/rfq_batches/p0");
+	EXPECT_EQ(route(), "/communications/rfq_batches/p0");
 }
 
-TEST(OperationRoutes, DeleteRFQBatch) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, DeleteRFQBatch) {
 	const Result<void> result = client.delete_rfq_batch("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/communications/rfq_batches/p0");
+	EXPECT_EQ(route(), "/communications/rfq_batches/p0");
 }
 
-TEST(OperationRoutes, GetRFQBatchBestQuotes) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetRFQBatchBestQuotes) {
 	const Result<RFQBatchBestQuotes> result = client.get_rfq_batch_best_quotes("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/communications/rfq_batches/p0/best_quotes");
+	EXPECT_EQ(route(), "/communications/rfq_batches/p0/best_quotes");
 }
 
-TEST(OperationRoutes, AcceptRFQBatch) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, AcceptRFQBatch) {
 	const Result<AcceptRFQBatchResponse> result =
 		client.accept_rfq_batch("p0", AcceptRFQBatchRequest{});
 	ASSERT_FALSE(result.has_value());
@@ -842,20 +613,14 @@ TEST(OperationRoutes, AcceptRFQBatch) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetRFQBatchQuotes) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetRFQBatchQuotes) {
 	const Result<std::vector<RFQBatchQuote>> result = client.get_rfq_batch_quotes("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/communications/rfq_batches/p0/quotes");
+	EXPECT_EQ(route(), "/communications/rfq_batches/p0/quotes");
 }
 
-TEST(OperationRoutes, CreateRFQBatchQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateRFQBatchQuote) {
 	const Result<std::string> result =
 		client.create_rfq_batch_quote("p0", CreateRFQBatchQuoteRequest{});
 	ASSERT_FALSE(result.has_value());
@@ -863,306 +628,216 @@ TEST(OperationRoutes, CreateRFQBatchQuote) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, DeleteRFQBatchQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, DeleteRFQBatchQuote) {
 	const Result<void> result = client.delete_rfq_batch_quote("p0", "p1");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/communications/rfq_batches/p0/quotes/p1");
+	EXPECT_EQ(route(), "/communications/rfq_batches/p0/quotes/p1");
 }
 
-TEST(OperationRoutes, ConfirmRFQBatchQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, ConfirmRFQBatchQuote) {
 	const Result<void> result = client.confirm_rfq_batch_quote("p0", "p1");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::PUT);
-	EXPECT_EQ(route(transport->target), "/communications/rfq_batches/p0/quotes/p1/confirm");
+	EXPECT_EQ(route(), "/communications/rfq_batches/p0/quotes/p1/confirm");
 }
 
-TEST(OperationRoutes, GetQuotes) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetQuotes) {
 	const Result<GetQuotesResponse> result = client.get_quotes(GetQuotesParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/communications/quotes");
+	EXPECT_EQ(route(), "/communications/quotes");
 }
 
-TEST(OperationRoutes, CreateQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateQuote) {
 	const Result<std::string> result = client.create_quote(CreateQuoteRequest{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetQuote) {
 	const Result<Quote> result = client.get_quote("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/communications/quotes/p0");
+	EXPECT_EQ(route(), "/communications/quotes/p0");
 }
 
-TEST(OperationRoutes, DeleteQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, DeleteQuote) {
 	const Result<void> result = client.delete_quote("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/communications/quotes/p0");
+	EXPECT_EQ(route(), "/communications/quotes/p0");
 }
 
-TEST(OperationRoutes, AcceptQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, AcceptQuote) {
 	const Result<void> result = client.accept_quote("p0", AcceptQuoteRequest{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, ConfirmQuote) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, ConfirmQuote) {
 	const Result<void> result = client.confirm_quote("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::PUT);
-	EXPECT_EQ(route(transport->target), "/communications/quotes/p0/confirm");
+	EXPECT_EQ(route(), "/communications/quotes/p0/confirm");
 }
 
-TEST(OperationRoutes, GetApiKeys) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetApiKeys) {
 	const Result<GetApiKeysResponse> result = client.get_api_keys(GetApiKeysParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/api_keys");
+	EXPECT_EQ(route(), "/api_keys");
 }
 
-TEST(OperationRoutes, CreateApiKey) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateApiKey) {
 	const Result<CreateApiKeyResponse> result = client.create_api_key(CreateApiKeyRequest{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GenerateApiKey) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GenerateApiKey) {
 	const Result<GenerateApiKeyResponse> result = client.generate_api_key(GenerateApiKeyRequest{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, DeleteApiKey) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, DeleteApiKey) {
 	const Result<void> result = client.delete_api_key("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::DEL);
-	EXPECT_EQ(route(transport->target), "/api_keys/p0");
+	EXPECT_EQ(route(), "/api_keys/p0");
 }
 
-TEST(OperationRoutes, GetAccountApiLimits) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetAccountApiLimits) {
 	const Result<GetAccountApiLimitsResponse> result = client.get_account_api_limits();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/account/limits");
+	EXPECT_EQ(route(), "/account/limits");
 }
 
-TEST(OperationRoutes, UpgradeAccountApiUsageLevel) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, UpgradeAccountApiUsageLevel) {
 	const Result<void> result = client.upgrade_account_api_usage_level();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::POST);
-	EXPECT_EQ(route(transport->target), "/account/api_usage_level/upgrade");
+	EXPECT_EQ(route(), "/account/api_usage_level/upgrade");
 }
 
-TEST(OperationRoutes, GetAccountApiUsageLevelVolumeProgress) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetAccountApiUsageLevelVolumeProgress) {
 	const Result<std::vector<AccountApiUsageLevelVolumeProgress>> result =
 		client.get_account_api_usage_level_volume_progress();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/account/api_usage_level/volume_progress");
+	EXPECT_EQ(route(), "/account/api_usage_level/volume_progress");
 }
 
-TEST(OperationRoutes, GetAccountEndpointCosts) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetAccountEndpointCosts) {
 	const Result<GetAccountEndpointCostsResponse> result = client.get_account_endpoint_costs();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/account/endpoint_costs");
+	EXPECT_EQ(route(), "/account/endpoint_costs");
 }
 
-TEST(OperationRoutes, GetTagsForSeriesCategories) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetTagsForSeriesCategories) {
 	const Result<std::map<std::string, std::vector<std::string>>> result =
 		client.get_tags_for_series_categories();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/search/tags_by_categories");
+	EXPECT_EQ(route(), "/search/tags_by_categories");
 }
 
-TEST(OperationRoutes, GetFiltersForSports) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetFiltersForSports) {
 	const Result<GetFiltersBySportsResponse> result = client.get_filters_for_sports();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/search/filters_by_sport");
+	EXPECT_EQ(route(), "/search/filters_by_sport");
 }
 
-TEST(OperationRoutes, GetLiveDataByMilestone) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetLiveDataByMilestone) {
 	const Result<LiveData> result =
 		client.get_live_data_by_milestone("p0", GetLiveDataByMilestoneParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/live_data/milestone/p0");
+	EXPECT_EQ(route(), "/live_data/milestone/p0");
 }
 
-TEST(OperationRoutes, GetLiveData) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetLiveData) {
 	const Result<LiveData> result = client.get_live_data("p0", "p1", GetLiveDataParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/live_data/p0/milestone/p1");
+	EXPECT_EQ(route(), "/live_data/p0/milestone/p1");
 }
 
-TEST(OperationRoutes, GetLiveDatas) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetLiveDatas) {
 	const Result<std::vector<LiveData>> result = client.get_live_datas(GetLiveDatasParams{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetGameStats) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetGameStats) {
 	const Result<std::optional<PlayByPlay>> result = client.get_game_stats("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/live_data/milestone/p0/game_stats");
+	EXPECT_EQ(route(), "/live_data/milestone/p0/game_stats");
 }
 
-TEST(OperationRoutes, GetEventLiveData) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetEventLiveData) {
 	const Result<EventLiveData> result = client.get_event_live_data("p0", GetEventLiveDataParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/live_data/events/p0");
+	EXPECT_EQ(route(), "/live_data/events/p0");
 }
 
-TEST(OperationRoutes, GetWeatherIndex) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetWeatherIndex) {
 	const Result<GetWeatherIndexResponse> result =
 		client.get_weather_index("p0", GetWeatherIndexParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/live_data/weather/p0");
+	EXPECT_EQ(route(), "/live_data/weather/p0");
 }
 
-TEST(OperationRoutes, GetWeatherIndexCalibrations) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetWeatherIndexCalibrations) {
 	const Result<GetWeatherIndexCalibrationsResponse> result =
 		client.get_weather_index_calibrations("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/live_data/weather/p0/calibrations");
+	EXPECT_EQ(route(), "/live_data/weather/p0/calibrations");
 }
 
-TEST(OperationRoutes, GetStructuredTargets) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetStructuredTargets) {
 	const Result<GetStructuredTargetsResponse> result =
 		client.get_structured_targets(GetStructuredTargetsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/structured_targets");
+	EXPECT_EQ(route(), "/structured_targets");
 }
 
-TEST(OperationRoutes, GetStructuredTarget) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetStructuredTarget) {
 	const Result<std::optional<StructuredTarget>> result = client.get_structured_target("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/structured_targets/p0");
+	EXPECT_EQ(route(), "/structured_targets/p0");
 }
 
-TEST(OperationRoutes, GetMilestone) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMilestone) {
 	const Result<Milestone> result = client.get_milestone("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/milestones/p0");
+	EXPECT_EQ(route(), "/milestones/p0");
 }
 
-TEST(OperationRoutes, GetMilestones) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMilestones) {
 	const Result<GetMilestonesResponse> result = client.get_milestones(GetMilestonesParams{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, CreateWeatherPointMarket) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateWeatherPointMarket) {
 	const Result<CreateWeatherPointMarketResponse> result =
 		client.create_weather_point_market(CreateWeatherPointMarketRequest{});
 	ASSERT_FALSE(result.has_value());
@@ -1170,21 +845,15 @@ TEST(OperationRoutes, CreateWeatherPointMarket) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetWeatherPointAvailability) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetWeatherPointAvailability) {
 	const Result<GetWeatherPointAvailabilityResponse> result =
 		client.get_weather_point_availability();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/weather_point_markets/availability");
+	EXPECT_EQ(route(), "/weather_point_markets/availability");
 }
 
-TEST(OperationRoutes, CreateConcertCancellationMarket) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateConcertCancellationMarket) {
 	const Result<CreateConcertCancellationMarketResponse> result =
 		client.create_concert_cancellation_market(CreateConcertCancellationMarketRequest{});
 	ASSERT_FALSE(result.has_value());
@@ -1192,41 +861,29 @@ TEST(OperationRoutes, CreateConcertCancellationMarket) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetConcertCancellationAvailability) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetConcertCancellationAvailability) {
 	const Result<GetConcertCancellationAvailabilityResponse> result =
 		client.get_concert_cancellation_availability(GetConcertCancellationAvailabilityParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/concert_cancellation_markets/availability");
+	EXPECT_EQ(route(), "/concert_cancellation_markets/availability");
 }
 
-TEST(OperationRoutes, GetConcerts) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetConcerts) {
 	const Result<GetConcertsResponse> result = client.get_concerts(GetConcertsParams{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, SearchConcerts) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, SearchConcerts) {
 	const Result<std::vector<Concert>> result = client.search_concerts(SearchConcertsParams{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, CreateFlightDisruptionMarket) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateFlightDisruptionMarket) {
 	const Result<CreateFlightDisruptionMarketResponse> result =
 		client.create_flight_disruption_market(CreateFlightDisruptionMarketRequest{});
 	ASSERT_FALSE(result.has_value());
@@ -1234,42 +891,30 @@ TEST(OperationRoutes, CreateFlightDisruptionMarket) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetFlightDisruptionAvailability) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetFlightDisruptionAvailability) {
 	const Result<GetFlightDisruptionAvailabilityResponse> result =
 		client.get_flight_disruption_availability();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/flight_disruption_markets/availability");
+	EXPECT_EQ(route(), "/flight_disruption_markets/availability");
 }
 
-TEST(OperationRoutes, GetFlights) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetFlights) {
 	const Result<std::vector<Flight>> result = client.get_flights(GetFlightsParams{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetMultivariateEventCollection) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMultivariateEventCollection) {
 	const Result<MultivariateEventCollection> result =
 		client.get_multivariate_event_collection("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/multivariate_event_collections/p0");
+	EXPECT_EQ(route(), "/multivariate_event_collections/p0");
 }
 
-TEST(OperationRoutes, CreateMarketInMultivariateEventCollection) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateMarketInMultivariateEventCollection) {
 	const Result<CreateMarketInMultivariateEventCollectionResponse> result =
 		client.create_market_in_multivariate_event_collection(
 			"p0", CreateMarketInMultivariateEventCollectionRequest{});
@@ -1278,103 +923,73 @@ TEST(OperationRoutes, CreateMarketInMultivariateEventCollection) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetMultivariateEventCollections) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMultivariateEventCollections) {
 	const Result<GetMultivariateEventCollectionsResponse> result =
 		client.get_multivariate_event_collections(GetMultivariateEventCollectionsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/multivariate_event_collections");
+	EXPECT_EQ(route(), "/multivariate_event_collections");
 }
 
-TEST(OperationRoutes, GetIncentivePrograms) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetIncentivePrograms) {
 	const Result<GetIncentiveProgramsResponse> result =
 		client.get_incentive_programs(GetIncentiveProgramsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/incentive_programs");
+	EXPECT_EQ(route(), "/incentive_programs");
 }
 
-TEST(OperationRoutes, GetIncentiveSchedules) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetIncentiveSchedules) {
 	const Result<std::vector<IncentiveSchedule>> result = client.get_incentive_schedules();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/incentive_schedules");
+	EXPECT_EQ(route(), "/incentive_schedules");
 }
 
-TEST(OperationRoutes, GetDlpPrograms) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetDlpPrograms) {
 	const Result<GetDlpProgramsResponse> result = client.get_dlp_programs();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/dlp_programs");
+	EXPECT_EQ(route(), "/dlp_programs");
 }
 
-TEST(OperationRoutes, GetFCMFills) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetFCMFills) {
 	const Result<GetFcmFillsResponse> result = client.get_fcm_fills(GetFcmFillsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/fcm/fills");
+	EXPECT_EQ(route(), "/fcm/fills");
 }
 
-TEST(OperationRoutes, GetFCMOrders) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetFCMOrders) {
 	const Result<GetOrdersResponse> result = client.get_fcm_orders(GetFcmOrdersParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/fcm/orders");
+	EXPECT_EQ(route(), "/fcm/orders");
 }
 
-TEST(OperationRoutes, ListFCMSubtraders) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, ListFCMSubtraders) {
 	const Result<std::vector<FCMSubtrader>> result = client.get_fcm_subtraders();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/fcm/subtraders");
+	EXPECT_EQ(route(), "/fcm/subtraders");
 }
 
-TEST(OperationRoutes, CreateFCMSubtrader) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateFCMSubtrader) {
 	const Result<std::string> result = client.create_fcm_subtrader(CreateFCMSubtraderRequest{});
 	ASSERT_FALSE(result.has_value());
 	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetFCMEventContractDailyCap) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetFCMEventContractDailyCap) {
 	const Result<GetFCMEventContractDailyCapResponse> result =
 		client.get_fcm_event_contract_daily_cap(GetFcmEventContractDailyCapParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/fcm/subtraders/event_contract_daily_cap");
+	EXPECT_EQ(route(), "/fcm/subtraders/event_contract_daily_cap");
 }
 
-TEST(OperationRoutes, UpdateFCMEventContractDailyCap) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, UpdateFCMEventContractDailyCap) {
 	const Result<void> result =
 		client.update_fcm_event_contract_daily_cap(UpdateFCMEventContractDailyCapRequest{});
 	ASSERT_FALSE(result.has_value());
@@ -1382,10 +997,7 @@ TEST(OperationRoutes, UpdateFCMEventContractDailyCap) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, DeleteFCMEventContractDailyCap) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, DeleteFCMEventContractDailyCap) {
 	const Result<void> result =
 		client.delete_fcm_event_contract_daily_cap(DeleteFcmEventContractDailyCapParams{});
 	ASSERT_FALSE(result.has_value());
@@ -1393,10 +1005,7 @@ TEST(OperationRoutes, DeleteFCMEventContractDailyCap) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetFCMSubtraderBlockedCategories) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetFCMSubtraderBlockedCategories) {
 	const Result<std::vector<std::string>> result =
 		client.get_fcm_subtrader_blocked_categories(GetFcmSubtraderBlockedCategoriesParams{});
 	ASSERT_FALSE(result.has_value());
@@ -1404,10 +1013,7 @@ TEST(OperationRoutes, GetFCMSubtraderBlockedCategories) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, UpdateFCMSubtraderBlockedCategories) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, UpdateFCMSubtraderBlockedCategories) {
 	const Result<std::vector<std::string>> result = client.update_fcm_subtrader_blocked_categories(
 		UpdateFCMSubtraderBlockedCategoriesRequest{});
 	ASSERT_FALSE(result.has_value());
@@ -1415,42 +1021,30 @@ TEST(OperationRoutes, UpdateFCMSubtraderBlockedCategories) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetTargetBalanceAllocation) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetTargetBalanceAllocation) {
 	const Result<GetTargetBalanceAllocationResponse> result =
 		client.get_target_balance_allocation();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/portfolio/target_balance_allocation");
+	EXPECT_EQ(route(), "/portfolio/target_balance_allocation");
 }
 
-TEST(OperationRoutes, SetTargetBalanceAllocation) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, SetTargetBalanceAllocation) {
 	const Result<void> result =
 		client.set_target_balance_allocation(SetTargetBalanceAllocationRequest{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::POST);
-	EXPECT_EQ(route(transport->target), "/portfolio/target_balance_allocation");
+	EXPECT_EQ(route(), "/portfolio/target_balance_allocation");
 }
 
-TEST(OperationRoutes, GetFCMPositions) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetFCMPositions) {
 	const Result<GetPositionsResponse> result = client.get_fcm_positions(GetFcmPositionsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/fcm/positions");
+	EXPECT_EQ(route(), "/fcm/positions");
 }
 
-TEST(OperationRoutes, CreateFCMPositionTransfer) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, CreateFCMPositionTransfer) {
 	const Result<std::string> result =
 		client.create_fcm_position_transfer(CreateFCMPositionTransferRequest{});
 	ASSERT_FALSE(result.has_value());
@@ -1458,20 +1052,14 @@ TEST(OperationRoutes, CreateFCMPositionTransfer) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetHistoricalCutoff) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetHistoricalCutoff) {
 	const Result<GetHistoricalCutoffResponse> result = client.get_historical_cutoff();
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/historical/cutoff");
+	EXPECT_EQ(route(), "/historical/cutoff");
 }
 
-TEST(OperationRoutes, GetMarketCandlesticksHistorical) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetMarketCandlesticksHistorical) {
 	const Result<GetMarketCandlesticksHistoricalResponse> result =
 		client.get_market_candlesticks_historical("p0", GetMarketCandlesticksHistoricalParams{});
 	ASSERT_FALSE(result.has_value());
@@ -1479,66 +1067,48 @@ TEST(OperationRoutes, GetMarketCandlesticksHistorical) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
-TEST(OperationRoutes, GetFillsHistorical) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetFillsHistorical) {
 	const Result<GetFillsResponse> result = client.get_fills_historical(GetFillsHistoricalParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/historical/fills");
+	EXPECT_EQ(route(), "/historical/fills");
 }
 
-TEST(OperationRoutes, GetHistoricalOrders) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetHistoricalOrders) {
 	const Result<GetOrdersResponse> result =
 		client.get_historical_orders(GetHistoricalOrdersParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/historical/orders");
+	EXPECT_EQ(route(), "/historical/orders");
 }
 
-TEST(OperationRoutes, GetHistoricalPositions) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetHistoricalPositions) {
 	const Result<GetPositionsResponse> result =
 		client.get_historical_positions(GetHistoricalPositionsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/historical/positions");
+	EXPECT_EQ(route(), "/historical/positions");
 }
 
-TEST(OperationRoutes, GetTradesHistorical) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetTradesHistorical) {
 	const Result<GetTradesResponse> result =
 		client.get_trades_historical(GetTradesHistoricalParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/historical/trades");
+	EXPECT_EQ(route(), "/historical/trades");
 }
 
-TEST(OperationRoutes, GetHistoricalMarkets) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetHistoricalMarkets) {
 	const Result<GetMarketsResponse> result =
 		client.get_historical_markets(GetHistoricalMarketsParams{});
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/historical/markets");
+	EXPECT_EQ(route(), "/historical/markets");
 }
 
-TEST(OperationRoutes, GetHistoricalMarket) {
-	const std::shared_ptr<kalshi::test::RecordingTransport> transport =
-		std::make_shared<kalshi::test::RecordingTransport>();
-	kalshi::KalshiClient client(transport);
+TEST_F(OperationRoutes, GetHistoricalMarket) {
 	const Result<Market> result = client.get_historical_market("p0");
 	EXPECT_TRUE(result.has_value());
 	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
-	EXPECT_EQ(route(transport->target), "/historical/markets/p0");
+	EXPECT_EQ(route(), "/historical/markets/p0");
 }

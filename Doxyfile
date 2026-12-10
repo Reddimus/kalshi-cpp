@@ -9,7 +9,6 @@ OUTPUT_DIRECTORY       = build-docs
 INPUT                  = README.md \
                          docs/operations.md \
                          docs/channels.md \
-                         docs/api-coverage.md \
                          docs/research.md \
                          CHANGELOG.md \
                          CONTRIBUTING.md \

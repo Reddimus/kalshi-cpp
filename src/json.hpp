@@ -71,11 +71,10 @@ inline void parse_enum_string(Enum& value, Parser&& parser, auto&& ctx, auto&& i
 
 template <>
 struct glz::meta<kalshi::RawJson> {
-	static constexpr auto read = [](kalshi::RawJson& value,
-									const glz::raw_json_view& raw) { // auto-ok
+	static constexpr auto read = [](kalshi::RawJson& value, const glz::raw_json_view& raw) {
 		value.text = raw.str;
 	};
-	static constexpr auto write = [](const kalshi::RawJson& value) { // auto-ok
+	static constexpr auto write = [](const kalshi::RawJson& value) {
 		return glz::raw_json_view{value.text.empty() ? std::string_view{"null"}
 													 : std::string_view{value.text}};
 	};
