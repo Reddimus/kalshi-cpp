@@ -87,7 +87,8 @@ struct ParsedUpdated {
 	bool has_match_ids{false};
 };
 
-/// Reads the lists in an update_subscription `ok` reply with presence flags.
+/// Reads the lists in an update_subscription `ok` reply with presence flags,
+/// dropping empty and repeated entries.
 [[nodiscard]] ParsedUpdated parse_updated_fields(const std::string& msg);
 
 /// Reads the lists in an update_subscription `ok` reply. A reply without a

@@ -1461,12 +1461,17 @@ TEST(WsSubscriptions, ReplayedAndOutOfOrderSeqsDoNotGapOrPoisonLastSeq) {
 	EXPECT_FALSE(registry.on_data(s1, true).error.has_value());
 	EXPECT_FALSE(registry.on_data(s2, true).error.has_value());
 
+	// Neither is delivered: a replay repeats a message, and an older one would be
+	// applied out of seq order. Only the older one is reported.
 	const Reaction dup = registry.on_data(s2_replay, true);
+	EXPECT_TRUE(dup.drop_data);
 	EXPECT_FALSE(dup.error.has_value());
 	EXPECT_TRUE(dup.frames.empty());
 
 	const Reaction older = registry.on_data(s1_old, true);
-	EXPECT_FALSE(older.error.has_value());
+	EXPECT_TRUE(older.drop_data);
+	ASSERT_TRUE(older.error.has_value());
+	EXPECT_EQ(older.error->seq, 1);
 	EXPECT_TRUE(older.frames.empty());
 
 	// last_seq stayed at 2, so seq 3 is consecutive with no spurious gap.
@@ -1680,6 +1685,7 @@ TEST(WsSubscriptions, ReplayedFrameAtMaxSequenceDoesNotReportGap) {
 	EXPECT_FALSE(registry.on_data(at_max, true).error.has_value());
 
 	const Reaction dup_data = registry.on_data(replay, true);
+	EXPECT_TRUE(dup_data.drop_data);
 	EXPECT_FALSE(dup_data.error.has_value());
 	EXPECT_TRUE(dup_data.frames.empty());
 
@@ -2163,4 +2169,268 @@ TEST(WsSubscriptions, PreConnectListQueryRunsAfterConfirmationAndUnsentDeleteLea
 								  false, ticker_frames));
 	ASSERT_TRUE(ticker_reg.update(
 		ticker, {.market_id = "uuid-1", .action = UpdateAction::AddMarkets}, false, ticker_frames));
+}
+
+TEST(WsSubscriptions, IdlessConfirmationActivatesThePendingSubscribeOnItsChannel) {
+	// A confirmation's `id` is optional, and a channel has one subscription here.
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription ticker =
+		registry.subscribe(Channel::Ticker, {.market_ticker = "BTC"}, true, frames).value();
+	ASSERT_TRUE(registry.subscribe(Channel::Trade, {}, true, frames));
+
+	const Reaction confirmed = registry.on_subscribed({std::nullopt, "ticker", 7});
+	EXPECT_TRUE(confirmed.frames.empty());
+	EXPECT_FALSE(confirmed.error.has_value());
+	ASSERT_TRUE(confirmed.message.has_value());
+	EXPECT_EQ(std::get<kalshi::ws::Subscribed>(*confirmed.message).subscription, ticker);
+	kalshi::ws::Update<kalshi::ws::Ticker> update;
+	update.sid = 7;
+	kalshi::WsMessage data = update;
+	EXPECT_FALSE(registry.on_data(data, true).drop_data);
+
+	// The reply with the id comes too late to change anything.
+	const Reaction late = registry.on_subscribed({2, "ticker", 7});
+	EXPECT_TRUE(late.frames.empty());
+	EXPECT_FALSE(late.message.has_value());
+
+	// With nothing pending on its channel, the server's subscription is ended.
+	const Reaction stray = registry.on_subscribed({std::nullopt, "fill", 9});
+	ASSERT_EQ(stray.frames.size(), 1U);
+	EXPECT_NE(stray.frames[0].find(R"("sids":[9])"), std::string::npos) << stray.frames[0];
+}
+
+TEST(WsSubscriptions, OptionsOfOtherChannelsAreRejected) {
+	// Kalshi accepts these on other channels and ignores them.
+	struct Case {
+		Channel channel;
+		kalshi::ws::SubscribeParams params;
+	};
+	const std::vector<Case> rejected{
+		{Channel::Ticker, {.market_ticker = "A", .use_yes_price = true}},
+		{Channel::Ticker,
+		 {.market_ticker = "A", .update_interval_ms = kalshi::ws::UpdateIntervalMs::V100}},
+		{Channel::Communications, {.update_interval_ms = kalshi::ws::UpdateIntervalMs::V0}},
+		{Channel::Ticker, {.market_ticker = "A", .user_filter = kalshi::ws::UserFilter::Self}},
+		{Channel::Trade, {.shard_factor = 4, .shard_key = 1}},
+		{Channel::Ticker, {.market_ticker = "A", .index_ids = {"BRTI"}}},
+		{Channel::PythValue, {.index_ids = {"BRTI"}}},
+		{Channel::CfbenchmarksValue, {.underlying_tickers = {"Metal.XAU/USD"}}},
+		{Channel::OrderbookDelta, {.market_ticker = "A", .send_initial_snapshot = true}},
+	};
+	for (const Case& item : rejected) {
+		SubscriptionRegistry registry;
+		std::vector<std::string> frames;
+		const kalshi::Result<kalshi::ws::Subscription> result =
+			registry.subscribe(item.channel, item.params, true, frames);
+		ASSERT_FALSE(result.has_value()) << kalshi::ws::to_string(item.channel);
+		EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+		EXPECT_TRUE(frames.empty());
+	}
+
+	const std::vector<Case> accepted{
+		{Channel::OrderbookDelta,
+		 {.market_ticker = "A",
+		  .use_yes_price = true,
+		  .update_interval_ms = kalshi::ws::UpdateIntervalMs::V100}},
+		{Channel::Communications,
+		 {.user_filter = kalshi::ws::UserFilter::Self, .shard_factor = 4, .shard_key = 3}},
+		{Channel::CfbenchmarksValue5hz, {.index_ids = {"BRTI"}}},
+		{Channel::PythValue, {.underlying_tickers = {"Metal.XAU/USD"}}},
+		{Channel::Ticker, {.market_ticker = "A", .send_initial_snapshot = true}},
+	};
+	for (const Case& item : accepted) {
+		SubscriptionRegistry registry;
+		std::vector<std::string> frames;
+		EXPECT_TRUE(registry.subscribe(item.channel, item.params, true, frames).has_value())
+			<< kalshi::ws::to_string(item.channel);
+	}
+
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription book =
+		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
+	registry.on_subscribed({2, "orderbook_delta", 3});
+	EXPECT_FALSE(registry
+					 .update(book,
+							 {.market_ticker = "B",
+							  .send_initial_snapshot = true,
+							  .action = kalshi::ws::UpdateAction::AddMarkets},
+							 true, frames)
+					 .has_value());
+}
+
+TEST(WsSubscriptions, ReplyListsKeepEachEntryOnce) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription ticker =
+		registry.subscribe(Channel::Ticker, {.market_ticker = "A"}, true, frames).value();
+	registry.on_subscribed({2, "ticker", 4});
+	ASSERT_TRUE(registry.update(
+		ticker, {.market_tickers = {"B"}, .action = kalshi::ws::UpdateAction::AddMarkets}, true,
+		frames));
+	const Reaction ok =
+		registry.on_ok({3, 4, std::nullopt, R"({"market_tickers":["A","","B","A"]})"});
+	ASSERT_TRUE(ok.message.has_value());
+	EXPECT_EQ(std::get<kalshi::ws::Updated>(*ok.message).market_tickers,
+			  (std::vector<std::string>{"A", "B"}));
+
+	const kalshi::ws::Subscription indices =
+		registry.subscribe(Channel::CfbenchmarksValue, {.index_ids = {"BRTI"}}, true, frames)
+			.value();
+	registry.on_subscribed({5, "cfbenchmarks_value", 6});
+	ASSERT_TRUE(registry.update(
+		indices, {.action = kalshi::ws::UpdateAction::SubscribeIndices, .index_ids = {"ETH"}}, true,
+		frames));
+	registry.on_ok({6, 6, std::nullopt, R"({"index_ids":["","BRTI","BRTI","ETH"]})"});
+
+	frames.clear();
+	registry.on_connected(frames);
+	ASSERT_EQ(frames.size(), 2U);
+	EXPECT_NE(frames[0].find(R"("market_tickers":["A","B"]})"), std::string::npos) << frames[0];
+	EXPECT_NE(frames[1].find(R"("index_ids":["BRTI","ETH"]})"), std::string::npos) << frames[1];
+}
+
+TEST(WsSubscriptions, AReplyNamingAnotherSubscriptionChangesNeither) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription a =
+		registry.subscribe(Channel::Ticker, {.market_ticker = "KXA"}, true, frames).value();
+	registry.on_subscribed({2, "ticker", 5});
+	ASSERT_TRUE(
+		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "KXB"}, true, frames));
+	registry.on_subscribed({4, "orderbook_delta", 9});
+	kalshi::WsMessage b10 = delta(9, 10);
+	ASSERT_FALSE(registry.on_data(b10, true).error.has_value());
+
+	ASSERT_TRUE(registry.update(
+		a, {.market_ticker = "KXC", .action = kalshi::ws::UpdateAction::AddMarkets}, true, frames));
+	const std::int64_t add = id_of(frames.back());
+	// It answers A's update but names B's sid, seq, and markets.
+	const Reaction crossed =
+		registry.on_ok({add, 9, 50, R"({"market_tickers":["KXB","KXZZ"]})"}, true);
+	EXPECT_FALSE(crossed.message.has_value());
+	EXPECT_FALSE(crossed.gap.has_value());
+	EXPECT_TRUE(crossed.frames.empty());
+	ASSERT_TRUE(crossed.error.has_value());
+	EXPECT_EQ(crossed.error->subscription, a);
+
+	ASSERT_TRUE(registry.update(
+		a, {.market_ticker = "KXD", .action = kalshi::ws::UpdateAction::AddMarkets}, true, frames));
+	const Reaction crossed_error =
+		registry.on_error({id_of(frames.back()), 9, 70, 2, "Params required"}, true);
+	EXPECT_FALSE(crossed_error.gap.has_value());
+	EXPECT_TRUE(crossed_error.frames.empty());
+
+	// B's sequence never moved, and A's update still waits for its own reply.
+	kalshi::WsMessage b11 = delta(9, 11);
+	EXPECT_FALSE(registry.on_data(b11, true).error.has_value());
+	const Reaction real =
+		registry.on_ok({add, 5, std::nullopt, R"({"market_tickers":["KXA","KXC"]})"});
+	ASSERT_TRUE(real.message.has_value());
+	frames.clear();
+	registry.on_connected(frames);
+	ASSERT_EQ(frames.size(), 2U);
+	EXPECT_NE(frames[0].find(R"("market_tickers":["KXA","KXC"]})"), std::string::npos) << frames[0];
+	EXPECT_NE(frames[1].find(R"("market_ticker":"KXB")"), std::string::npos) << frames[1];
+}
+
+TEST(WsSubscriptions, AReplyWithAnUnownedSidStillAnswersItsCommand) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription a =
+		registry.subscribe(Channel::Ticker, {.market_ticker = "KXA"}, true, frames).value();
+	registry.on_subscribed({2, "ticker", 5});
+	ASSERT_TRUE(registry.update(
+		a, {.market_ticker = "KXC", .action = kalshi::ws::UpdateAction::AddMarkets}, true, frames));
+	const Reaction ok = registry.on_ok(
+		{id_of(frames.back()), 99, std::nullopt, R"({"market_tickers":["KXA","KXC"]})"});
+	EXPECT_FALSE(ok.error.has_value());
+	ASSERT_TRUE(ok.message.has_value());
+	EXPECT_EQ(std::get<kalshi::ws::Updated>(*ok.message).market_tickers,
+			  (std::vector<std::string>{"KXA", "KXC"}));
+}
+
+TEST(WsSubscriptions, AGapAtAnUpdateReplyResyncsTheMarketsItConfirmed) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription book =
+		registry.subscribe(Channel::OrderbookDelta, {.market_tickers = {"A", "B"}}, true, frames)
+			.value();
+	registry.on_subscribed({2, "orderbook_delta", 3});
+	kalshi::WsMessage first = delta(3, 1);
+	ASSERT_FALSE(registry.on_data(first, true).error.has_value());
+
+	ASSERT_TRUE(registry.update(
+		book, {.market_ticker = "B", .action = kalshi::ws::UpdateAction::DeleteMarkets}, true,
+		frames));
+	const Reaction deleted =
+		registry.on_ok({id_of(frames.back()), 3, 5, R"({"market_tickers":["A"]})"}, true);
+	ASSERT_TRUE(deleted.error.has_value());
+	ASSERT_EQ(deleted.frames.size(), 1U);
+	EXPECT_NE(deleted.frames[0].find(R"("market_tickers":["A"],"action":"get_snapshot")"),
+			  std::string::npos)
+		<< deleted.frames[0];
+
+	ASSERT_TRUE(registry.update(
+		book, {.market_ticker = "C", .action = kalshi::ws::UpdateAction::AddMarkets}, true,
+		frames));
+	const Reaction added = registry.on_ok(
+		{id_of(frames.back()), std::nullopt, 8, R"({"market_tickers":["A","C"]})"}, true);
+	ASSERT_EQ(added.frames.size(), 1U);
+	EXPECT_NE(added.frames[0].find(R"("market_tickers":["A","C"],"action":"get_snapshot")"),
+			  std::string::npos)
+		<< added.frames[0];
+}
+
+TEST(WsSubscriptions, ASidlessReplysSeqBelongsToTheSubscriptionItAnswers) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription book =
+		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
+	registry.on_subscribed({2, "orderbook_delta", 3});
+	kalshi::WsMessage first = delta(3, 1);
+	ASSERT_FALSE(registry.on_data(first, true).error.has_value());
+
+	ASSERT_TRUE(registry.update(
+		book, {.market_ticker = "B", .action = kalshi::ws::UpdateAction::AddMarkets}, true,
+		frames));
+	frames.clear();
+	const Reaction ok = registry.on_ok({3, std::nullopt, 5}, true);
+	ASSERT_TRUE(ok.message.has_value());
+	ASSERT_TRUE(ok.error.has_value()); // seq 2 to 4 were missed
+	EXPECT_EQ(ok.error->subscription, book);
+	EXPECT_EQ(ok.frames.size(), 1U); // the snapshot request
+
+	ASSERT_TRUE(registry.update(
+		book, {.market_ticker = "B", .action = kalshi::ws::UpdateAction::DeleteMarkets}, true,
+		frames));
+	const Reaction rejected = registry.on_error({id_of(frames.back()), std::nullopt, 8, 2, ""});
+	ASSERT_TRUE(rejected.gap.has_value()); // seq 6 and 7 were missed
+	EXPECT_EQ(rejected.gap->subscription, book);
+}
+
+TEST(WsSubscriptions, DataCompletesOnlyItsOwnSubscriptionsRequests) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription book =
+		registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames).value();
+	registry.on_subscribed({2, "orderbook_delta", 3});
+	ASSERT_TRUE(registry.subscribe(Channel::Ticker, {.market_ticker = "T"}, true, frames));
+	registry.on_subscribed({4, "ticker", 5});
+	ASSERT_TRUE(registry.update(
+		book, {.market_ticker = "A", .action = kalshi::ws::UpdateAction::GetSnapshot}, true,
+		frames));
+	const std::int64_t snapshot = id_of(frames.back());
+
+	kalshi::ws::Update<kalshi::ws::Ticker> stray;
+	stray.sid = 5;
+	stray.id = snapshot;
+	kalshi::WsMessage data = stray;
+	ASSERT_FALSE(registry.on_data(data, true).drop_data);
+
+	// The request is still in flight, so its error names the orderbook.
+	const Reaction error = registry.on_error({snapshot, std::nullopt, std::nullopt, 1, "x"});
+	ASSERT_TRUE(error.error.has_value());
+	EXPECT_EQ(error.error->subscription, book);
 }

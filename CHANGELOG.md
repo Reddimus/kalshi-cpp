@@ -6,6 +6,28 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `subscribe` rejects options the spec gives only to another channel, such as `use_yes_price`
+  on `Ticker` or `shard_factor` on `Trade`, and `update` rejects `send_initial_snapshot` off
+  `Ticker`. Kalshi accepts them there and ignores them.
+- A sequenced data message whose `seq` is not past the subscription's last one is dropped
+  instead of delivered; an older one is also reported through `on_error`.
+
+### Fixed
+
+- Confirm a subscription when Kalshi's `subscribed` reply leaves out the optional `id`. The
+  client unsubscribed it instead and never reported it confirmed.
+- Treat a frame with two different `type` keys as malformed. A trade could reach `on_message`
+  as a ticker with empty prices.
+- Keep an `ok` or `error` reply whose `sid` names another subscription than the one its command
+  belongs to from moving that subscription's sequence or replacing the other's markets. An `ok`
+  like that is reported, and the command waits for its real reply.
+- Check the `seq` of a reply without a `sid` against the subscription whose command it answers.
+- Drop empty and repeated entries from the lists in `update_subscription` replies, which the
+  client would otherwise send again when it resubscribes.
+- Complete a `get_snapshot` request only on its own subscription's snapshot.
+
 ## [0.12.1] - 2026-12-03
 
 ### Changed

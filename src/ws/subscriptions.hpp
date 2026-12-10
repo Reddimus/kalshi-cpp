@@ -39,10 +39,10 @@ enum class MarketSelector : std::uint8_t { None, Tickers, Ids };
 class SubscriptionRegistry {
 public:
 	/// Adds a subscription, rejecting invalid intervals or user filters,
-	/// duplicate handles on the same channel, market IDs outside the ticker
-	/// channel, more than one market selector, empty tickers or IDs, and shard
-	/// parameters outside the spec's bounds. Frames to send are appended only
-	/// when connected.
+	/// options the spec gives only to other channels, duplicate handles on the
+	/// same channel, market IDs outside the ticker channel, more than one market
+	/// selector, empty tickers or IDs, and shard parameters outside the spec's
+	/// bounds. Frames to send are appended only when connected.
 	Result<ws::Subscription> subscribe(ws::Channel channel, ws::SubscribeParams params,
 									   bool connected, std::vector<std::string>& frames);
 	Result<void> unsubscribe(ws::Subscription subscription, std::vector<std::string>& frames);
@@ -73,22 +73,28 @@ public:
 	std::vector<ws::Subscription> on_disconnected();
 	void clear();
 
-	/// Activates the subscription the confirmation answers. A confirmation of
-	/// another channel than the one subscribed fails that subscription and ends
-	/// the server's, as does a confirmation nothing here is waiting for.
+	/// Activates the subscription the confirmation answers: by `id`, or without
+	/// one, the subscribe pending on its channel. A confirmation of another
+	/// channel than the one subscribed fails that subscription and ends the
+	/// server's, as does a confirmation nothing here is waiting for.
 	Reaction on_subscribed(const SubscribedFrame& frame);
 	Reaction on_unsubscribed(const UnsubscribedFrame& frame);
 	/// `ok` and `error` frames on sequenced channels share the data's `seq`,
-	/// so they are checked for gaps like data. An `error` frame's or malformed
-	/// `list_subscriptions` reply's gap goes in Reaction::gap.
+	/// so they are checked for gaps like data, in the stream of the `sid` they
+	/// name or else of the subscription whose command they answer. One whose
+	/// `sid` belongs to another subscription than its command's moves no
+	/// sequence, and an `ok` like it is reported and answers nothing. An `error` frame's or
+	/// malformed `list_subscriptions` reply's gap goes in Reaction::gap.
 	Reaction on_ok(const OkFrame& frame, bool resync = false);
 	Reaction on_error(const ErrorFrame& frame, bool resync = false);
 	/// Fills in Update::subscription and reports sequence gaps, snapshots
 	/// included. On an orderbook_delta gap, `resync` requests fresh snapshots.
-	/// A reply carrying a command ID, such as a get_snapshot snapshot, completes it.
+	/// A reply carrying the ID of its subscription's command, such as a get_snapshot
+	/// snapshot, completes it.
 	/// Sets Reaction::drop_data when `sid` does not belong to a live subscription,
-	/// and also reports an error when it belongs to one of another channel. A
-	/// dropped message leaves the subscription's sequence alone.
+	/// or `seq` is not past the subscription's last one, and also reports an error
+	/// when `sid` belongs to a subscription of another channel or `seq` is older
+	/// than the last. A dropped message leaves the subscription's sequence alone.
 	Reaction on_data(WsMessage& message, bool resync);
 	/// Reports a malformed frame, attaching it to the subscription when `sid`
 	/// is live and requesting an orderbook snapshot resync when `resync` is set.
@@ -145,6 +151,10 @@ private:
 	std::optional<InFlight> take(std::optional<std::int64_t> command);
 	std::optional<InFlight> take_if(std::optional<std::int64_t> command, Kind expected);
 	Entry* find_by_sid(std::int64_t sid);
+	/// The confirmed sid, if any.
+	static std::optional<std::int64_t> sid_of(const Entry* entry);
+	/// The live subscription other than `entry` that owns `sid`, if any.
+	const Entry* owner_besides(const Entry* entry, std::optional<std::int64_t> sid);
 	/// Records `seq` for the subscription and reports a gap, appending the
 	/// snapshot request an orderbook resync needs.
 	std::optional<WsError> check_seq(Entry& entry, std::int64_t sid, std::int64_t seq, bool resync,

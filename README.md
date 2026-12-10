@@ -160,8 +160,9 @@ kalshi::Result<void> connected = ws.connect();
 - On dropped connections, `WebSocketClient` reconnects, resubscribes, and keeps
   existing `ws::Subscription` handles valid.
 - Sequence gaps on sequenced channels invoke `on_error` and request fresh
-  snapshots on `orderbook_delta`. See [docs/channels.md](docs/channels.md) for
-  each channel's message types.
+  snapshots on `orderbook_delta`. A data message whose `seq` is not past the
+  last one is dropped, and an older one is also reported. See
+  [docs/channels.md](docs/channels.md) for each channel's message types.
 - libwebsockets 4.3, which Ubuntu 24.04's `libwebsockets-dev` provides, leaks
   one file descriptor per `connect()` call once that session ends, whether by
   `disconnect()`, a failed connect, or destroying the client. Automatic

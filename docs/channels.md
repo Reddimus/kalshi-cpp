@@ -26,6 +26,10 @@ reconnect. Updates the old connection had not confirmed are sent again, one
 command each, once the new subscription is confirmed; a rejected one is
 reported and leaves the subscription in place. Snapshot requests are not.
 Set `update_interval_ms` to `V0`, `V100`, or `V1000`, or omit it for zero milliseconds.
+Options the spec gives one channel are rejected on others, where Kalshi ignores
+them: `use_yes_price` and `update_interval_ms` (`OrderbookDelta`), `user_filter`
+and sharding (`Communications`), `index_ids` (the CF Benchmarks channels),
+`underlying_tickers` (`PythValue`), and `send_initial_snapshot` (`Ticker`).
 
 | Channel | `ws::Channel` | Messages |
 | --- | --- | --- |

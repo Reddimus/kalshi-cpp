@@ -15,6 +15,8 @@ namespace kalshi::detail {
 
 namespace {
 
+constexpr std::int64_t kMaxSeq = std::numeric_limits<std::int64_t>::max();
+
 template <typename T>
 struct IsUpdate : std::false_type {};
 
@@ -236,6 +238,10 @@ Result<void> check_action(ws::Channel channel, const ws::UpdateSubscriptionParam
 		return std::unexpected(invalid_request(action + " is not available on the " +
 											   std::string{ws::to_string(channel)} + " channel"));
 	}
+	if (params.send_initial_snapshot && channel != ws::Channel::Ticker) {
+		return std::unexpected(
+			invalid_request("send_initial_snapshot works only on the ticker channel"));
+	}
 	if (list != nullptr && list->empty()) {
 		return std::unexpected(invalid_request(action + " requires " + std::string{list_name}));
 	}
@@ -251,6 +257,36 @@ Result<void> check_action(ws::Channel channel, const ws::UpdateSubscriptionParam
 			action + " requires market_ticker, market_tickers, market_id, or market_ids"));
 	}
 	return {};
+}
+
+/// Rejects options the spec gives only to other channels. Kalshi accepts them
+/// there and ignores them, so they would do nothing.
+Result<void> check_channel_options(ws::Channel channel, const ws::SubscribeParams& params) {
+	std::string_view option;
+	std::string_view owner;
+	if ((params.use_yes_price || params.update_interval_ms) &&
+		channel != ws::Channel::OrderbookDelta) {
+		option = params.use_yes_price ? "use_yes_price" : "update_interval_ms";
+		owner = "orderbook_delta channel";
+	} else if ((params.user_filter || params.shard_factor || params.shard_key) &&
+			   channel != ws::Channel::Communications) {
+		option = params.user_filter ? "user_filter" : "shard_factor and shard_key";
+		owner = "communications channel";
+	} else if (!params.index_ids.empty() && !cfbenchmarks(channel)) {
+		option = "index_ids";
+		owner = "cfbenchmarks_value channels";
+	} else if (!params.underlying_tickers.empty() && channel != ws::Channel::PythValue) {
+		option = "underlying_tickers";
+		owner = "pyth_value channel";
+	} else if (params.send_initial_snapshot && channel != ws::Channel::Ticker) {
+		option = "send_initial_snapshot";
+		owner = "ticker channel";
+	}
+	if (option.empty()) {
+		return {};
+	}
+	return std::unexpected(invalid_request("SubscribeParams." + std::string{option} +
+										   " works only on the " + std::string{owner}));
 }
 
 /// The bounds behind the spec's error codes 19 to 22.
@@ -284,6 +320,9 @@ Result<ws::Subscription> SubscriptionRegistry::subscribe(ws::Channel channel,
 	if (ws::to_string(channel).empty()) {
 		return std::unexpected(
 			Error{ErrorCode::InvalidRequest, "A known channel is required", 0, {}});
+	}
+	if (Result<void> options = check_channel_options(channel, params); !options) {
+		return std::unexpected(std::move(options.error()));
 	}
 	if (params.update_interval_ms && ws::to_string(*params.update_interval_ms).empty()) {
 		return std::unexpected(Error{ErrorCode::InvalidRequest,
@@ -521,7 +560,23 @@ void SubscriptionRegistry::clear() {
 
 Reaction SubscriptionRegistry::on_subscribed(const SubscribedFrame& frame) {
 	Reaction reaction;
-	const std::optional<InFlight> command = take_if(frame.id, Kind::Subscribe);
+	std::optional<InFlight> command = take_if(frame.id, Kind::Subscribe);
+	if (!command && !frame.id) {
+		// The spec makes `id` optional, and a channel has one subscription here.
+		const ws::Channel channel = parse_ws_channel(frame.channel);
+		const std::map<std::int64_t, InFlight>::iterator pending =
+			std::find_if(commands_.begin(), commands_.end(),
+						 [this, channel](const std::pair<const std::int64_t, InFlight>& item) {
+							 const Entry* owner = item.second.kind == Kind::Subscribe
+													  ? find(item.second.subscription)
+													  : nullptr;
+							 return owner != nullptr && owner->handle.channel == channel;
+						 });
+		if (pending != commands_.end()) {
+			command = std::move(pending->second);
+			commands_.erase(pending);
+		}
+	}
 	Entry* entry = command ? find(command->subscription) : nullptr;
 	if (entry == nullptr) {
 		// A replayed confirmation for a live subscription must not unsubscribe it.
@@ -609,17 +664,41 @@ Reaction SubscriptionRegistry::on_unsubscribed(const UnsubscribedFrame& frame) {
 
 Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 	Reaction reaction;
-	reaction.error = check_frame_seq(frame.sid, frame.seq, resync, reaction.frames);
 	// Only list_subscriptions and update_subscription are answered with `ok`;
 	// a subscribe or unsubscribe with the same id still waits for its reply.
-	std::optional<InFlight> command = take_if(frame.id, Kind::List);
-	if (!command) {
-		command = take_if(frame.id, Kind::Update);
-	}
-	if (!command) {
+	const std::map<std::int64_t, InFlight>::iterator found =
+		frame.id ? commands_.find(*frame.id) : commands_.end();
+	const bool answers = found != commands_.end() &&
+						 (found->second.kind == Kind::List || found->second.kind == Kind::Update);
+	Entry* entry =
+		answers && found->second.kind == Kind::Update ? find(found->second.subscription) : nullptr;
+	if (const Entry* other = owner_besides(entry, frame.sid)) {
+		// A reply naming another subscription than its command's contradicts
+		// itself, so neither its seq nor its lists are used, and the command waits.
+		reaction.error =
+			WsError{0,
+					"Server answered command " + std::to_string(found->first) +
+						" of subscription " + std::to_string(entry->handle.id) +
+						" with the sid of subscription " + std::to_string(other->handle.id),
+					frame.id,
+					frame.sid,
+					frame.seq,
+					entry->handle,
+					frame.sending_ts_ms};
 		return reaction;
 	}
-	if (command->kind == Kind::List) {
+	// A reply's seq is in the stream of the sid it names, or else of the
+	// subscription whose command it answers. An update reply is checked after its
+	// lists are stored, so a resync asks for the markets the reply confirmed.
+	const std::optional<std::int64_t> sid = frame.sid ? frame.sid : sid_of(entry);
+	if (!answers) {
+		reaction.error = check_frame_seq(sid, frame.seq, resync, reaction.frames);
+		return reaction;
+	}
+	const InFlight command = std::move(found->second);
+	commands_.erase(found);
+	if (command.kind == Kind::List) {
+		reaction.error = check_frame_seq(sid, frame.seq, resync, reaction.frames);
 		std::optional<std::vector<ws::ListedSubscription>> list =
 			parse_subscription_list(frame.msg);
 		if (!list) {
@@ -634,24 +713,24 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 									 frame.sending_ts_ms};
 			return reaction;
 		}
-		// take_if() found the command, so the reply carried its id.
+		// The command was found, so the reply carried its id.
 		reaction.message =
 			ws::SubscriptionList{frame.id.value_or(0), std::move(*list), frame.sending_ts_ms};
 		return reaction;
 	}
-	Entry* entry = command->kind == Kind::Update ? find(command->subscription) : nullptr;
 	if (entry == nullptr) {
+		reaction.error = check_frame_seq(sid, frame.seq, resync, reaction.frames);
 		return reaction;
 	}
 	ParsedUpdated parsed = parse_updated_fields(frame.msg);
 	ws::Updated& updated = parsed.updated;
 	updated.subscription = entry->handle;
 	updated.sending_ts_ms = frame.sending_ts_ms;
-	if (command->update) {
+	if (command.update) {
 		// Reconcile confirmed lists from the reply whenever the server included
 		// them (even when empty, e.g. after server-pruned determined markets);
 		// fall back to local merge only when omitted (e.g. skip_ticker_ack).
-		const ws::UpdateSubscriptionParams& upd = *command->update;
+		const ws::UpdateSubscriptionParams& upd = *command.update;
 		if (entry->selector == MarketSelector::Tickers && parsed.has_market_tickers) {
 			entry->params.market_ticker.reset();
 			entry->params.market_tickers = updated.market_tickers;
@@ -682,9 +761,10 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 	entry->filtered = entry->filtered || has_markets(entry->params);
 	// Restoring matches after a confirmation is not an update the caller asked
 	// for, just as markets restored by a subscribe are not.
-	if (!command->replay) {
+	if (!command.replay) {
 		reaction.message = std::move(updated);
 	}
+	reaction.error = check_frame_seq(sid, frame.seq, resync, reaction.frames);
 	return reaction;
 }
 
@@ -709,7 +789,11 @@ Reaction SubscriptionRegistry::on_error(const ErrorFrame& frame, bool resync) {
 		 (command && command->kind == Kind::Unsubscribe && frame.code == 7));
 	// A gap the error reveals is reported before it, but a terminated subscription
 	// no longer exists on the server so do not ask for snapshots on its dead sid.
-	reaction.gap = check_frame_seq(frame.sid, frame.seq, resync && !terminal, reaction.frames);
+	// Its seq is trusted as on_ok() trusts a reply's.
+	if (owner_besides(entry, frame.sid) == nullptr) {
+		reaction.gap = check_frame_seq(frame.sid ? frame.sid : sid_of(entry), frame.seq,
+									   resync && !terminal, reaction.frames);
+	}
 	if (entry != nullptr) {
 		error.subscription = entry->handle;
 		if (frame.code == 10 || frame.code == 25 || (command && command->kind == Kind::Subscribe)) {
@@ -750,12 +834,32 @@ Reaction SubscriptionRegistry::on_data(WsMessage& message, bool resync) {
 								update.sending_ts_ms};
 					return;
 				}
+				if (update.seq && entry->last_seq && *update.seq <= *entry->last_seq &&
+					(*update.seq == *entry->last_seq || *entry->last_seq != kMaxSeq)) {
+					// Kalshi sends a subscription's frames in seq order, so a replay
+					// repeats a delivered message and an older one is out of order.
+					reaction.drop_data = true;
+					if (*update.seq < *entry->last_seq) {
+						reaction.error = WsError{0,
+												 "Dropped a message on subscription " +
+													 std::to_string(entry->handle.id) + ": seq " +
+													 std::to_string(*update.seq) + " after seq " +
+													 std::to_string(*entry->last_seq),
+												 std::nullopt,
+												 update.sid,
+												 update.seq,
+												 entry->handle,
+												 update.sending_ts_ms};
+					}
+					return;
+				}
 				if (update.id) {
 					// Request actions such as get_snapshot get no `ok` and complete on the
 					// data frame; subscription-mutating updates still await their `ok` reply.
 					const std::map<std::int64_t, InFlight>::iterator command =
 						commands_.find(*update.id);
 					if (command != commands_.end() && command->second.kind == Kind::Update &&
+						command->second.subscription == entry->handle.id &&
 						(!command->second.update ||
 						 !changes_subscription(command->second.update->action))) {
 						commands_.erase(command);
@@ -857,6 +961,17 @@ void SubscriptionRegistry::erase(std::int64_t subscription) {
 	});
 }
 
+const SubscriptionRegistry::Entry*
+SubscriptionRegistry::owner_besides(const Entry* entry, std::optional<std::int64_t> sid) {
+	const Entry* owner = entry != nullptr && sid ? find_by_sid(*sid) : nullptr;
+	return owner == entry ? nullptr : owner;
+}
+
+std::optional<std::int64_t> SubscriptionRegistry::sid_of(const Entry* entry) {
+	return entry != nullptr && entry->sid != 0 ? std::optional<std::int64_t>{entry->sid}
+											   : std::nullopt;
+}
+
 SubscriptionRegistry::Entry* SubscriptionRegistry::find_by_sid(std::int64_t sid) {
 	const std::unordered_map<std::int64_t, std::int64_t>::const_iterator found = by_sid_.find(sid);
 	return found == by_sid_.end() ? nullptr : find(found->second);
@@ -881,7 +996,6 @@ std::optional<WsError> SubscriptionRegistry::check_seq(Entry& entry, std::int64_
 													   std::int64_t seq, bool resync,
 													   std::vector<std::string>& frames) {
 	std::optional<WsError> gap;
-	constexpr std::int64_t kMaxSeq = std::numeric_limits<std::int64_t>::max();
 	if (entry.last_seq) {
 		if (seq == *entry.last_seq) {
 			// Exact replay: nothing was missed, even at INT64_MAX.
