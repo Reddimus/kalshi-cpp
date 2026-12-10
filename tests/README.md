@@ -35,5 +35,9 @@ memory.
 Allocation suites replace `operator new` and are excluded from sanitizer and
 coverage builds.
 
+Repeat tests with `ctest --repeat until-fail:N`, which starts a process per
+test. Repeating in one process (`--gtest_repeat`) fails after a few hundred
+WebSocket sessions, because libwebsockets 4.3 leaks file descriptors.
+
 Response fixtures are synthetic and follow the Predictions OpenAPI document in
 `spec/`; none come from a real account. Add new files to `tests/CMakeLists.txt`.

@@ -15,21 +15,18 @@ The AsyncAPI document also describes `kalshi.predictions.sbe.v1`, an optional
 WebSocket subprotocol that sends updates as binary SBE messages.
 `WebSocketClient` doesn't request it, so Kalshi sends it JSON.
 
-## Authentication
-
-Each request signs `timestamp_ms + METHOD + path` with the account's key. The
-path starts at `/trade-api/v2` (REST) or `/trade-api/ws/v2` (WebSocket) and
-excludes the query string. The signature goes in `KALSHI-ACCESS-SIGNATURE`,
-next to `KALSHI-ACCESS-KEY` and `KALSHI-ACCESS-TIMESTAMP`. RSA keys sign with
-RSA-PSS and SHA-256; Ed25519 keys sign the message directly. See Kalshi's
-[API keys guide](https://docs.kalshi.com/getting_started/api_keys).
-
 ## Contract limits
 
 The upstream files contain inconsistent descriptions and incomplete constraints.
 Keep the captured copies unchanged; do not treat their examples as server guarantees.
 Client validation covers order-group limits, exit-trigger legs, and subscription identifiers.
 Handle partial batch fills according to the operation documentation.
+
+The served spec includes operations that Kalshi hides from its published docs
+until they launch: ten RFQ-batch, four event-contract exit-trigger, and three
+flight-disruption operations. Whether they work depends on the exchange and the
+account. Covering an operation's contract does not mean it has been exercised
+live.
 
 `Timestamp` uses Unix time, which excludes leap seconds. `parse_timestamp` returns
 `ParseError` for second 60 rather than moving it to a different instant.

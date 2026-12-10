@@ -11,13 +11,10 @@ Both APIs come from Kalshi's published documents, kept byte-identical in
 `spec/`. [docs/research.md](docs/research.md) records their versions and
 SHA-256 hashes and explains how to refresh them.
 
-| Interface | Source | Local copy | Version | Becomes |
-| --- | --- | --- | --- | --- |
-| REST | <https://docs.kalshi.com/openapi.yaml> | [`spec/openapi.yaml`](spec/openapi.yaml) | OpenAPI 3.39.0 | 146 `KalshiClient` methods, their request and response types, routes, and local validation |
-| WebSocket | <https://docs.kalshi.com/asyncapi.yaml> | [`spec/asyncapi.yaml`](spec/asyncapi.yaml) | AsyncAPI 2.0.0 | 15 channels, 35 message types, subscribe and update parameters, and frame dispatch |
-
-Kalshi's Margin API has its own host, authentication, and risk model, so this
-client leaves it out.
+| Interface | Source | Local copy | Becomes |
+| --- | --- | --- | --- |
+| REST | <https://docs.kalshi.com/openapi.yaml> | [`spec/openapi.yaml`](spec/openapi.yaml) | `KalshiClient` methods, their request and response types, routes, and local validation |
+| WebSocket | <https://docs.kalshi.com/asyncapi.yaml> | [`spec/asyncapi.yaml`](spec/asyncapi.yaml) | Channels, message types, subscribe and update parameters, and frame dispatch |
 
 ## Layers
 
@@ -93,21 +90,16 @@ sequenceDiagram
     Client-->>App: Result<CreateOrderV2Response>
 ```
 
-- **Signing.** `Signer` signs `timestamp_ms + METHOD + path`. The path runs
-  from the host root, including `/trade-api/v2`, and excludes the query
-  string; the body is not signed. RSA keys sign with RSA-PSS, SHA-256, and a
-  digest-length salt. Ed25519 keys sign the message directly.
-- **Retries.** `RetryingTransport` retries 429s, and retries network errors,
-  408s, and 5xx responses for GET requests, with jittered exponential backoff
-  that honors `Retry-After`. Writes repeat after those failures only when
+- **Signing.** Neither the query string nor the body is signed, and the
+  signature goes in `KALSHI-ACCESS-SIGNATURE` next to `KALSHI-ACCESS-KEY` and
+  `KALSHI-ACCESS-TIMESTAMP`, as Kalshi's
+  [API keys guide](https://docs.kalshi.com/getting_started/api_keys) describes.
+- **Retries.** Writes repeat after a network error, 408, or 5xx only when
   `RetryPolicy::retry_writes` is set, because the first attempt may already
   have placed or canceled an order.
-- **Rate limits.** `RateLimitedTransport` keeps token buckets for Kalshi's
-  Read and Write budgets, plus the dedicated balance, intra-account transfer
-  and FCM position transfer buckets. Each operation is charged to the bucket
-  Kalshi assigns it, at its endpoint cost times the number of items in a batch.
-  `rate_limit_config()` sizes the Read, Write and balance buckets from the
-  account's own limits; the transfer buckets keep their defaults.
+- **Rate limits.** Each operation is charged to the bucket Kalshi assigns it,
+  at its endpoint cost times the number of items in a batch, and
+  `rate_limit_config()` sizes the buckets from the account's own limits.
 
 ## WebSocket streaming
 
@@ -128,11 +120,8 @@ stateDiagram-v2
 ```
 
 - **Callbacks.** `on_message`, `on_error`, and `on_state_change` run on the
-  network thread, except the `Disconnected` state change from `disconnect()` or
-  a failed `connect()`, which runs on the caller's thread. They may call client
-  operations (including `subscribe`, `unsubscribe`, `disconnect`, and the
-  destructor; `connect()` returns `NetworkError` if called from a callback),
-  and should return quickly.
+  network thread, except the `Disconnected` change from `disconnect()` or a
+  failed `connect()`, and may call any method but `connect()`.
 - **Subscriptions.** `SubscriptionRegistry` gives each subscription a stable
   `ws::Subscription` handle while the server's `sid` changes across
   reconnects. Commands sent before the server confirms a subscription wait for
@@ -141,10 +130,8 @@ stateDiagram-v2
 - **Sequence gaps.** On sequenced channels a skipped `seq` is reported to
   `on_error`. For `orderbook_delta`, the client also requests fresh snapshots
   of the subscribed markets, unless `WsConfig::resync_on_gap` is off.
-- **Liveness.** The client pings when no pong has arrived for
-  `ping_interval` and drops the connection when none arrives within
-  `idle_timeout`. Kalshi sends its own pings only after 10 seconds without a
-  data message.
+- **Liveness.** Kalshi pings only after 10 seconds without a data message, so
+  the client pings too and drops a connection silent past `idle_timeout`.
 
 ## From the specs to C++
 

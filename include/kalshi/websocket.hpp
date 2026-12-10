@@ -137,12 +137,19 @@ public:
 	/// Name markets with only one of `market_ticker`, `market_tickers`,
 	/// `market_id`, and `market_ids`; none may be empty, and neither may an
 	/// index ID or underlying ticker. `shard_key` needs `shard_factor`, from
-	/// 1 to 100, and must be below it. Anything else returns `InvalidRequest`
+	/// 1 to 100, and must be below it. `update_interval_ms` is `V0`, `V100`,
+	/// or `V1000`; omitting it means 0. Options the spec gives one channel,
+	/// such as `use_yes_price` or `index_ids`, are rejected on the others,
+	/// where Kalshi would ignore them. Anything else returns `InvalidRequest`
 	/// without sending.
-	/// Matches added to an ebattle_scores subscription are added again after
-	/// a reconnect.
+	/// A rejected subscribe, and channel errors 10 and 25, remove the handle;
+	/// subscribe again to resume. Matches added to an ebattle_scores
+	/// subscription are added again after a reconnect.
 	[[nodiscard]] Result<ws::Subscription> subscribe(ws::Channel channel,
 													 ws::SubscribeParams params = {});
+	/// Removes an unsent handle at once. Any other stays until `ws::Unsubscribed`
+	/// arrives or the client disconnects, and keeps working if the server
+	/// rejects the unsubscribe.
 	[[nodiscard]] Result<void> unsubscribe(ws::Subscription subscription);
 	/// Rejects updates while unsubscription is pending, and market changes to a
 	/// ticker subscription sent without markets, which Kalshi does not allow.
