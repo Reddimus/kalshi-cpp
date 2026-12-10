@@ -677,8 +677,8 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 		// itself, so neither its seq nor its lists are used, and the command waits.
 		reaction.error =
 			WsError{0,
-					"Server answered command " + std::to_string(*frame.id) + " of subscription " +
-						std::to_string(entry->handle.id) + " with sid " +
+					"Server answered command " + std::to_string(found->first) +
+						" of subscription " + std::to_string(entry->handle.id) + " with sid " +
 						std::to_string(*frame.sid) + ", not " + std::to_string(entry->sid),
 					frame.id,
 					frame.sid,
