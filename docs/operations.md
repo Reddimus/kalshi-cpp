@@ -1,6 +1,6 @@
 # REST operations
 
-Covers Kalshi's Predictions OpenAPI 3.39.0 document (`spec/openapi.yaml`).
+Covers Kalshi's Predictions OpenAPI 3.40.0 document (`spec/openapi.yaml`).
 Each row is a `KalshiClient` method.
 
 ## account
@@ -51,6 +51,7 @@ Each row is a `KalshiClient` method.
 | PUT | `/communications/rfq_batches/{rfq_batch_id}/quotes/{batch_quote_id}/confirm` | `confirm_rfq_batch_quote` |
 | GET | `/communications/quotes` | `get_quotes` |
 | POST | `/communications/quotes` | `create_quote` |
+| GET | `/communications/quotes/stats` | `get_quote_stats` |
 | GET | `/communications/quotes/{quote_id}` | `get_quote` (deprecated) |
 | DELETE | `/communications/quotes/{quote_id}` | `delete_quote` (deprecated) |
 | PUT | `/communications/quotes/{quote_id}/accept` | `accept_quote` (deprecated) |

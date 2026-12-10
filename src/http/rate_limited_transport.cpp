@@ -133,9 +133,15 @@ bool is_write_route(HttpMethod method, std::string_view route) noexcept {
 					   [route](std::string_view rule) { return route_matches(rule, route); });
 }
 
+/// Operations Kalshi meters one call at a time in their own bucket.
+bool is_one_call_route(HttpMethod method, std::string_view route) noexcept {
+	return method == HttpMethod::GET &&
+		   (route == "portfolio/balance" || route == "communications/quotes/stats");
+}
+
 double cost_for_route(const RateLimitConfig& config, HttpMethod method, std::string_view route,
 					  std::string_view body) {
-	if (method == HttpMethod::GET && route == "portfolio/balance") {
+	if (is_one_call_route(method, route)) {
 		return 1.0;
 	}
 	// As in Kalshi's router, a fixed segment beats a path parameter, and an
@@ -162,7 +168,7 @@ RateLimitedTransport::RateLimitedTransport(std::shared_ptr<const HttpTransport> 
 										   RateLimitConfig config)
 	: inner_(std::move(inner)), config_(std::move(config)), read_(config_.read),
 	  write_(config_.write), balance_(config_.balance), transfer_(config_.transfer),
-	  fcm_transfer_(config_.fcm_transfer) {}
+	  fcm_transfer_(config_.fcm_transfer), quote_stats_(config_.quote_stats) {}
 
 bool RateLimitedTransport::is_write(HttpMethod method, std::string_view path) noexcept {
 	return is_write_route(method, route_of(path));
@@ -179,13 +185,14 @@ Result<HttpResponse> RateLimitedTransport::request(HttpMethod method, std::strin
 		return std::unexpected(Error::network("RateLimitedTransport has no inner transport"));
 	}
 	const std::string_view route = route_of(path);
-	// Kalshi meters these three operations in dedicated buckets, not Read or Write.
+	// Kalshi meters these four operations in dedicated buckets, not Read or Write.
 	TokenBucket& bucket =
 		method == HttpMethod::GET && route == "portfolio/balance" ? balance_
 		: method == HttpMethod::POST && route == "portfolio/intra_exchange_instance_transfer"
 			? transfer_
-		: method == HttpMethod::POST && route == "fcm/positions/transfers"
-			? fcm_transfer_
+		: method == HttpMethod::POST && route == "fcm/positions/transfers" ? fcm_transfer_
+		: method == HttpMethod::GET && route == "communications/quotes/stats"
+			? quote_stats_
 			: (is_write_route(method, route) ? write_ : read_);
 	const double tokens = cost_for_route(config_, method, route, body);
 	if (!std::isfinite(tokens) || tokens < 0.0) {

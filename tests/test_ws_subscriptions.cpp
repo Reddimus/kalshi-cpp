@@ -398,7 +398,7 @@ TEST(WsSubscriptions, SequencedRepliesAdvanceTheSequence) {
 TEST(WsSubscriptions, MaximumSequenceCannotOverflowGapDetection) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;
-	confirmed(registry, Channel::OrderbookDelta, {}, 9);
+	confirmed(registry, Channel::OrderbookDelta, {.market_ticker = "A"}, 9);
 	kalshi::WsMessage first = delta(9, std::numeric_limits<std::int64_t>::max());
 	registry.on_data(first, false);
 	kalshi::WsMessage next = delta(9, 1);
@@ -1381,6 +1381,51 @@ TEST(WsSubscriptions, UpdateActionsBelongToTheirChannels) {
 	ASSERT_TRUE(registry.update(pyth, underlying, true, frames));
 	ASSERT_TRUE(registry.update(scores, matches, true, frames));
 	EXPECT_EQ(frames.size(), 4U);
+}
+
+// Kalshi answers these updates with `ok` and changes nothing, so sending one
+// would leave the resubscribe naming markets the server never added.
+TEST(WsSubscriptions, LifecycleChannelsTakeNoUpdates) {
+	for (const Channel channel : {Channel::MarketLifecycleV2, Channel::MultivariateMarketLifecycle,
+								  Channel::CoverMarketLifecycle}) {
+		SubscriptionRegistry registry;
+		std::vector<std::string> frames;
+		const kalshi::ws::Subscription lifecycle = confirmed(registry, channel, {}, 3);
+		for (const UpdateAction action : {UpdateAction::AddMarkets, UpdateAction::DeleteMarkets}) {
+			expect_invalid(registry.update(lifecycle, {.market_tickers = {"A"}, .action = action},
+										   true, frames));
+		}
+		EXPECT_TRUE(frames.empty());
+		registry.on_connected(frames);
+		EXPECT_EQ(frames.size(), 1U);
+	}
+}
+
+// user_orders reads only market_tickers on updates and acknowledges a single
+// market_ticker without applying it.
+TEST(WsSubscriptions, UserOrdersMarketChangesTakeMarketTickers) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription orders = confirmed(registry, Channel::UserOrders, {}, 3);
+	for (const UpdateAction action : {UpdateAction::AddMarkets, UpdateAction::DeleteMarkets}) {
+		expect_invalid(
+			registry.update(orders, {.market_ticker = "A", .action = action}, true, frames));
+	}
+	EXPECT_TRUE(frames.empty());
+	ASSERT_TRUE(registry.update(
+		orders, {.market_tickers = {"A"}, .action = UpdateAction::AddMarkets}, true, frames));
+	EXPECT_EQ(frames.size(), 1U);
+}
+
+// Kalshi answers an orderbook_delta subscribe without a market with error 2.
+TEST(WsSubscriptions, OrderbookSubscriptionsNeedAMarket) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	expect_invalid(registry.subscribe(Channel::OrderbookDelta, {}, true, frames));
+	expect_invalid(registry.subscribe(Channel::OrderbookDelta, {}, false, frames));
+	EXPECT_TRUE(frames.empty());
+	EXPECT_TRUE(registry.subscriptions().empty());
+	EXPECT_TRUE(registry.subscribe(Channel::OrderbookDelta, {.market_ticker = "A"}, true, frames));
 }
 
 TEST(WsSubscriptions, SidCollisionReportsErrorAndKeepsExistingOwner) {

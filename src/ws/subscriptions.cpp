@@ -187,9 +187,19 @@ bool cfbenchmarks(ws::Channel channel) {
 		   channel == ws::Channel::CfbenchmarksValue5hz;
 }
 
+/// Channels that take no subscription updates. Kalshi answers any update on
+/// them with `ok` and changes nothing.
+bool lifecycle(ws::Channel channel) {
+	return channel == ws::Channel::MarketLifecycleV2 ||
+		   channel == ws::Channel::MultivariateMarketLifecycle ||
+		   channel == ws::Channel::CoverMarketLifecycle;
+}
+
 /// Checks an update against the channels the spec gives its action, and that
 /// the action has the list it needs: the spec's errors 13, 14, 23, 24, and 28.
-/// An empty ID in that list names nothing, so it is rejected too.
+/// An empty ID in that list names nothing, so it is rejected too. Updates
+/// Kalshi acknowledges without applying are rejected as well, so the markets a
+/// resubscribe sends stay what the server has.
 Result<void> check_action(ws::Channel channel, const ws::UpdateSubscriptionParams& params) {
 	bool allowed = true;
 	const std::vector<std::string>* list = nullptr;
@@ -198,7 +208,7 @@ Result<void> check_action(ws::Channel channel, const ws::UpdateSubscriptionParam
 		case ws::UpdateAction::AddMarkets:
 		case ws::UpdateAction::DeleteMarkets:
 			allowed = !cfbenchmarks(channel) && channel != ws::Channel::PythValue &&
-					  channel != ws::Channel::EbattleScores;
+					  channel != ws::Channel::EbattleScores && !lifecycle(channel);
 			break;
 		case ws::UpdateAction::GetSnapshot:
 			allowed = channel == ws::Channel::OrderbookDelta;
@@ -241,6 +251,12 @@ Result<void> check_action(ws::Channel channel, const ws::UpdateSubscriptionParam
 	if (params.send_initial_snapshot && channel != ws::Channel::Ticker) {
 		return std::unexpected(
 			invalid_request("send_initial_snapshot works only on the ticker channel"));
+	}
+	if (channel == ws::Channel::UserOrders && params.market_ticker) {
+		// Kalshi reads only market_tickers here and ignores a single market_ticker.
+		return std::unexpected(
+			invalid_request(action + " on the user_orders channel takes market_tickers, not "
+									 "market_ticker"));
 	}
 	if (list != nullptr && list->empty()) {
 		return std::unexpected(invalid_request(action + " requires " + std::string{list_name}));
@@ -339,6 +355,11 @@ Result<ws::Subscription> SubscriptionRegistry::subscribe(ws::Channel channel,
 	Result<MarketSelector> selector = check_selectors(channel, params);
 	if (!selector) {
 		return std::unexpected(std::move(selector.error()));
+	}
+	if (channel == ws::Channel::OrderbookDelta && *selector == MarketSelector::None) {
+		// Kalshi answers with error 2.
+		return std::unexpected(invalid_request(
+			"An orderbook_delta subscription requires market_ticker or market_tickers"));
 	}
 	if (std::any_of(entries_.begin(), entries_.end(),
 					[channel](const std::pair<const std::int64_t, Entry>& item) {

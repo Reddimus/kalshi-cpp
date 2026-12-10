@@ -41,8 +41,9 @@ public:
 	/// Adds a subscription, rejecting invalid intervals or user filters,
 	/// options the spec gives only to other channels, duplicate handles on the
 	/// same channel, market IDs outside the ticker channel, more than one market
-	/// selector, empty tickers or IDs, and shard parameters outside the spec's
-	/// bounds. Frames to send are appended only when connected.
+	/// selector, empty tickers or IDs, an orderbook_delta subscription without
+	/// markets, and shard parameters outside the spec's bounds. Frames to send
+	/// are appended only when connected.
 	Result<ws::Subscription> subscribe(ws::Channel channel, ws::SubscribeParams params,
 									   bool connected, std::vector<std::string>& frames);
 	Result<void> unsubscribe(ws::Subscription subscription, std::vector<std::string>& frames);
@@ -51,8 +52,9 @@ public:
 	/// Before the subscription is sent, the change becomes part of its subscribe.
 	/// Markets are named with the selector the subscription uses, so its
 	/// resubscribe names them one way. Rejects actions on channels the spec
-	/// does not give them, market actions without markets, and the index,
-	/// underlying, and match actions without their lists.
+	/// does not give them (the lifecycle channels take none), market actions
+	/// without markets or, on user_orders, with a single market_ticker, and the
+	/// index, underlying, and match actions without their lists.
 	Result<void> update(ws::Subscription subscription, const ws::UpdateSubscriptionParams& params,
 						bool connected, std::vector<std::string>& frames);
 	/// Returns the command's ID, which the reply's SubscriptionList carries.

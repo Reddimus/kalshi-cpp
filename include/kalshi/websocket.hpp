@@ -136,12 +136,12 @@ public:
 	/// `market_id` and `market_ids` are accepted only on the ticker channel.
 	/// Name markets with only one of `market_ticker`, `market_tickers`,
 	/// `market_id`, and `market_ids`; none may be empty, and neither may an
-	/// index ID or underlying ticker. `shard_key` needs `shard_factor`, from
-	/// 1 to 100, and must be below it. `update_interval_ms` is `V0`, `V100`,
-	/// or `V1000`; omitting it means 0. Options the spec gives one channel,
-	/// such as `use_yes_price` or `index_ids`, are rejected on the others,
-	/// where Kalshi would ignore them. Anything else returns `InvalidRequest`
-	/// without sending.
+	/// index ID or underlying ticker. An orderbook_delta subscription needs a
+	/// market. `shard_key` needs `shard_factor`, from 1 to 100, and must be
+	/// below it. `update_interval_ms` is `V0`, `V100`, or `V1000`; omitting it
+	/// means 0. Options the spec gives one channel, such as `use_yes_price` or
+	/// `index_ids`, are rejected on the others, where Kalshi would ignore them.
+	/// Anything else returns `InvalidRequest` without sending.
 	/// A rejected subscribe, and channel errors 10 and 25, remove the handle;
 	/// subscribe again to resume. Matches added to an ebattle_scores
 	/// subscription are added again after a reconnect.
@@ -161,6 +161,8 @@ public:
 	/// spec gives it: `get_snapshot` on orderbook_delta, the index actions on
 	/// the CF Benchmarks channels, the underlying actions on pyth_value, and
 	/// the match actions on ebattle_scores; those four take no market changes.
+	/// The lifecycle channels take no updates, and user_orders market changes
+	/// take `market_tickers` only: Kalshi answers both with `ok` and ignores them.
 	[[nodiscard]] Result<void> update_subscription(ws::Subscription subscription,
 												   const ws::UpdateSubscriptionParams& params);
 	[[nodiscard]] Result<void> add_markets(ws::Subscription subscription,

@@ -67,6 +67,7 @@ AT_MOST_ONE_ALTERNATIVES = {
     "CreateRFQBatchRequest": (("contracts_fp", "target_cost_dollars"),),
     "GenerateApiKeyRequest": (("subaccount", "fcm_subtrader_id"),),
     "GetMultivariateEventsParams": (("series_ticker", "collection_ticker"),),
+    "GetOrdersParams": (("ticker", "event_ticker"),),
     "ProposeBlockTradeRequest": (
         ("buyer_subtrader_id", "buyer_subaccount"),
         ("seller_subtrader_id", "seller_subaccount"),
@@ -101,8 +102,10 @@ CUSTOM_PROSE_VALIDATORS = {
     "CreateRFQRequest",
     "CreateRFQBatchChild",
     "CreateRFQBatchRequest",
+    "CreateOrderGroupRequest",
     "CreateOrderV2Request",
     "CreateOrderWithExitTriggerRequest",
+    "CreateQuoteRequest",
     "CreateWeatherPointMarketRequest",
     "GenerateApiKeyRequest",
     "GetConcertsParams",
@@ -110,6 +113,7 @@ CUSTOM_PROSE_VALIDATORS = {
     "GetMarketsParams",
     "GetWeatherIndexParams",
     "GetHistoricalMarketsParams",
+    "UpdateOrderGroupLimitRequest",
 }
 
 # Custom prose validators whose default-constructed value fails validation.
@@ -1266,8 +1270,30 @@ class Generator:
                 "\tif (value.reduce_only.value_or(false) && value.time_in_force != TimeInForce::ImmediateOrCancel) {\n"
                 f'\t\treturn invalid("{name}", "reduce_only", "requires time_in_force to be immediate_or_cancel");\n'
                 "\t}\n"
+                "\tif (value.post_only.value_or(false) && value.time_in_force != TimeInForce::GoodTillCanceled) {\n"
+                f'\t\treturn invalid("{name}", "post_only", "requires time_in_force to be good_till_canceled");\n'
+                "\t}\n"
                 "\tif (value.client_order_id && !is_valid_client_order_id(*value.client_order_id)) {\n"
                 f'\t\treturn invalid("{name}", "client_order_id", "must be at most 64 characters from letters, digits, and _ - : + = /");\n'
+                "\t}\n"
+            )
+        if name == "CreateQuoteRequest":
+            # The bids already parsed as fixed-point decimals.
+            return (
+                "\tif (fixed_point_at_least_one(value.yes_bid)) {\n"
+                '\t\treturn invalid("CreateQuoteRequest", "yes_bid", "must be below 1.00");\n'
+                "\t}\n"
+                "\tif (fixed_point_at_least_one(value.no_bid)) {\n"
+                '\t\treturn invalid("CreateQuoteRequest", "no_bid", "must be below 1.00");\n'
+                "\t}\n"
+                "\tif (fixed_point_is_zero(value.yes_bid) && fixed_point_is_zero(value.no_bid)) {\n"
+                '\t\treturn invalid("CreateQuoteRequest", "fields", "cannot have both yes_bid and no_bid zero");\n'
+                "\t}\n"
+            )
+        if name in ("CreateOrderGroupRequest", "UpdateOrderGroupLimitRequest"):
+            return (
+                "\tif (value.contracts_limit_fp && !fixed_point_is_whole(*value.contracts_limit_fp)) {\n"
+                f'\t\treturn invalid("{name}", "contracts_limit_fp", "must be a whole number of contracts");\n'
                 "\t}\n"
             )
         if name == "GetMarketsParams":
@@ -1489,7 +1515,20 @@ class Generator:
                "\tconst Result<FixedPoint> value = FixedPoint::parse(text);\n"
                "\tif (!value) {\n\t\treturn false;\n\t}\n"
                "\tconst Result<std::int64_t> scaled = value->scaled_integer(0);\n"
-               "\treturn scaled && *scaled == whole;\n}\n\n"]
+               "\treturn scaled && *scaled == whole;\n}\n\n"
+               "// The three checks below read text that FixedPoint::parse accepted.\n\n"
+               "/// Whether the fixed-point `text` has only zeros after its point, as \"100.00\" does.\n"
+               "inline bool fixed_point_is_whole(std::string_view text) noexcept {\n"
+               "\tconst std::size_t point = text.find('.');\n"
+               "\treturn point == std::string_view::npos ||\n"
+               "\t\t   text.find_first_not_of('0', point + 1) == std::string_view::npos;\n}\n\n"
+               "/// Whether the fixed-point `text` is zero.\n"
+               "inline bool fixed_point_is_zero(std::string_view text) noexcept {\n"
+               "\treturn text.find_first_not_of(\"-0.\") == std::string_view::npos;\n}\n\n"
+               "/// Whether the fixed-point `text` is 1 or more.\n"
+               "inline bool fixed_point_at_least_one(std::string_view text) noexcept {\n"
+               "\treturn !text.starts_with('-') &&\n"
+               "\t\t   text.substr(0, text.find('.')).find_first_not_of('0') != std::string_view::npos;\n}\n\n"]
         for name in order:
             out.append(f"inline Result<void> validate(const {name}& value);\n")
         out.append("\n")

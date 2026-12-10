@@ -129,6 +129,26 @@ inline bool fixed_point_equals(std::string_view text, std::int64_t whole) {
 	return scaled && *scaled == whole;
 }
 
+// The three checks below read text that FixedPoint::parse accepted.
+
+/// Whether the fixed-point `text` has only zeros after its point, as "100.00" does.
+inline bool fixed_point_is_whole(std::string_view text) noexcept {
+	const std::size_t point = text.find('.');
+	return point == std::string_view::npos ||
+		   text.find_first_not_of('0', point + 1) == std::string_view::npos;
+}
+
+/// Whether the fixed-point `text` is zero.
+inline bool fixed_point_is_zero(std::string_view text) noexcept {
+	return text.find_first_not_of("-0.") == std::string_view::npos;
+}
+
+/// Whether the fixed-point `text` is 1 or more.
+inline bool fixed_point_at_least_one(std::string_view text) noexcept {
+	return !text.starts_with('-') &&
+		   text.substr(0, text.find('.')).find_first_not_of('0') != std::string_view::npos;
+}
+
 inline Result<void> validate(const AcceptBlockTradeProposalRequest& value);
 inline Result<void> validate(const AcceptQuoteRequest& value);
 inline Result<void> validate(const RFQBatchAcceptLimit& value);
@@ -400,6 +420,10 @@ inline Result<void> validate(const CreateOrderV2Request& value) {
 		return invalid("CreateOrderV2Request", "reduce_only",
 					   "requires time_in_force to be immediate_or_cancel");
 	}
+	if (value.post_only.value_or(false) && value.time_in_force != TimeInForce::GoodTillCanceled) {
+		return invalid("CreateOrderV2Request", "post_only",
+					   "requires time_in_force to be good_till_canceled");
+	}
 	if (value.client_order_id && !is_valid_client_order_id(*value.client_order_id)) {
 		return invalid("CreateOrderV2Request", "client_order_id",
 					   "must be at most 64 characters from letters, digits, and _ - : + = /");
@@ -662,6 +686,10 @@ inline Result<void> validate(const CreateOrderGroupRequest& value) {
 		return invalid("CreateOrderGroupRequest", "contracts_limit_fp",
 					   "must match contracts_limit");
 	}
+	if (value.contracts_limit_fp && !fixed_point_is_whole(*value.contracts_limit_fp)) {
+		return invalid("CreateOrderGroupRequest", "contracts_limit_fp",
+					   "must be a whole number of contracts");
+	}
 	return {};
 }
 
@@ -707,6 +735,10 @@ inline Result<void> validate(const CreateOrderWithExitTriggerRequest& value) {
 		return invalid("CreateOrderWithExitTriggerRequest", "reduce_only",
 					   "requires time_in_force to be immediate_or_cancel");
 	}
+	if (value.post_only.value_or(false) && value.time_in_force != TimeInForce::GoodTillCanceled) {
+		return invalid("CreateOrderWithExitTriggerRequest", "post_only",
+					   "requires time_in_force to be good_till_canceled");
+	}
 	if (value.client_order_id && !is_valid_client_order_id(*value.client_order_id)) {
 		return invalid("CreateOrderWithExitTriggerRequest", "client_order_id",
 					   "must be at most 64 characters from letters, digits, and _ - : + = /");
@@ -726,6 +758,15 @@ inline Result<void> validate(const CreateQuoteRequest& value) {
 	}
 	if (value.allowed_leg_misses && (*value.allowed_leg_misses < 0)) {
 		return invalid("CreateQuoteRequest", "allowed_leg_misses", "is outside its allowed range");
+	}
+	if (fixed_point_at_least_one(value.yes_bid)) {
+		return invalid("CreateQuoteRequest", "yes_bid", "must be below 1.00");
+	}
+	if (fixed_point_at_least_one(value.no_bid)) {
+		return invalid("CreateQuoteRequest", "no_bid", "must be below 1.00");
+	}
+	if (fixed_point_is_zero(value.yes_bid) && fixed_point_is_zero(value.no_bid)) {
+		return invalid("CreateQuoteRequest", "fields", "cannot have both yes_bid and no_bid zero");
 	}
 	return {};
 }
@@ -1428,6 +1469,9 @@ inline Result<void> validate(const GetOrdersParams& value) {
 	if (value.exchange_index && (*value.exchange_index < 0)) {
 		return invalid("GetOrdersParams", "exchange_index", "is outside its allowed range");
 	}
+	if (value.ticker && value.event_ticker) {
+		return invalid("GetOrdersParams", "fields", "allows at most one of ticker or event_ticker");
+	}
 	return {};
 }
 
@@ -1734,6 +1778,10 @@ inline Result<void> validate(const UpdateOrderGroupLimitRequest& value) {
 		!fixed_point_equals(*value.contracts_limit_fp, *value.contracts_limit)) {
 		return invalid("UpdateOrderGroupLimitRequest", "contracts_limit_fp",
 					   "must match contracts_limit");
+	}
+	if (value.contracts_limit_fp && !fixed_point_is_whole(*value.contracts_limit_fp)) {
+		return invalid("UpdateOrderGroupLimitRequest", "contracts_limit_fp",
+					   "must be a whole number of contracts");
 	}
 	return {};
 }

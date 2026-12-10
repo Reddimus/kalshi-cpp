@@ -392,3 +392,27 @@ TEST(Operations, GetDlpProgramsReadsBothProgramLists) {
 			  (std::vector<std::string>{"KXCPI", "KXCPIYOY"}));
 	EXPECT_EQ(result->incentivized_series[0].selected_dlps, 2);
 }
+
+TEST(Operations, GetQuoteStatsReadsSingleAndBatchCounts) {
+	Fixture f;
+	f.transport->response_body =
+		R"({"single":{"accepted_count":40,"confirmed_count":35,"penalized_count":2},)"
+		R"("batch":{"accepted_count":7,"confirmed_count":7,"penalized_count":0},)"
+		R"("last_burst_started_ts":"2026-12-09T15:04:05Z"})";
+	const kalshi::Result<kalshi::GetQuoteStatsResponse> result = f.client.get_quote_stats();
+	ASSERT_TRUE(result) << result.error().message;
+	EXPECT_EQ(f.transport->target, "/communications/quotes/stats");
+	EXPECT_EQ(result->single.accepted_count, 40);
+	EXPECT_EQ(result->single.confirmed_count, 35);
+	EXPECT_EQ(result->single.penalized_count, 2);
+	EXPECT_EQ(result->batch.accepted_count, 7);
+	EXPECT_EQ(result->last_burst_started_ts, "2026-12-09T15:04:05Z");
+
+	// The burst time is omitted for an account that has had none.
+	f.transport->response_body =
+		R"({"single":{"accepted_count":0,"confirmed_count":0,"penalized_count":0},)"
+		R"("batch":{"accepted_count":0,"confirmed_count":0,"penalized_count":0}})";
+	const kalshi::Result<kalshi::GetQuoteStatsResponse> fresh = f.client.get_quote_stats();
+	ASSERT_TRUE(fresh) << fresh.error().message;
+	EXPECT_FALSE(fresh->last_burst_started_ts.has_value());
+}
