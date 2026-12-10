@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-09
+
 ### Added
 
 - Follow Kalshi's OpenAPI 3.40.0 and its current AsyncAPI 2.0.0 contract:
@@ -1487,7 +1489,8 @@ the 0.5 API; "Migrating from 0.5" below lists what changed.
 
 ## [0.0.2] — initial public release
 
-[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.10.0...v0.11.0
