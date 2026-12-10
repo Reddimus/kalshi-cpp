@@ -55,7 +55,8 @@ bench:
 consumers:
 	./tools/test_consumers.sh
 
-# Needs Doxygen. Opens at build-docs/html/index.html.
+# Needs Doxygen 1.18 or later, which draws the Mermaid diagrams. Opens at
+# build-docs/html/index.html.
 docs:
 	@ver=$$(./tools/project_version.sh); \
 		major=$${ver%%.*}; \

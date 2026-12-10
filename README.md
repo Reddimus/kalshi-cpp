@@ -153,6 +153,33 @@ kalshi::Result<kalshi::ws::Subscription> book = ws.subscribe(
 kalshi::Result<void> connected = ws.connect();
 ```
 
+[`examples/stream_orderbook.cpp`](https://github.com/Reddimus/kalshi-cpp/blob/main/examples/stream_orderbook.cpp) keeps a book per
+market and prints the best bids as they change:
+
+![example_stream_orderbook printing live best bids for two markets](docs/images/stream_orderbook.gif)
+
+A subscription's messages arrive like this:
+
+```mermaid
+sequenceDiagram
+    participant App as Application
+    participant WS as WebSocketClient
+    participant K as Kalshi
+    App->>WS: subscribe(), then connect()
+    WS->>K: signed handshake, then subscribe
+    K-->>WS: subscribed, then orderbook_snapshot
+    WS-->>App: on_message(Subscribed), on_message(snapshot)
+    loop while connected
+        K-->>WS: orderbook_delta, seq + 1
+        WS-->>App: on_message(delta)
+    end
+    Note over WS,K: a seq is skipped
+    WS-->>App: on_error(gap)
+    WS->>K: get_snapshot for the subscribed markets
+    Note over WS,K: the connection drops
+    WS->>K: reconnect, then subscribe again with the same markets
+```
+
 - `connect()` blocks until the connection opens or fails; callbacks run on the
   network thread until `disconnect()` or destruction (except the `Disconnected`
   state change from `disconnect()` or a failed `connect()`, which runs on the
