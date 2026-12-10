@@ -82,9 +82,9 @@ public:
 	/// `ok` and `error` frames on sequenced channels share the data's `seq`,
 	/// so they are checked for gaps like data, in the stream of the `sid` they
 	/// name or else of the subscription whose command they answer. One whose
-	/// `sid` is not its command's subscription moves no sequence, and an `ok`
-	/// like it is reported and answers nothing. An `error` frame's or malformed
-	/// `list_subscriptions` reply's gap goes in Reaction::gap.
+	/// `sid` belongs to another subscription than its command's moves no
+	/// sequence, and an `ok` like it is reported and answers nothing. An `error` frame's or
+	/// malformed `list_subscriptions` reply's gap goes in Reaction::gap.
 	Reaction on_ok(const OkFrame& frame, bool resync = false);
 	Reaction on_error(const ErrorFrame& frame, bool resync = false);
 	/// Fills in Update::subscription and reports sequence gaps, snapshots
@@ -153,6 +153,8 @@ private:
 	Entry* find_by_sid(std::int64_t sid);
 	/// The confirmed sid, if any.
 	static std::optional<std::int64_t> sid_of(const Entry* entry);
+	/// The live subscription other than `entry` that owns `sid`, if any.
+	const Entry* owner_besides(const Entry* entry, std::optional<std::int64_t> sid);
 	/// Records `seq` for the subscription and reports a gap, appending the
 	/// snapshot request an orderbook resync needs.
 	std::optional<WsError> check_seq(Entry& entry, std::int64_t sid, std::int64_t seq, bool resync,

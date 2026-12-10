@@ -2335,6 +2335,54 @@ TEST(WsSubscriptions, AReplyNamingAnotherSubscriptionChangesNeither) {
 	EXPECT_NE(frames[1].find(R"("market_ticker":"KXB")"), std::string::npos) << frames[1];
 }
 
+TEST(WsSubscriptions, AReplyWithAnUnownedSidStillAnswersItsCommand) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription a =
+		registry.subscribe(Channel::Ticker, {.market_ticker = "KXA"}, true, frames).value();
+	registry.on_subscribed({2, "ticker", 5});
+	ASSERT_TRUE(registry.update(
+		a, {.market_ticker = "KXC", .action = kalshi::ws::UpdateAction::AddMarkets}, true, frames));
+	const Reaction ok = registry.on_ok(
+		{id_of(frames.back()), 99, std::nullopt, R"({"market_tickers":["KXA","KXC"]})"});
+	EXPECT_FALSE(ok.error.has_value());
+	ASSERT_TRUE(ok.message.has_value());
+	EXPECT_EQ(std::get<kalshi::ws::Updated>(*ok.message).market_tickers,
+			  (std::vector<std::string>{"KXA", "KXC"}));
+}
+
+TEST(WsSubscriptions, AGapAtAnUpdateReplyResyncsTheMarketsItConfirmed) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription book =
+		registry.subscribe(Channel::OrderbookDelta, {.market_tickers = {"A", "B"}}, true, frames)
+			.value();
+	registry.on_subscribed({2, "orderbook_delta", 3});
+	kalshi::WsMessage first = delta(3, 1);
+	ASSERT_FALSE(registry.on_data(first, true).error.has_value());
+
+	ASSERT_TRUE(registry.update(
+		book, {.market_ticker = "B", .action = kalshi::ws::UpdateAction::DeleteMarkets}, true,
+		frames));
+	const Reaction deleted =
+		registry.on_ok({id_of(frames.back()), 3, 5, R"({"market_tickers":["A"]})"}, true);
+	ASSERT_TRUE(deleted.error.has_value());
+	ASSERT_EQ(deleted.frames.size(), 1U);
+	EXPECT_NE(deleted.frames[0].find(R"("market_tickers":["A"],"action":"get_snapshot")"),
+			  std::string::npos)
+		<< deleted.frames[0];
+
+	ASSERT_TRUE(registry.update(
+		book, {.market_ticker = "C", .action = kalshi::ws::UpdateAction::AddMarkets}, true,
+		frames));
+	const Reaction added = registry.on_ok(
+		{id_of(frames.back()), std::nullopt, 8, R"({"market_tickers":["A","C"]})"}, true);
+	ASSERT_EQ(added.frames.size(), 1U);
+	EXPECT_NE(added.frames[0].find(R"("market_tickers":["A","C"],"action":"get_snapshot")"),
+			  std::string::npos)
+		<< added.frames[0];
+}
+
 TEST(WsSubscriptions, ASidlessReplysSeqBelongsToTheSubscriptionItAnswers) {
 	SubscriptionRegistry registry;
 	std::vector<std::string> frames;

@@ -672,14 +672,14 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 						 (found->second.kind == Kind::List || found->second.kind == Kind::Update);
 	Entry* entry =
 		answers && found->second.kind == Kind::Update ? find(found->second.subscription) : nullptr;
-	if (entry != nullptr && frame.sid && *frame.sid != entry->sid) {
+	if (const Entry* other = owner_besides(entry, frame.sid)) {
 		// A reply naming another subscription than its command's contradicts
 		// itself, so neither its seq nor its lists are used, and the command waits.
 		reaction.error =
 			WsError{0,
 					"Server answered command " + std::to_string(found->first) +
-						" of subscription " + std::to_string(entry->handle.id) + " with sid " +
-						std::to_string(*frame.sid) + ", not " + std::to_string(entry->sid),
+						" of subscription " + std::to_string(entry->handle.id) +
+						" with the sid of subscription " + std::to_string(other->handle.id),
 					frame.id,
 					frame.sid,
 					frame.seq,
@@ -688,15 +688,17 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 		return reaction;
 	}
 	// A reply's seq is in the stream of the sid it names, or else of the
-	// subscription whose command it answers.
-	reaction.error =
-		check_frame_seq(frame.sid ? frame.sid : sid_of(entry), frame.seq, resync, reaction.frames);
+	// subscription whose command it answers. An update reply is checked after its
+	// lists are stored, so a resync asks for the markets the reply confirmed.
+	const std::optional<std::int64_t> sid = frame.sid ? frame.sid : sid_of(entry);
 	if (!answers) {
+		reaction.error = check_frame_seq(sid, frame.seq, resync, reaction.frames);
 		return reaction;
 	}
 	const InFlight command = std::move(found->second);
 	commands_.erase(found);
 	if (command.kind == Kind::List) {
+		reaction.error = check_frame_seq(sid, frame.seq, resync, reaction.frames);
 		std::optional<std::vector<ws::ListedSubscription>> list =
 			parse_subscription_list(frame.msg);
 		if (!list) {
@@ -717,6 +719,7 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 		return reaction;
 	}
 	if (entry == nullptr) {
+		reaction.error = check_frame_seq(sid, frame.seq, resync, reaction.frames);
 		return reaction;
 	}
 	ParsedUpdated parsed = parse_updated_fields(frame.msg);
@@ -761,6 +764,7 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 	if (!command.replay) {
 		reaction.message = std::move(updated);
 	}
+	reaction.error = check_frame_seq(sid, frame.seq, resync, reaction.frames);
 	return reaction;
 }
 
@@ -786,7 +790,7 @@ Reaction SubscriptionRegistry::on_error(const ErrorFrame& frame, bool resync) {
 	// A gap the error reveals is reported before it, but a terminated subscription
 	// no longer exists on the server so do not ask for snapshots on its dead sid.
 	// Its seq is trusted as on_ok() trusts a reply's.
-	if (!command || entry == nullptr || !frame.sid || *frame.sid == entry->sid || entry->sid == 0) {
+	if (owner_besides(entry, frame.sid) == nullptr) {
 		reaction.gap = check_frame_seq(frame.sid ? frame.sid : sid_of(entry), frame.seq,
 									   resync && !terminal, reaction.frames);
 	}
@@ -955,6 +959,12 @@ void SubscriptionRegistry::erase(std::int64_t subscription) {
 	std::erase_if(commands_, [subscription](const std::pair<const std::int64_t, InFlight>& item) {
 		return item.second.subscription == subscription;
 	});
+}
+
+const SubscriptionRegistry::Entry*
+SubscriptionRegistry::owner_besides(const Entry* entry, std::optional<std::int64_t> sid) {
+	const Entry* owner = entry != nullptr && sid ? find_by_sid(*sid) : nullptr;
+	return owner == entry ? nullptr : owner;
 }
 
 std::optional<std::int64_t> SubscriptionRegistry::sid_of(const Entry* entry) {

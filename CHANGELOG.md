@@ -11,8 +11,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `subscribe` rejects options the spec gives only to another channel, such as `use_yes_price`
   on `Ticker` or `shard_factor` on `Trade`, and `update` rejects `send_initial_snapshot` off
   `Ticker`. Kalshi accepts them there and ignores them.
-- A sequenced message whose `seq` is not past the subscription's last one is dropped instead of
-  delivered; an older one is also reported through `on_error`.
+- A sequenced data message whose `seq` is not past the subscription's last one is dropped
+  instead of delivered; an older one is also reported through `on_error`.
 
 ### Fixed
 
