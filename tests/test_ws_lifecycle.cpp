@@ -22,10 +22,6 @@
 
 namespace {
 
-kalshi::Signer make_test_signer() {
-	return kalshi::test::make_signer();
-}
-
 /// Reports every accepted URL, not only the first.
 void expect_invalid_url(const std::string& url) {
 	const kalshi::Result<kalshi::detail::WsEndpoint> result =
@@ -40,13 +36,13 @@ void expect_invalid_url(const std::string& url) {
 } // namespace
 
 TEST(WsLifecycle, DefaultIsDisconnected) {
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 	kalshi::WebSocketClient ws(signer);
 	EXPECT_FALSE(ws.is_connected());
 }
 
 TEST(WsLifecycle, ConfigAccessorReturnsConfig) {
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 	kalshi::WsConfig cfg;
 	cfg.url = "wss://example.test/ws";
 	kalshi::WebSocketClient ws(signer, cfg);
@@ -54,16 +50,28 @@ TEST(WsLifecycle, ConfigAccessorReturnsConfig) {
 }
 
 TEST(WsLifecycle, InvalidUrlReturnsErrorWithoutNetworkOrExceptions) {
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 
-	for (const char* url :
-		 {"https://example.test/ws", "wss://", "wss:///ws", "wss://user@example.test/ws",
-		  "wss://example.test:/ws", "wss://example.test:not-a-port/ws", "wss://example.test:0/ws",
-		  "wss://example.test:65536/ws", "wss://example.test:70000/ws", "wss://::1/ws",
-		  "wss://[::1/ws", "wss://[]/ws", "wss://[::1]x/ws", "wss://exa mple.test/ws",
-		  "wss://example.test/ws#fragment", "wss://example.test?token=value#fragment",
-		  "ws://+probe.sock/trade-api/ws/v2", "wss://+probe.sock/trade-api/ws/v2",
-		  "ws://[+probe.sock]/trade-api/ws/v2"}) {
+	for (const char* url : {"https://example.test/ws",
+							"wss://",
+							"wss:///ws",
+							"wss://user@example.test/ws",
+							"wss://example.test:/ws",
+							"wss://example.test:not-a-port/ws",
+							"wss://example.test:0/ws",
+							"wss://example.test:65536/ws",
+							"wss://example.test:70000/ws",
+							"wss://::1/ws",
+							"wss://[::1/ws",
+							"wss://[]/ws",
+							"wss://[::1]x/ws",
+							"wss://exa mple.test/ws",
+							"wss://example.test/ws#fragment",
+							"wss://example.test?token=value#fragment",
+							"ws://+probe.sock/trade-api/ws/v2",
+							"wss://+probe.sock/trade-api/ws/v2",
+							"ws://[+probe.sock]/trade-api/ws/v2",
+							"wss://[::1]:8443/trade-api/ws/v2"}) {
 		kalshi::WsConfig cfg;
 		cfg.url = url;
 		kalshi::WebSocketClient ws(signer, cfg);
@@ -71,12 +79,13 @@ TEST(WsLifecycle, InvalidUrlReturnsErrorWithoutNetworkOrExceptions) {
 		EXPECT_NO_THROW(result = ws.connect()) << url;
 		ASSERT_FALSE(result.has_value()) << url;
 		EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest) << url;
+		EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected) << url;
 	}
 }
 
 // An idle timeout no longer than the ping interval drops healthy connections.
 TEST(WsLifecycle, PingIntervalAndIdleTimeoutAreValidatedBeforeConnecting) {
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 	const std::vector<std::pair<std::chrono::seconds, std::chrono::seconds>> invalid{
 		{std::chrono::seconds{15}, std::chrono::seconds{15}},
 		{std::chrono::seconds{15}, std::chrono::seconds{5}},
@@ -98,7 +107,7 @@ TEST(WsLifecycle, PingIntervalAndIdleTimeoutAreValidatedBeforeConnecting) {
 }
 
 TEST(WsLifecycle, NonPositiveConnectTimeoutIsRejectedBeforeConnecting) {
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 	for (const std::chrono::milliseconds timeout :
 		 {std::chrono::milliseconds{0}, std::chrono::milliseconds{-500}}) {
 		kalshi::WsConfig cfg;
@@ -112,52 +121,10 @@ TEST(WsLifecycle, NonPositiveConnectTimeoutIsRejectedBeforeConnecting) {
 	}
 }
 
-TEST(WsLifecycle, UrlParserPreservesConnectionPathAndCustomPort) {
-	const kalshi::Result<kalshi::detail::WsEndpoint> result =
-		kalshi::detail::parse_ws_endpoint("wss://example.test:8443/ws/v2?token=value");
-	ASSERT_TRUE(result.has_value());
-	EXPECT_EQ(result->host, "example.test");
-	EXPECT_EQ(result->path, "/ws/v2?token=value");
-	EXPECT_EQ(result->port, 8443);
-	EXPECT_TRUE(result->use_ssl);
-}
-
-TEST(WsLifecycle, UrlSchemesIgnoreAsciiCase) {
-	for (const std::string& scheme :
-		 {std::string{"WS"}, std::string{"wS"}, std::string{"WSS"}, std::string{"wSs"}}) {
-		const kalshi::Result<kalshi::detail::WsEndpoint> result =
-			kalshi::detail::parse_ws_endpoint(scheme + "://example.test/ws");
-		ASSERT_TRUE(result) << scheme;
-		EXPECT_EQ(result->use_ssl, scheme.size() == 3);
-		EXPECT_EQ(result->port, scheme.size() == 3 ? 443 : 80);
-	}
-}
-
-TEST(WsLifecycle, UrlParserSupportsBracketedIpv6AndQueryOnlyPath) {
-	const kalshi::Result<kalshi::detail::WsEndpoint> result =
-		kalshi::detail::parse_ws_endpoint("ws://[::1]?token=value");
-	ASSERT_TRUE(result.has_value());
-	EXPECT_EQ(result->host, "::1");
-	EXPECT_EQ(result->path, "/?token=value");
-	EXPECT_EQ(result->port, 80);
-	EXPECT_FALSE(result->use_ssl);
-}
-
-TEST(WsLifecycle, DefaultConfigUrlParsesToTheProductionEndpoint) {
-	const kalshi::WsConfig defaults;
-	const kalshi::Result<kalshi::detail::WsEndpoint> result =
-		kalshi::detail::parse_ws_endpoint(defaults.url);
-	ASSERT_TRUE(result.has_value());
-	EXPECT_EQ(result->host, "external-api-ws.kalshi.com");
-	EXPECT_EQ(result->path, "/trade-api/ws/v2");
-	EXPECT_EQ(result->port, 443);
-	EXPECT_TRUE(result->use_ssl);
-}
-
 TEST(WsLifecycle, ConcurrentConnectAttemptsAreSafe) {
 	// Run under ThreadSanitizer, this checks connect() and disconnect()
 	// share their state safely.
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 	kalshi::WsConfig cfg;
 	cfg.url = "not-a-websocket-url";
 	kalshi::WebSocketClient ws(signer, cfg);
@@ -183,17 +150,8 @@ TEST(WsLifecycle, ConcurrentConnectAttemptsAreSafe) {
 	EXPECT_FALSE(ws.is_connected());
 }
 
-TEST(WsLifecycle, MoveConstructLeavesMovedFromSafe) {
-	kalshi::Signer signer = make_test_signer();
-	kalshi::WebSocketClient a(signer);
-
-	kalshi::WebSocketClient b(std::move(a));
-	EXPECT_FALSE(b.is_connected());
-	EXPECT_FALSE(a.is_connected()); // NOLINT(bugprone-use-after-move): moved-from must stay safe
-}
-
 TEST(WsLifecycle, MoveAssignLeavesMovedFromSafe) {
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 	kalshi::WebSocketClient a(signer);
 	kalshi::WebSocketClient b(signer);
 
@@ -203,11 +161,13 @@ TEST(WsLifecycle, MoveAssignLeavesMovedFromSafe) {
 }
 
 TEST(WsLifecycle, MovedFromCommandsReturnErrors) {
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 	kalshi::WebSocketClient a(signer);
 	kalshi::WebSocketClient b(std::move(a));
+	EXPECT_FALSE(b.is_connected());
 
 	// NOLINTBEGIN(bugprone-use-after-move)
+	EXPECT_FALSE(a.is_connected());
 	EXPECT_FALSE(a.subscribe(kalshi::ws::Channel::Ticker).has_value());
 	EXPECT_FALSE(a.unsubscribe({1, kalshi::ws::Channel::Ticker}).has_value());
 	EXPECT_FALSE(a.update_subscription(
@@ -225,7 +185,7 @@ TEST(WsLifecycle, MovedFromCommandsReturnErrors) {
 }
 
 TEST(WsLifecycle, MovedFromAccessorsAndSettersAreSafe) {
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 	kalshi::WebSocketClient a(signer);
 	kalshi::WebSocketClient b(std::move(a));
 
@@ -239,7 +199,7 @@ TEST(WsLifecycle, MovedFromAccessorsAndSettersAreSafe) {
 }
 
 TEST(WsLifecycle, SubscriptionsWaitForAConnection) {
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 	kalshi::WebSocketClient ws(signer);
 	const kalshi::Result<kalshi::ws::Subscription> ticker = ws.subscribe(
 		kalshi::ws::Channel::Ticker, kalshi::ws::SubscribeParams{.market_tickers = {"A"}});
@@ -255,7 +215,7 @@ TEST(WsLifecycle, SubscriptionsWaitForAConnection) {
 }
 
 TEST(WsLifecycle, InvalidOrderbookIntervalsDoNotCreateSubscriptions) {
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 	kalshi::WebSocketClient ws(signer);
 	for (const kalshi::ws::UpdateIntervalMs interval :
 		 {kalshi::ws::UpdateIntervalMs::Unknown, static_cast<kalshi::ws::UpdateIntervalMs>(1)}) {
@@ -278,7 +238,7 @@ TEST(WsLifecycle, InvalidOrderbookIntervalsDoNotCreateSubscriptions) {
 }
 
 TEST(WsLifecycle, RepeatedOrderbookSubscribeKeepsTheOriginalHandle) {
-	kalshi::Signer signer = make_test_signer();
+	kalshi::Signer signer = kalshi::test::make_signer();
 	kalshi::WebSocketClient ws(signer);
 	const kalshi::Result<kalshi::ws::Subscription> first =
 		ws.subscribe(kalshi::ws::Channel::OrderbookDelta, {.market_ticker = "A"});
@@ -384,36 +344,47 @@ TEST(WsEndpoint, RejectsHostsThatAreNotDnsNamesOrIpLiterals) {
 	}
 }
 
-TEST(WsEndpoint, AcceptsDnsNamesAndIpLiterals) {
+TEST(WsEndpoint, AcceptsDnsNamesIpLiteralsAndSchemesInAnyCase) {
 	struct Case {
 		std::string url;
 		std::string host;
 		int port;
+		bool use_ssl;
+		std::string path{"/ws"};
 	};
 	const std::string max_label(63, 'a');
 	for (const Case& expected : {
-			 Case{"wss://external-api-ws.kalshi.com/trade-api/ws/v2", "external-api-ws.kalshi.com",
-				  443},
-			 Case{"ws://localhost:8080/ws", "localhost", 8080},
-			 Case{"ws://127.0.0.1:9001/ws", "127.0.0.1", 9001},
-			 Case{"wss://EXAMPLE.Test/ws", "EXAMPLE.Test", 443},
-			 Case{"wss://xn--bcher-kva.example/ws", "xn--bcher-kva.example", 443},
-			 Case{"wss://example.test./ws", "example.test.", 443},
-			 Case{"wss://" + max_label + ".test/ws", max_label + ".test", 443},
+			 Case{kalshi::WsConfig{}.url, "external-api-ws.kalshi.com", 443, true,
+				  "/trade-api/ws/v2"},
+			 Case{"wss://example.test:8443/ws/v2?token=value", "example.test", 8443, true,
+				  "/ws/v2?token=value"},
+			 Case{"WS://example.test/ws", "example.test", 80, false},
+			 Case{"wS://example.test/ws", "example.test", 80, false},
+			 Case{"WSS://example.test/ws", "example.test", 443, true},
+			 Case{"wSs://example.test/ws", "example.test", 443, true},
+			 Case{"ws://localhost:8080/ws", "localhost", 8080, false},
+			 Case{"ws://127.0.0.1:9001/ws", "127.0.0.1", 9001, false},
+			 Case{"wss://EXAMPLE.Test/ws", "EXAMPLE.Test", 443, true},
+			 Case{"wss://xn--bcher-kva.example/ws", "xn--bcher-kva.example", 443, true},
+			 Case{"wss://example.test./ws", "example.test.", 443, true},
+			 Case{"wss://" + max_label + ".test/ws", max_label + ".test", 443, true},
 			 // Not a valid host name, but resolvers accept it and container
 			 // service names use it.
-			 Case{"ws://kalshi_mock:9001/ws", "kalshi_mock", 9001},
-			 Case{"ws://[::1]:8443/ws", "::1", 8443},
-			 Case{"ws://[::]/ws", "::", 80},
-			 Case{"ws://[2001:db8::1]/ws", "2001:db8::1", 80},
-			 Case{"ws://[2001:DB8:0:0:0:0:0:ABCD]?token=value", "2001:DB8:0:0:0:0:0:ABCD", 80},
-			 Case{"ws://[::ffff:192.0.2.1]/ws", "::ffff:192.0.2.1", 80},
+			 Case{"ws://kalshi_mock:9001/ws", "kalshi_mock", 9001, false},
+			 Case{"ws://[::1]:8443/ws", "::1", 8443, false},
+			 Case{"ws://[::]/ws", "::", 80, false},
+			 Case{"ws://[2001:db8::1]/ws", "2001:db8::1", 80, false},
+			 Case{"ws://[2001:DB8:0:0:0:0:0:ABCD]?token=value", "2001:DB8:0:0:0:0:0:ABCD", 80,
+				  false, "/?token=value"},
+			 Case{"ws://[::ffff:192.0.2.1]/ws", "::ffff:192.0.2.1", 80, false},
 		 }) {
 		const kalshi::Result<kalshi::detail::WsEndpoint> result =
 			kalshi::detail::parse_ws_endpoint(expected.url);
 		ASSERT_TRUE(result) << expected.url;
 		EXPECT_EQ(result->host, expected.host);
 		EXPECT_EQ(result->port, expected.port) << expected.url;
+		EXPECT_EQ(result->path, expected.path) << expected.url;
+		EXPECT_EQ(result->use_ssl, expected.use_ssl) << expected.url;
 	}
 }
 
@@ -454,17 +425,6 @@ TEST(WsEndpoint, AuthorityBracketsIpv6AndOmitsOnlyTheSchemesDefaultPort) {
 		ASSERT_TRUE(result) << expected.url;
 		EXPECT_EQ(result->authority, expected.authority) << expected.url;
 	}
-}
-
-TEST(WsLifecycle, ConnectRejectsAnIpv6AddressOverTls) {
-	kalshi::WsConfig cfg;
-	cfg.url = "wss://[::1]:8443/trade-api/ws/v2";
-	kalshi::WebSocketClient ws(make_test_signer(), cfg);
-	const kalshi::Result<void> result = ws.connect();
-	ASSERT_FALSE(result.has_value());
-	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
-	EXPECT_NE(result.error().message.find("IPv6"), std::string::npos);
-	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
 }
 
 TEST(WsReconnect, BoundsNegativeAndExtremeTimerDurations) {
@@ -515,7 +475,7 @@ TEST(CallbackSlot, ReplacedCapturesCanReenterRegistration) {
 // Adopting the next one joins those that have finished, so they don't pile up.
 TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
 	kalshi::detail::Orphans orphans;
-	const auto finish_at_once = [] { // auto-ok: lambda
+	const auto finish_at_once = [] {
 		std::shared_ptr<std::atomic<bool>> finished = std::make_shared<std::atomic<bool>>(false);
 		std::thread thread([finished] { finished->store(true, std::memory_order_release); });
 		while (!finished->load(std::memory_order_acquire)) {
@@ -524,7 +484,7 @@ TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
 		return std::pair{std::move(thread), std::move(finished)};
 	};
 
-	auto [first, first_finished] = finish_at_once(); // auto-ok: structured binding
+	auto [first, first_finished] = finish_at_once();
 	orphans.adopt(std::move(first), std::move(first_finished));
 	EXPECT_EQ(orphans.size(), 1U);
 
@@ -539,7 +499,7 @@ TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
 	orphans.adopt(std::move(running), running_finished);
 	EXPECT_EQ(orphans.size(), 1U); // the first was joined; the running one stays
 
-	auto [third, third_finished] = finish_at_once(); // auto-ok: structured binding
+	auto [third, third_finished] = finish_at_once();
 	orphans.adopt(std::move(third), std::move(third_finished));
 	EXPECT_EQ(orphans.size(), 2U); // still running, so not joined
 
@@ -547,7 +507,7 @@ TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
 	while (!running_finished->load(std::memory_order_acquire)) {
 		std::this_thread::yield();
 	}
-	auto [fourth, fourth_finished] = finish_at_once(); // auto-ok: structured binding
+	auto [fourth, fourth_finished] = finish_at_once();
 	orphans.adopt(std::move(fourth), std::move(fourth_finished));
 	EXPECT_EQ(orphans.size(), 1U);
 

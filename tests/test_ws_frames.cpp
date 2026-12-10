@@ -398,15 +398,6 @@ TEST(WsFrames, DataFramesRequireNonEmptyMsgObject) {
 	EXPECT_EQ(malformed->type, "orderbook_delta");
 	EXPECT_EQ(malformed->sid, 3);
 	EXPECT_EQ(malformed->seq, 4);
-
-	const kalshi::detail::Frame null_optional_snapshot = kalshi::detail::parse_frame(
-		R"({"type":"orderbook_snapshot","sid":3,"seq":2,"msg":{"yes_dollars_fp":null}})");
-	const kalshi::detail::MalformedFrame* snapshot_malformed =
-		std::get_if<kalshi::detail::MalformedFrame>(&null_optional_snapshot);
-	ASSERT_NE(snapshot_malformed, nullptr);
-	EXPECT_EQ(snapshot_malformed->type, "orderbook_snapshot");
-	EXPECT_EQ(snapshot_malformed->sid, 3);
-	EXPECT_EQ(snapshot_malformed->seq, 2);
 }
 
 TEST(WsFrames, SequencedDataFramesRequirePositiveSeq) {

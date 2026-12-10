@@ -10,6 +10,7 @@
 #include <variant>
 
 #include "support/allocation_counter.hpp"
+#include "support/ws_frames.hpp"
 #include "support/ws_test_server.hpp"
 #include "test_signer_fixture.hpp"
 
@@ -52,17 +53,13 @@ TEST(WsAllocationFailure, DisconnectWithPendingUpdateStopsWithoutAllocatingAgain
 	ASSERT_TRUE(subscription.has_value());
 	const std::optional<std::string> command = server.next_command();
 	ASSERT_TRUE(command.has_value());
-	const std::size_t id = command->find("\"id\":");
-	ASSERT_NE(id, std::string::npos);
-	server.send("{\"id\":" + std::to_string(std::stoll(command->substr(id + 5))) +
-				R"(,"type":"subscribed","msg":{"channel":"orderbook_delta","sid":1}})");
+	server.send(kalshi::test::subscribed(kalshi::test::id_of(*command), "orderbook_delta", 1));
 	ASSERT_EQ(ack.wait_for(5s), std::future_status::ready);
 	// No acknowledgement: disconnect must merge this pending update, allocating
 	// a larger market list. Recovery must clear it without repeating that merge.
 	ASSERT_TRUE(ws.add_markets(*subscription, {"KXB"}).has_value());
 	ASSERT_TRUE(server.next_command().has_value());
-	server.send(
-		R"({"type":"orderbook_delta","sid":1,"seq":1,"msg":{"market_ticker":"KXA","market_id":"m","price_dollars":"0.5000","delta_fp":"1.00","side":"yes","ts_ms":1}})");
+	server.send(kalshi::test::delta_frame(1, 1));
 	ASSERT_EQ(ready.wait_for(5s), std::future_status::ready);
 	server.drop();
 	ASSERT_EQ(stopped.wait_for(5s), std::future_status::ready);

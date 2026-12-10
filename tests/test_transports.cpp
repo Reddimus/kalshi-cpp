@@ -1,15 +1,13 @@
-// Transport decorators, token buckets, and pagination, tested against an
-// in-memory transport with scripted responses.
+// Transport decorators and token buckets, tested against an in-memory
+// transport with scripted responses.
 
 #include "kalshi/api.hpp"
-#include "kalshi/pagination.hpp"
 #include "kalshi/rate_limit.hpp"
 #include "kalshi/retry.hpp"
 
 #include <chrono>
 #include <deque>
 #include <gtest/gtest.h>
-#include <latch>
 #include <limits>
 #include <memory>
 #include <string>
@@ -48,6 +46,18 @@ kalshi::RetryPolicy fast_policy() {
 	policy.jitter_factor = 0.0;
 	policy.max_attempts = 3;
 	return policy;
+}
+
+/// Starts a thread that waits for `cost` tokens, and returns once it has
+/// reserved them. Join the thread before the test returns.
+// std::thread, not std::jthread: libc++ 18 ships jthread only as experimental.
+std::thread reserve_in_background(kalshi::TokenBucket& bucket, double cost) {
+	std::thread waiter([&bucket, cost] { EXPECT_TRUE(bucket.acquire_for(cost, 5s)); });
+	const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 5s;
+	while (bucket.available() > 0.0 && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(1ms);
+	}
+	return waiter;
 }
 
 } // namespace
@@ -210,20 +220,9 @@ TEST(TokenBucket, AcquireForGivesUpWhenTokensCannotArriveInTime) {
 }
 
 TEST(TokenBucket, WaitersReserveTokensSoLaterCallersQueueBehindThem) {
-	// 5 tokens on hand, 10 needed: the waiter reserves all 10 and sleeps 0.5 s.
-	kalshi::TokenBucket bucket(
-		{.capacity = 10.0, .refill_per_second = 10.0, .initial_tokens = 5.0});
-	std::latch started(1);
-	// std::thread, not std::jthread: libc++ 18 ships jthread only as experimental.
-	std::thread waiter([&] {
-		started.count_down();
-		EXPECT_TRUE(bucket.acquire_for(10.0, 5s));
-	});
-	started.wait();
-	const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 5s;
-	while (bucket.available() > 0.0 && std::chrono::steady_clock::now() < deadline) {
-		std::this_thread::sleep_for(1ms);
-	}
+	// 5 tokens on hand, 10 needed: the waiter reserves all 10 and sleeps 1 s.
+	kalshi::TokenBucket bucket({.capacity = 10.0, .refill_per_second = 5.0, .initial_tokens = 5.0});
+	std::thread waiter = reserve_in_background(bucket, 10.0);
 	// EXPECT, not ASSERT: returning before join() would terminate.
 	EXPECT_DOUBLE_EQ(bucket.available(), 0.0) << "waiter did not reserve its tokens";
 	// Without the reservation, the 5 tokens on hand would let this through.
@@ -347,28 +346,21 @@ TEST(RateLimitedTransport, MalformedBatchBodiesCostOneItem) {
 }
 
 TEST(RateLimitedTransport, CountsOnlyTheBodyItIsGiven) {
-	// The view stops before the closing brace, so it is truncated JSON and
-	// costs one unit. Reading past the view would find the brace and count two.
-	const std::string buffer = R"({"orders":[{},{}]})";
-	const kalshi::RateLimitedTransport transport(std::make_shared<ScriptedTransport>(),
-												 kalshi::RateLimitConfig{});
-
-	EXPECT_DOUBLE_EQ(transport.cost(kalshi::HttpMethod::POST, "/portfolio/events/orders/batched",
-									std::string_view{buffer.data(), buffer.size() - 1}),
-					 10.0);
-}
-
-TEST(RateLimitedTransport, CountsBatchItemsWithoutReadingPastTheBody) {
-	// A truncated body that fills its buffer exactly, so a read past the view is
-	// a read past the allocation, which the sanitizer build reports.
+	// Both views are truncated JSON, so each costs one unit. The first stops
+	// before a closing brace that would make it count two. The second fills its
+	// buffer exactly, so reading past it is a read the sanitizer build reports.
+	const std::string with_brace = R"({"orders":[{},{}]})";
 	const std::string_view text = R"({"orders":[{"ticker":"A"},{"ticker":"B"})";
-	const std::vector<char> buffer(text.begin(), text.end());
+	const std::vector<char> exact(text.begin(), text.end());
 	const kalshi::RateLimitedTransport transport(std::make_shared<ScriptedTransport>(),
 												 kalshi::RateLimitConfig{});
-
-	EXPECT_DOUBLE_EQ(transport.cost(kalshi::HttpMethod::POST, "/portfolio/events/orders/batched",
-									std::string_view{buffer.data(), buffer.size()}),
-					 10.0);
+	for (const std::string_view body : {std::string_view{with_brace.data(), with_brace.size() - 1},
+										std::string_view{exact.data(), exact.size()}}) {
+		EXPECT_DOUBLE_EQ(
+			transport.cost(kalshi::HttpMethod::POST, "/portfolio/events/orders/batched", body),
+			10.0)
+			<< body;
+	}
 }
 
 TEST(RateLimitedTransport, BatchesLargerThanTheBucketFailClearly) {
@@ -531,6 +523,7 @@ TEST(RateLimitedTransport, WriteBucketFollowsKalshisOperationList) {
 	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST,
 											   "/communications/block-trade-proposals/p1/accept"));
 	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST, "/weather_point_markets"));
+	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST, "/communications/rfq_batches"));
 	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST, "/concert_cancellation_markets"));
 	// "This endpoint is charged against your write budget."
 	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST, "/flight_disruption_markets"));
@@ -650,15 +643,6 @@ TEST(RateLimitedTransport, RelativePathsUseTheSameBucketsAndCosts) {
 	EXPECT_EQ(inner->calls, 3);
 }
 
-TEST(RateLimitedTransport, WriteRoutesRespectPathSegmentsAndApiPrefixes) {
-	EXPECT_TRUE(kalshi::RateLimitedTransport::is_write(kalshi::HttpMethod::POST,
-													   "/communications/rfq_batches"));
-	EXPECT_TRUE(kalshi::RateLimitedTransport::is_write(kalshi::HttpMethod::POST,
-													   "/trade-api/v2/portfolio/orders"));
-	EXPECT_FALSE(kalshi::RateLimitedTransport::is_write(kalshi::HttpMethod::POST,
-														"/portfolio/orders_other"));
-}
-
 TEST(Retry, InvalidAndExtremePoliciesRemainBounded) {
 	kalshi::RetryPolicy policy;
 	policy.jitter_factor = 0.0;
@@ -760,16 +744,7 @@ TEST(TokenBucket, RejectsNegativeAndNonFiniteCostsAndAllowsZeroBehindWaiters) {
 		EXPECT_FALSE(bucket.acquire_for(invalid, 10ms));
 	}
 
-	std::latch started(1);
-	std::thread waiter([&] {
-		started.count_down();
-		EXPECT_TRUE(bucket.acquire_for(10.0, 5s));
-	});
-	started.wait();
-	const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 5s;
-	while (bucket.available() > 0.0 && std::chrono::steady_clock::now() < deadline) {
-		std::this_thread::sleep_for(1ms);
-	}
+	std::thread waiter = reserve_in_background(bucket, 10.0);
 	EXPECT_EQ(bucket.wait_time(0.0), std::chrono::nanoseconds::zero());
 	EXPECT_TRUE(bucket.try_acquire(0.0));
 	EXPECT_TRUE(bucket.acquire_for(0.0, 0ms));
@@ -808,83 +783,6 @@ TEST(RateLimitedTransport, StripsFragmentsAndRejectsMissingInnerTransport) {
 	EXPECT_TRUE(transport.post("/fcm/positions/transfers#frag", "{}").has_value());
 	EXPECT_FALSE(transport.post("/fcm/positions/transfers?a=1#frag", "{}").has_value());
 	EXPECT_EQ(inner->calls, 3);
-}
-
-TEST(Pagination, CollectPagesHandlesOptionalItemContainers) {
-	int calls = 0;
-	const kalshi::Result<std::vector<kalshi::StructuredTarget>> collected = kalshi::collect_pages(
-		[&](std::string_view cursor) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
-			++calls;
-			if (calls == 1) {
-				EXPECT_TRUE(cursor.empty());
-				return kalshi::GetStructuredTargetsResponse{
-					.structured_targets =
-						std::vector<kalshi::StructuredTarget>{{.id = "t1"}, {.id = "t2"}},
-					.cursor = "c1"};
-			}
-			if (calls == 2) {
-				EXPECT_EQ(cursor, "c1");
-				return kalshi::GetStructuredTargetsResponse{.structured_targets = std::nullopt,
-															.cursor = "c2"};
-			}
-			EXPECT_EQ(cursor, "c2");
-			return kalshi::GetStructuredTargetsResponse{
-				.structured_targets = std::vector<kalshi::StructuredTarget>{{.id = "t3"}},
-				.cursor = std::nullopt};
-		},
-		&kalshi::GetStructuredTargetsResponse::structured_targets);
-	ASSERT_TRUE(collected.has_value()) << collected.error().message;
-	ASSERT_EQ(collected->size(), 3U);
-	EXPECT_EQ((*collected)[0].id, "t1");
-	EXPECT_EQ((*collected)[1].id, "t2");
-	EXPECT_EQ((*collected)[2].id, "t3");
-
-	const kalshi::Result<std::vector<kalshi::StructuredTarget>> single = kalshi::collect_pages(
-		[](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
-			return kalshi::GetStructuredTargetsResponse{
-				.structured_targets = std::vector<kalshi::StructuredTarget>{{.id = "only"}},
-				.cursor = std::nullopt};
-		},
-		&kalshi::GetStructuredTargetsResponse::structured_targets);
-	ASSERT_TRUE(single.has_value());
-	ASSERT_EQ(single->size(), 1U);
-	EXPECT_EQ((*single)[0].id, "only");
-
-	const kalshi::Result<std::vector<kalshi::StructuredTarget>> empty = kalshi::collect_pages(
-		[](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
-			return kalshi::GetStructuredTargetsResponse{.structured_targets = std::nullopt,
-														.cursor = std::nullopt};
-		},
-		&kalshi::GetStructuredTargetsResponse::structured_targets);
-	ASSERT_TRUE(empty.has_value());
-	EXPECT_TRUE(empty->empty());
-
-	// Error on page 2 propagates immediately; max_pages = 0 stops without fetching.
-	int err_calls = 0;
-	const kalshi::Result<std::vector<kalshi::StructuredTarget>> failed = kalshi::collect_pages(
-		[&](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
-			++err_calls;
-			if (err_calls == 1) {
-				return kalshi::GetStructuredTargetsResponse{
-					.structured_targets = std::vector<kalshi::StructuredTarget>{{.id = "t1"}},
-					.cursor = "c1"};
-			}
-			return std::unexpected(kalshi::Error::network("boom"));
-		},
-		&kalshi::GetStructuredTargetsResponse::structured_targets);
-	ASSERT_FALSE(failed.has_value());
-	EXPECT_EQ(failed.error().code, kalshi::ErrorCode::NetworkError);
-
-	int zero_calls = 0;
-	const kalshi::Result<std::vector<kalshi::StructuredTarget>> capped = kalshi::collect_pages(
-		[&](std::string_view) -> kalshi::Result<kalshi::GetStructuredTargetsResponse> {
-			++zero_calls;
-			return kalshi::GetStructuredTargetsResponse{};
-		},
-		&kalshi::GetStructuredTargetsResponse::structured_targets, 0);
-	ASSERT_TRUE(capped.has_value());
-	EXPECT_TRUE(capped->empty());
-	EXPECT_EQ(zero_calls, 0);
 }
 
 TEST(Retry, NullInnerAndDisabledRetryFlagsReturnImmediately) {

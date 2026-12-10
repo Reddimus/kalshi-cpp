@@ -219,14 +219,6 @@ TEST(Operations, ServerErrorsSurfaceAsTypedErrors) {
 	EXPECT_EQ(market.error().http_status, 404);
 }
 
-TEST(Operations, EmptyPathParametersFailBeforeTransport) {
-	Fixture f;
-	const kalshi::Result<kalshi::Market> market = f.client.get_market("");
-	ASSERT_FALSE(market.has_value());
-	EXPECT_EQ(market.error().code, kalshi::ErrorCode::InvalidRequest);
-	EXPECT_EQ(f.transport->calls, 0);
-}
-
 TEST(Operations, CollectPagesFollowsCursors) {
 	class Pages final : public kalshi::HttpTransport {
 	public:

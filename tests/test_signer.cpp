@@ -31,34 +31,6 @@
 #include "support/scratch_directory.hpp"
 #include "test_signer_fixture.hpp"
 
-TEST(Signer, FromInvalidPemFails) {
-	kalshi::Result<kalshi::Signer> result =
-		kalshi::Signer::from_pem("test_key_id", "invalid pem data");
-	ASSERT_FALSE(result.has_value());
-}
-
-TEST(Signer, ApiKeyIdStored) {
-	kalshi::Result<kalshi::Signer> result =
-		kalshi::Signer::from_pem("my_api_key", kalshi::test::private_key_pem());
-	ASSERT_TRUE(result.has_value());
-	ASSERT_EQ(std::string(result->api_key_id()), std::string("my_api_key"));
-}
-
-TEST(Signer, SignProducesHeaders) {
-	kalshi::Result<kalshi::Signer> signer_result =
-		kalshi::Signer::from_pem("test_key", kalshi::test::private_key_pem());
-	ASSERT_TRUE(signer_result.has_value());
-
-	kalshi::Result<kalshi::AuthHeaders> headers_result =
-		signer_result->sign_with_timestamp("GET", "/trade-api/v2/markets", 1234567890000);
-	ASSERT_TRUE(headers_result.has_value()) << "Failed to sign: " << headers_result.error().message;
-
-	const kalshi::AuthHeaders& headers = *headers_result;
-	ASSERT_EQ(headers.access_key, std::string("test_key"));
-	ASSERT_EQ(headers.timestamp, std::string("1234567890000"));
-	ASSERT_FALSE(headers.signature.empty());
-}
-
 TEST(Signer, MovedFromInstanceRemainsSafe) {
 	kalshi::Result<kalshi::Signer> signer_result =
 		kalshi::Signer::from_pem("test_key", kalshi::test::private_key_pem());
@@ -164,12 +136,14 @@ TEST(Signer, SignatureVerifiesOverTimestampMethodAndPath) {
 	const std::string& pem = kalshi::test::private_key_pem();
 	kalshi::Result<kalshi::Signer> signer_result = kalshi::Signer::from_pem("test_key", pem);
 	ASSERT_TRUE(signer_result.has_value());
+	EXPECT_EQ(signer_result->api_key_id(), "test_key");
 
 	// The WebSocket handshake signs the endpoint path with no query string.
 	const std::string path = "/trade-api/ws/v2";
 	const kalshi::Result<kalshi::AuthHeaders> headers =
 		signer_result->sign_with_timestamp("GET", path, 1234567890000);
 	ASSERT_TRUE(headers.has_value());
+	EXPECT_EQ(headers->access_key, "test_key");
 	EXPECT_EQ(headers->timestamp, "1234567890000");
 
 	EXPECT_TRUE(
@@ -596,11 +570,12 @@ TEST(SignerKeyFile, FilesWhoseReadsFailAreErrorsNotExceptions) {
 }
 #endif
 
-TEST(Signer, RejectsEmptyPemAndEmptyOrNullFilePaths) {
-	const kalshi::Result<kalshi::Signer> empty_pem =
-		kalshi::Signer::from_pem("key", std::string_view{});
-	ASSERT_FALSE(empty_pem.has_value());
-	EXPECT_EQ(empty_pem.error().code, kalshi::ErrorCode::InvalidKey);
+TEST(Signer, RejectsEmptyOrInvalidPemAndEmptyOrNullFilePaths) {
+	for (const std::string_view pem : {std::string_view{}, std::string_view{"invalid pem data"}}) {
+		const kalshi::Result<kalshi::Signer> signer = kalshi::Signer::from_pem("key", pem);
+		ASSERT_FALSE(signer.has_value()) << pem;
+		EXPECT_EQ(signer.error().code, kalshi::ErrorCode::InvalidKey) << pem;
+	}
 
 	const kalshi::Result<kalshi::Signer> empty_path = kalshi::Signer::from_pem_file("key", "");
 	ASSERT_FALSE(empty_path.has_value());

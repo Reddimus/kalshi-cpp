@@ -6,15 +6,10 @@
 #include <string>
 #include <string_view>
 
-TEST(FixedPoint, PreservesWireRepresentation) {
-	const kalshi::Result<kalshi::FixedPoint> value = kalshi::FixedPoint::parse("0.5600");
-	ASSERT_TRUE(value.has_value());
-	EXPECT_EQ(value->wire(), "0.5600");
-}
-
 TEST(FixedPoint, ConvertsOnlyAtAnExactRequestedScale) {
 	const kalshi::Result<kalshi::FixedPoint> dollars = kalshi::FixedPoint::parse("0.5600");
 	ASSERT_TRUE(dollars.has_value());
+	EXPECT_EQ(dollars->wire(), "0.5600"); // the wire text is kept as sent
 	const kalshi::Result<std::int64_t> cents = dollars->scaled_integer(2);
 	ASSERT_TRUE(cents.has_value());
 	EXPECT_EQ(*cents, 56);

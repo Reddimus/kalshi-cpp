@@ -110,13 +110,8 @@ inline EVP_PKEY* plain_rsa_public_key(const EVP_PKEY* key) {
 	return plain;
 }
 
-/// Verify a signature the way Kalshi's gateway does: RSA-PSS/SHA-256 or Ed25519.
-///
-/// RSA-PSS salts every signature, so two calls over the same input are
-/// never byte-identical and cannot be pinned with a golden string. What
-/// *is* stable, and what a signing regression would break, is that the
-/// emitted signature verifies against the key over exactly
-/// `timestamp + method + path`.
+/// Verifies as Kalshi does: RSA-PSS/SHA-256 or Ed25519. PSS salts every
+/// signature, so no golden value exists.
 inline bool signature_verifies(const std::string& pem, const std::string& message,
 							   const std::string& base64_signature) {
 	BIO* key_bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
