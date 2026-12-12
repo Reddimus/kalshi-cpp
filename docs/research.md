@@ -1,11 +1,11 @@
 # Upstream contract
 
 kalshi-cpp follows Kalshi's published Predictions contracts. The copies in
-`spec/` are byte-identical to what Kalshi served on 2026-12-09.
+`spec/` are byte-identical to what Kalshi served on 2026-12-11.
 
 | File | Version | SHA-256 |
 | --- | --- | --- |
-| `spec/openapi.yaml` from <https://docs.kalshi.com/openapi.yaml> | 3.40.0 | `7011299edd5dc6007d23c99374b25d42936d3fa5506111caaf88997759f3c38b` |
+| `spec/openapi.yaml` from <https://docs.kalshi.com/openapi.yaml> | 3.40.0 | `80eea615035ce8fc08309ec5e8425e545e5286f958ec02ea621f5882b46cde41` |
 | `spec/asyncapi.yaml` from <https://docs.kalshi.com/asyncapi.yaml> | 2.0.0 | `0e23f347fb50a477a6a4efe8eeac8640caa8a02a89bc2a15f677b8c59647ba39` |
 
 Kalshi's Margin API (<https://docs.kalshi.com/perps_openapi.yaml>) has its own

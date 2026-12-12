@@ -119,4 +119,37 @@ Result<void> KalshiClient::update_order_group_limit(std::string_view order_group
 											 detail::encode(body), "update_order_group_limit"));
 }
 
+Result<std::vector<OrderGroupMultiplier>>
+KalshiClient::get_order_group_multipliers(const GetOrderGroupMultipliersParams& params) {
+	if (Result<void> valid = detail::validate(params); !valid) {
+		return std::unexpected(std::move(valid.error()));
+	}
+	detail::Query query(std::string{"/portfolio/order_group_multipliers"});
+	query.add("subaccount", params.subaccount);
+	Result<GetOrderGroupMultipliersResponse> response =
+		detail::decode<GetOrderGroupMultipliersResponse>(Impl::send(impl_.get(), HttpMethod::GET,
+																	std::move(query).str(), {},
+																	"get_order_group_multipliers"));
+	if (!response) {
+		return std::unexpected(std::move(response.error()));
+	}
+	return std::move(response->order_group_multipliers);
+}
+
+Result<void>
+KalshiClient::update_order_group_multiplier(const UpdateOrderGroupMultiplierRequest& body,
+											const UpdateOrderGroupMultiplierParams& params) {
+	if (Result<void> valid = detail::validate(body); !valid) {
+		return std::unexpected(std::move(valid.error()));
+	}
+	if (Result<void> valid = detail::validate(params); !valid) {
+		return std::unexpected(std::move(valid.error()));
+	}
+	detail::Query query(std::string{"/portfolio/order_group_multipliers"});
+	query.add("subaccount", params.subaccount);
+	return detail::expect_success(Impl::send(impl_.get(), HttpMethod::PUT, std::move(query).str(),
+											 detail::encode(body),
+											 "update_order_group_multiplier"));
+}
+
 } // namespace kalshi

@@ -187,6 +187,44 @@ TEST(Operations, BalanceAndPositionsParsePortfolioShards) {
 	EXPECT_EQ(balance->balance_breakdown->at(1).balance, "23.4500");
 }
 
+TEST(Operations, OrderGroupMultiplierRequiresAnExplicitValueEvenForZero) {
+	Fixture fixture;
+	kalshi::UpdateOrderGroupMultiplierRequest request{.market_ticker = "KXTEST"};
+	const kalshi::Result<void> omitted = fixture.client.update_order_group_multiplier(request);
+	ASSERT_FALSE(omitted.has_value());
+	EXPECT_EQ(omitted.error().code, kalshi::ErrorCode::InvalidRequest);
+	for (const int invalid : {-1, 10001}) {
+		request.multiplier = invalid;
+		EXPECT_FALSE(fixture.client.update_order_group_multiplier(request));
+	}
+	EXPECT_EQ(fixture.transport->calls, 0);
+
+	request.multiplier = 0;
+	ASSERT_TRUE(fixture.client.update_order_group_multiplier(request, {.subaccount = 3}));
+	EXPECT_EQ(fixture.transport->method, kalshi::HttpMethod::PUT);
+	EXPECT_EQ(fixture.transport->target, "/portfolio/order_group_multipliers?subaccount=3");
+	EXPECT_EQ(fixture.transport->body, R"({"market_ticker":"KXTEST","multiplier":0})");
+	request.multiplier = 10000;
+	ASSERT_TRUE(fixture.client.update_order_group_multiplier(request));
+	EXPECT_EQ(fixture.transport->target, "/portfolio/order_group_multipliers");
+	EXPECT_EQ(fixture.transport->body, R"({"market_ticker":"KXTEST","multiplier":10000})");
+}
+
+TEST(Operations, OrderGroupMultipliersUnwrapsTheMarketsForASubaccount) {
+	Fixture fixture;
+	fixture.transport->response_body =
+		R"({"order_group_multipliers":[{"market_ticker":"KXTEST","subaccount_number":3,)"
+		R"("multiplier":5,"exchange_index":2,"last_updated_ts":"2026-12-11T00:00:00Z"}]})";
+	const kalshi::Result<std::vector<kalshi::OrderGroupMultiplier>> result =
+		fixture.client.get_order_group_multipliers({.subaccount = 3});
+	ASSERT_TRUE(result.has_value()) << result.error().message;
+	EXPECT_EQ(fixture.transport->target, "/portfolio/order_group_multipliers?subaccount=3");
+	ASSERT_EQ(result->size(), 1U);
+	EXPECT_EQ(result->front().market_ticker, "KXTEST");
+	EXPECT_EQ(result->front().subaccount_number, 3);
+	EXPECT_EQ(result->front().multiplier, 5);
+}
+
 TEST(Operations, GeneratedKeysRequestEd25519) {
 	Fixture f;
 	f.transport->status = 201;

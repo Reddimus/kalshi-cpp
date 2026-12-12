@@ -345,6 +345,22 @@ TEST_F(OperationRoutes, UpdateOrderGroupLimit) {
 	EXPECT_EQ(transport->calls, 0);
 }
 
+TEST_F(OperationRoutes, GetOrderGroupMultipliers) {
+	const Result<std::vector<OrderGroupMultiplier>> result =
+		client.get_order_group_multipliers(GetOrderGroupMultipliersParams{});
+	EXPECT_TRUE(result.has_value());
+	EXPECT_EQ(transport->method, kalshi::HttpMethod::GET);
+	EXPECT_EQ(route(), "/portfolio/order_group_multipliers");
+}
+
+TEST_F(OperationRoutes, UpdateOrderGroupMultiplier) {
+	const Result<void> result = client.update_order_group_multiplier(
+		UpdateOrderGroupMultiplierRequest{}, UpdateOrderGroupMultiplierParams{});
+	ASSERT_FALSE(result.has_value());
+	EXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_EQ(transport->calls, 0);
+}
+
 TEST_F(OperationRoutes, GetBalance) {
 	const Result<GetBalanceResponse> result = client.get_balance(GetBalanceParams{});
 	EXPECT_TRUE(result.has_value());

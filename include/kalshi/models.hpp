@@ -4073,6 +4073,28 @@ struct GetMultivariateEventsResponse {
 	std::string cursor;
 };
 
+/// Query parameters for `get_order_group_multipliers`.
+struct GetOrderGroupMultipliersParams {
+	/// Subaccount number (0 for primary, 1-63 for subaccounts).
+	std::optional<std::int64_t> subaccount;
+};
+
+struct OrderGroupMultiplier {
+	/// Market the multiplier applies to.
+	std::string market_ticker;
+	/// Subaccount number the multiplier belongs to (0 for primary, 1-63 for subaccounts).
+	std::int64_t subaccount_number{};
+	/// Contracts added to an order group's rolling total for each contract matched in this market.
+	std::int64_t multiplier{};
+	ExchangeIndex exchange_index{};
+	/// Last time this multiplier was set.
+	std::string last_updated_ts;
+};
+
+struct GetOrderGroupMultipliersResponse {
+	std::vector<OrderGroupMultiplier> order_group_multipliers;
+};
+
 /// Query parameters for `get_order_group`.
 struct GetOrderGroupParams {
 	/// Subaccount number (0 for primary, 1-63 for subaccounts).
@@ -5071,6 +5093,19 @@ struct UpdateOrderGroupLimitRequest {
 	std::optional<std::int64_t> contracts_limit;
 	/// String representation of the new contracts limit for this group over a rolling window.
 	std::optional<FixedPointCount> contracts_limit_fp;
+};
+
+/// Query parameters for `update_order_group_multiplier`.
+struct UpdateOrderGroupMultiplierParams {
+	/// Subaccount number (0 for primary, 1-63 for subaccounts).
+	std::optional<std::int64_t> subaccount;
+};
+
+struct UpdateOrderGroupMultiplierRequest {
+	/// Market the multiplier applies to.
+	std::string market_ticker;
+	/// Required: 0 exempts this market from group limits; 1 restores the default.
+	std::optional<std::int64_t> multiplier{};
 };
 
 struct UpdateSubaccountNettingRequest {

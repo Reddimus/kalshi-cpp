@@ -15,7 +15,7 @@ is out of scope). Browse every type and method in the
 
 ```mermaid
 flowchart LR
-    app["Application"] --> rest["KalshiClient (147 REST ops)"]
+    app["Application"] --> rest["KalshiClient (149 REST ops)"]
     app --> ws["WebSocketClient (15 channels)"]
     rest --> retry["RetryingTransport (optional)"]
     retry --> rate["RateLimitedTransport (optional)"]
@@ -154,9 +154,18 @@ kalshi::Result<void> connected = ws.connect();
 ```
 
 [`examples/stream_orderbook.cpp`](https://github.com/Reddimus/kalshi-cpp/blob/main/examples/stream_orderbook.cpp) keeps a book per
-market and prints the best bids as they change:
+market and prints the best bids as they change (price in dollars × contracts):
+
+```text
+KXETH15M-26DEC100545-45  yes bid 0.7400 x 941.50  |  no bid 0.2500 x 498.68
+```
+
+<details>
+<summary>Watch two markets update in the terminal (13-second GIF)</summary>
 
 ![example_stream_orderbook printing live best bids for two markets](docs/images/stream_orderbook.gif)
+
+</details>
 
 A subscription's messages arrive like this:
 
