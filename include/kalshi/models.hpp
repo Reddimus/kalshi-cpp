@@ -5105,7 +5105,7 @@ struct UpdateOrderGroupMultiplierRequest {
 	/// Market the multiplier applies to.
 	std::string market_ticker;
 	/// Required: 0 exempts this market from group limits; 1 restores the default.
-	std::optional<std::int64_t> multiplier{};
+	std::optional<std::int64_t> multiplier;
 };
 
 struct UpdateSubaccountNettingRequest {

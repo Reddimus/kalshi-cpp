@@ -618,6 +618,7 @@ class SupportedSpec(unittest.TestCase):
             "type": "object", "required": ["multiplier"], "properties": {"multiplier": field}}
         generator = generate(copy.deepcopy(spec))
         self.assertTrue(generator.default_is_invalid(name))
+        self.assertIn("std::optional<std::int64_t> multiplier;", generator.models_header())
         field["minimum"] = -1
         with self.assertRaisesRegex(SystemExit, "required nonnegative integer"):
             generate(spec)

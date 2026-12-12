@@ -310,7 +310,8 @@ def emit_struct(struct: StructType) -> str:
     out.append(f"struct {struct.name} {{\n")
     for m in struct.members:
         out.extend(line + "\n" for line in doc_lines(m.doc, "\t"))
-        init = "{}" if m.required and m.base_kind in ("scalar", "enum", "container") else ""
+        needs_init = m.required and m.base_kind in ("scalar", "enum", "container")
+        init = "{}" if needs_init and not m.cpp_type.startswith("std::optional<") else ""
         out.append(f"\t{m.cpp_type} {m.json_name}{init};\n")
     out.append("};\n\n")
     return "".join(out)
