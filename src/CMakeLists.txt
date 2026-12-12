@@ -40,6 +40,9 @@ add_library(kalshi_ws STATIC
 target_link_libraries(kalshi_ws
     PUBLIC kalshi_auth kalshi_models
     PRIVATE ${KALSHI_WEBSOCKETS_TARGET} OpenSSL::SSL $<BUILD_INTERFACE:glaze::glaze>)
+if(MSVC)
+    set_property(SOURCE ws/frames.cpp APPEND PROPERTY COMPILE_OPTIONS /bigobj)
+endif()
 if(WIN32)
     # Curl and libwebsockets pull in Windows min/max macros.
     target_compile_definitions(kalshi_http PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

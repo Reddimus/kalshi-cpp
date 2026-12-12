@@ -111,6 +111,8 @@ jobs:
         with:
           path: .vcpkg-cache
           key: vcpkg-windows-${{ hashFiles('vcpkg.json') }}
+      - name: Build WebSocket parser in Debug
+        run: cmake --build build --config Debug --target kalshi_ws --parallel
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Test
