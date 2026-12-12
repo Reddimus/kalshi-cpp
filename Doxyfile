@@ -13,6 +13,7 @@ INPUT                  = README.md \
                          docs/research.md \
                          CHANGELOG.md \
                          CONTRIBUTING.md \
+                         RELEASING.md \
                          SECURITY.md \
                          include/kalshi \
                          build-docs/include/kalshi

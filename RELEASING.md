@@ -19,8 +19,8 @@ reproducible evidence:
   redundant bloat.
 - **Documentation:** accurate, scannable `README.md`, `ARCHITECTURE.md`,
   `CONTRIBUTING.md`, Doxygen API comments, and runnable examples.
-- **Visual aids:** use diagrams, SVGs, Mermaid flowcharts/sequence diagrams, and
-  images or terminal recordings wherever they clarify architecture, message
+- **Visual aids:** use images, videos, GIFs, SVGs, and Mermaid
+  flowcharts/sequence diagrams wherever they clarify architecture, message
   flows, or workflows as much as reasonably possible.
 - **Time/space complexity and performance:** measured serialization, parsing,
   allocation, and latency characteristics under realistic workloads.
