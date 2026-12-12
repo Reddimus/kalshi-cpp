@@ -1781,6 +1781,66 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /portfolio/order_group_multipliers:
+    get:
+      operationId: GetOrderGroupMultipliers
+      summary: Get Order Group Multipliers
+      description: 'Retrieves the order group multipliers the authenticated user has set. Markets left at the default of 1 are not listed, and a recent update can take a moment to appear.'
+      tags:
+        - order-groups
+      security:
+        - kalshiAccessKey: []
+          kalshiAccessSignature: []
+          kalshiAccessTimestamp: []
+      parameters:
+        - $ref: '#/components/parameters/SubaccountQuery'
+      responses:
+        '200':
+          description: Order group multipliers retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetOrderGroupMultipliersResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      operationId: UpdateOrderGroupMultiplier
+      summary: Update Order Group Multiplier
+      description: 'Sets how much one market''s fills count toward order group limits for a subaccount. Each contract matched in the market adds `multiplier` contracts to the rolling 15-second total of the order''s group. Markets with no multiplier count 1 per contract, and a multiplier of 0 exempts the market. The new value applies to later fills only, and it is cleared when the market settles.'
+      tags:
+        - order-groups
+      security:
+        - kalshiAccessKey: []
+          kalshiAccessSignature: []
+          kalshiAccessTimestamp: []
+      parameters:
+        - $ref: '#/components/parameters/SubaccountQueryDefaultPrimary'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrderGroupMultiplierRequest'
+      responses:
+        '200':
+          description: Order group multiplier updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmptyResponse'
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   # Portfolio endpoints
   /portfolio/balance:
     get:
@@ -9987,6 +10047,63 @@ components:
           $ref: '#/components/schemas/FixedPointCount'
           nullable: true
           description: String representation of the new contracts limit for this group over a rolling window. The group triggers when the contracts matched in the window exceed this number. Must be a whole number of contracts (e.g. "100.00"). Provide contracts_limit or contracts_limit_fp; if both provided they must match.
+
+    OrderGroupMultiplier:
+      type: object
+      required:
+        - market_ticker
+        - subaccount_number
+        - multiplier
+        - exchange_index
+        - last_updated_ts
+      properties:
+        market_ticker:
+          type: string
+          description: Market the multiplier applies to.
+        subaccount_number:
+          type: integer
+          description: Subaccount number the multiplier belongs to (0 for primary, 1-63 for subaccounts).
+        multiplier:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: Contracts added to an order group's rolling total for each contract matched in this market. 0 exempts the market.
+        exchange_index:
+          $ref: '#/components/schemas/ExchangeIndex'
+        last_updated_ts:
+          type: string
+          format: date-time
+          description: Last time this multiplier was set.
+
+    GetOrderGroupMultipliersResponse:
+      type: object
+      required:
+        - order_group_multipliers
+      properties:
+        order_group_multipliers:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderGroupMultiplier'
+
+    UpdateOrderGroupMultiplierRequest:
+      type: object
+      required:
+        - market_ticker
+        - multiplier
+      properties:
+        market_ticker:
+          type: string
+          description: Market the multiplier applies to.
+          x-oapi-codegen-extra-tags:
+            validate: required
+        multiplier:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: Contracts added to an order group's rolling total for each contract matched in this market. 1 restores the default and 0 exempts the market.
+          x-go-type: '*int'
+          x-oapi-codegen-extra-tags:
+            validate: required,gte=0,lte=10000
 
     CreateOrderGroupResponse:
       type: object

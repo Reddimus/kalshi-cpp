@@ -57,15 +57,7 @@ The generator fails fast on unmapped spec features such as `oneOf`, `PATCH`, or 
 
 ## Pull requests
 
-```mermaid
-flowchart LR
-    A["Branch from main"] --> B["Edit code or spec/"]
-    B --> C["Run make format lint test"]
-    C --> D["Open Conventional PR"]
-    D --> E["CI passes & squash merge"]
-```
-
-- Name branches `feat/`, `fix/`, `perf/`, `docs/`, `ci/`, `refactor/`, `test/`, or `chore/`.
+- Branch from `main` using `feat/`, `fix/`, `perf/`, `docs/`, `ci/`, `refactor/`, `test/`, or `chore/`.
 - Title PRs using [Conventional Commits](https://www.conventionalcommits.org/), e.g. `fix(ws): keep subscriptions across reconnects` (PRs are squash-merged).
 - Write PRs, comments, commit titles, and documentation for a first-time contributor, reviewer, or user: keep them clear, easy to follow, and as short as reasonably possible without sacrificing quality, omit local-only context unless it is relevant, and include Mermaid diagrams, images, GIFs, or videos when they serve as helpful visual aids.
 - Record user-visible changes in `CHANGELOG.md` under `[Unreleased]`.

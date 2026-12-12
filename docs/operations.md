@@ -181,6 +181,8 @@ Each row is a `KalshiClient` method.
 | PUT | `/portfolio/order_groups/{order_group_id}/reset` | `reset_order_group` |
 | PUT | `/portfolio/order_groups/{order_group_id}/trigger` | `trigger_order_group` |
 | PUT | `/portfolio/order_groups/{order_group_id}/limit` | `update_order_group_limit` |
+| GET | `/portfolio/order_group_multipliers` | `get_order_group_multipliers` |
+| PUT | `/portfolio/order_group_multipliers` | `update_order_group_multiplier` |
 
 ## orders
 

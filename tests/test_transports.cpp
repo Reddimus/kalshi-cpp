@@ -522,6 +522,9 @@ TEST(RateLimitedTransport, WriteBucketFollowsKalshisOperationList) {
 											   "/portfolio/events/orders/with_exit_trigger"));
 	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST,
 											   "/communications/block-trade-proposals/p1/accept"));
+	constexpr std::string_view multipliers = "/portfolio/order_group_multipliers?subaccount=3";
+	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::PUT, multipliers));
+	EXPECT_FALSE(RateLimitedTransport::is_write(HttpMethod::GET, multipliers));
 	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST, "/weather_point_markets"));
 	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST, "/communications/rfq_batches"));
 	EXPECT_TRUE(RateLimitedTransport::is_write(HttpMethod::POST, "/concert_cancellation_markets"));

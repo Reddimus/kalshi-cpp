@@ -120,7 +120,8 @@ bool is_write_route(HttpMethod method, std::string_view route) noexcept {
 			return true;
 		}
 	}
-	constexpr std::array<std::string_view, 7> write_routes{
+	constexpr std::array<std::string_view, 8> write_routes{
+		"portfolio/order_group_multipliers",
 		"portfolio/positions/{ticker}/exit_trigger",
 		"communications/block-trade-proposals/{block_trade_proposal_id}/accept",
 		"weather_point_markets",

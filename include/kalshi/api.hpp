@@ -581,6 +581,17 @@ public:
 							 const UpdateOrderGroupLimitRequest& body,
 							 const UpdateOrderGroupLimitParams& params = {});
 
+	/// Get Order Group Multipliers
+	/// `GET /portfolio/order_group_multipliers`
+	[[nodiscard]] Result<std::vector<OrderGroupMultiplier>>
+	get_order_group_multipliers(const GetOrderGroupMultipliersParams& params = {});
+
+	/// Update Order Group Multiplier
+	/// `PUT /portfolio/order_group_multipliers`
+	[[nodiscard]] Result<void>
+	update_order_group_multiplier(const UpdateOrderGroupMultiplierRequest& body,
+								  const UpdateOrderGroupMultiplierParams& params = {});
+
 	// ----- orders ------------------------------------------------------------
 
 	/// Get Orders

@@ -706,6 +706,11 @@ class Generator:
             skip_pointer = any(bool(src.get("x-go-type-skip-optional-pointer")) for src in sources)
             self.apply_go_tag(member, tags[0], f"{owner}.{json_name}", is_int_scalar, is_double, skip_pointer,
                               string_items)
+        if (owner, json_name) == ("UpdateOrderGroupMultiplierRequest", "multiplier"):
+            if not (plain and is_int_scalar and member.minimum == 0):
+                raise SystemExit(f"{owner}.{json_name} must be a required nonnegative integer")
+            member.cpp_type = f"std::optional<{cpp}>"
+            member.doc = "Required: 0 exempts this market from group limits; 1 restores the default."
         return member
 
     @staticmethod
@@ -1192,7 +1197,7 @@ class Generator:
         is_body = name not in self.query_param_structs
         for m in self.structs[name].members:
             if (m.fixed_point or m.fixed_point_items or self.member_has_bounds(m) or
-                    (m.required and m.base_kind in ("enum", "string")) or
+                    (m.required and (m.base_kind in ("enum", "string") or m.cpp_type.startswith("std::optional<"))) or
                     (is_body and m.base_kind in ("enum", "vector") and self.rejects_unknown_enum(m))):
                 return True
             if m.base_kind in ("struct", "vector") and m.element in self.structs and self.needs_validation(m.element, seen):
@@ -1214,7 +1219,7 @@ class Generator:
                 continue
             if m.fixed_point or (m.base_kind == "container" and m.fixed_point_items) or m.base_kind in ("enum", "string"):
                 return True
-            if m.base_kind == "scalar" and self.zero_fails(m):
+            if m.cpp_type.startswith("std::optional<") or (m.base_kind == "scalar" and self.zero_fails(m)):
                 return True
             if m.base_kind == "vector" and m.min_items is not None and m.min_items > 0:
                 return True
@@ -1558,6 +1563,8 @@ class Generator:
             for m in self.structs[name].members:
                 access = f"value.{m.json_name}"
                 opt = m.cpp_type.startswith("std::optional<")
+                if opt and m.required:
+                    out.append(f'\tif (!{access}) {{\n\t\treturn invalid("{name}", "{m.json_name}", "is required");\n\t}}\n')
                 if m.fixed_point:
                     cond = f"({access} && !FixedPoint::parse(*{access}))" if opt else f"!FixedPoint::parse({access})"
                     out.append(f'\tif ({cond}) {{\n\t\treturn invalid("{name}", "{m.json_name}", "is not a fixed-point decimal");\n\t}}\n')
@@ -1601,7 +1608,9 @@ class Generator:
                         bounds.append(f"{val_expr} < {m.minimum}")
                     if m.maximum is not None:
                         bounds.append(f"{val_expr} > {m.maximum}")
-                    cond = f"{access} && ({' || '.join(bounds)})" if opt else " || ".join(bounds)
+                    cond = " || ".join(bounds)
+                    if opt and not m.required:
+                        cond = f"{access} && ({cond})"
                     out.append(f'\tif ({cond}) {{\n\t\treturn invalid("{name}", "{m.json_name}", "is outside its allowed range");\n\t}}\n')
                 if m.min_length is not None or m.max_length is not None:
                     # minLength, maxLength, and go-validator's min/max count characters.

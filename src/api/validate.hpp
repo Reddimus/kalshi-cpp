@@ -220,6 +220,7 @@ inline Result<void> validate(const GetMarketsParams& value);
 inline Result<void> validate(const GetMilestonesParams& value);
 inline Result<void> validate(const GetMultivariateEventCollectionsParams& value);
 inline Result<void> validate(const GetMultivariateEventsParams& value);
+inline Result<void> validate(const GetOrderGroupMultipliersParams& value);
 inline Result<void> validate(const GetOrderGroupParams& value);
 inline Result<void> validate(const GetOrderGroupsParams& value);
 inline Result<void> validate(const GetOrderQueuePositionsParams& value);
@@ -248,6 +249,8 @@ inline Result<void> validate(const UpdateFCMEventContractDailyCapRequest& value)
 inline Result<void> validate(const UpdateFCMSubtraderBlockedCategoriesRequest& value);
 inline Result<void> validate(const UpdateOrderGroupLimitParams& value);
 inline Result<void> validate(const UpdateOrderGroupLimitRequest& value);
+inline Result<void> validate(const UpdateOrderGroupMultiplierParams& value);
+inline Result<void> validate(const UpdateOrderGroupMultiplierRequest& value);
 
 inline Result<void> validate(const AcceptBlockTradeProposalRequest& value) {
 	if (value.subaccount && (*value.subaccount < 0 || *value.subaccount > 63)) {
@@ -1437,6 +1440,14 @@ inline Result<void> validate(const GetMultivariateEventsParams& value) {
 	return {};
 }
 
+inline Result<void> validate(const GetOrderGroupMultipliersParams& value) {
+	if (value.subaccount && (*value.subaccount < 0)) {
+		return invalid("GetOrderGroupMultipliersParams", "subaccount",
+					   "is outside its allowed range");
+	}
+	return {};
+}
+
 inline Result<void> validate(const GetOrderGroupParams& value) {
 	if (value.subaccount && (*value.subaccount < 0)) {
 		return invalid("GetOrderGroupParams", "subaccount", "is outside its allowed range");
@@ -1782,6 +1793,28 @@ inline Result<void> validate(const UpdateOrderGroupLimitRequest& value) {
 	if (value.contracts_limit_fp && !fixed_point_is_whole(*value.contracts_limit_fp)) {
 		return invalid("UpdateOrderGroupLimitRequest", "contracts_limit_fp",
 					   "must be a whole number of contracts");
+	}
+	return {};
+}
+
+inline Result<void> validate(const UpdateOrderGroupMultiplierParams& value) {
+	if (value.subaccount && (*value.subaccount < 0)) {
+		return invalid("UpdateOrderGroupMultiplierParams", "subaccount",
+					   "is outside its allowed range");
+	}
+	return {};
+}
+
+inline Result<void> validate(const UpdateOrderGroupMultiplierRequest& value) {
+	if (value.market_ticker.empty()) {
+		return invalid("UpdateOrderGroupMultiplierRequest", "market_ticker", "is required");
+	}
+	if (!value.multiplier) {
+		return invalid("UpdateOrderGroupMultiplierRequest", "multiplier", "is required");
+	}
+	if (*value.multiplier < 0 || *value.multiplier > 10000) {
+		return invalid("UpdateOrderGroupMultiplierRequest", "multiplier",
+					   "is outside its allowed range");
 	}
 	return {};
 }

@@ -15,7 +15,7 @@ is out of scope). Browse every type and method in the
 
 ```mermaid
 flowchart LR
-    app["Application"] --> rest["KalshiClient (147 REST ops)"]
+    app["Application"] --> rest["KalshiClient (149 REST ops)"]
     app --> ws["WebSocketClient (15 channels)"]
     rest --> retry["RetryingTransport (optional)"]
     retry --> rate["RateLimitedTransport (optional)"]
@@ -46,13 +46,27 @@ sudo apt install build-essential pkg-config pipx libssl-dev libcurl4-openssl-dev
 pipx install cmake && pipx ensurepath   # then open a new shell
 ```
 
-Add `kalshi-cpp` via CMake `FetchContent`:
+### Try it without writing code
+
+After installing the dependencies for your platform, run this on macOS or Ubuntu:
+
+```bash
+git clone https://github.com/Reddimus/kalshi-cpp.git && cd kalshi-cpp
+make run-market_data
+```
+
+No account or key is needed. The example prints the exchange status, then bids and asks for
+New York City temperature markets. `No open markets` is a valid result. It never places orders.
+
+### Add to a CMake project
+
+Use `FetchContent` to pin a specific version:
 
 ```cmake
 include(FetchContent)
 FetchContent_Declare(kalshi
   GIT_REPOSITORY https://github.com/Reddimus/kalshi-cpp.git
-  GIT_TAG v0.13.0)
+  GIT_TAG v0.14.0)
 FetchContent_MakeAvailable(kalshi)
 target_link_libraries(myapp PRIVATE kalshi::kalshi)
 ```
@@ -154,9 +168,18 @@ kalshi::Result<void> connected = ws.connect();
 ```
 
 [`examples/stream_orderbook.cpp`](https://github.com/Reddimus/kalshi-cpp/blob/main/examples/stream_orderbook.cpp) keeps a book per
-market and prints the best bids as they change:
+market and prints the best bids as they change (price in dollars × contracts):
+
+```text
+KXETH15M-26DEC100545-45  yes bid 0.7400 x 941.50  |  no bid 0.2500 x 498.68
+```
+
+<details>
+<summary>Watch two markets update in the terminal (13-second GIF)</summary>
 
 ![example_stream_orderbook printing live best bids for two markets](docs/images/stream_orderbook.gif)
+
+</details>
 
 A subscription's messages arrive like this:
 
@@ -225,7 +248,7 @@ kalshi::KalshiClient client{std::make_shared<kalshi::RetryingTransport>(paced)};
 
 [`examples/`](https://github.com/Reddimus/kalshi-cpp/tree/main/examples) includes
 four runnable programs (public market data, portfolio, demo order placement, and
-live order book streaming). Run `make run-market_data` without a key, or follow
+live order book streaming). For the three that need keys, follow
 the [examples README](https://github.com/Reddimus/kalshi-cpp/blob/main/examples/README.md)
 to configure `.env` for `make run-<name>`.
 
