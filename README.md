@@ -52,7 +52,7 @@ Add `kalshi-cpp` via CMake `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(kalshi
   GIT_REPOSITORY https://github.com/Reddimus/kalshi-cpp.git
-  GIT_TAG v0.13.0)
+  GIT_TAG v0.14.0)
 FetchContent_MakeAvailable(kalshi)
 target_link_libraries(myapp PRIVATE kalshi::kalshi)
 ```
