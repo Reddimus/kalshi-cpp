@@ -1197,7 +1197,7 @@ class Generator:
         is_body = name not in self.query_param_structs
         for m in self.structs[name].members:
             if (m.fixed_point or m.fixed_point_items or self.member_has_bounds(m) or
-                    (m.required and m.base_kind in ("enum", "string")) or
+                    (m.required and (m.base_kind in ("enum", "string") or m.cpp_type.startswith("std::optional<"))) or
                     (is_body and m.base_kind in ("enum", "vector") and self.rejects_unknown_enum(m))):
                 return True
             if m.base_kind in ("struct", "vector") and m.element in self.structs and self.needs_validation(m.element, seen):
@@ -1219,7 +1219,7 @@ class Generator:
                 continue
             if m.fixed_point or (m.base_kind == "container" and m.fixed_point_items) or m.base_kind in ("enum", "string"):
                 return True
-            if m.base_kind == "scalar" and self.zero_fails(m):
+            if m.cpp_type.startswith("std::optional<") or (m.base_kind == "scalar" and self.zero_fails(m)):
                 return True
             if m.base_kind == "vector" and m.min_items is not None and m.min_items > 0:
                 return True

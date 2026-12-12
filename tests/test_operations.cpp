@@ -193,6 +193,7 @@ TEST(Operations, OrderGroupMultiplierRequiresAnExplicitValueEvenForZero) {
 	const kalshi::Result<void> omitted = fixture.client.update_order_group_multiplier(request);
 	ASSERT_FALSE(omitted.has_value());
 	EXPECT_EQ(omitted.error().code, kalshi::ErrorCode::InvalidRequest);
+	EXPECT_FALSE(fixture.client.update_order_group_multiplier({.multiplier = 1}));
 	for (const int invalid : {-1, 10001}) {
 		request.multiplier = invalid;
 		EXPECT_FALSE(fixture.client.update_order_group_multiplier(request));
@@ -223,6 +224,8 @@ TEST(Operations, OrderGroupMultipliersUnwrapsTheMarketsForASubaccount) {
 	EXPECT_EQ(result->front().market_ticker, "KXTEST");
 	EXPECT_EQ(result->front().subaccount_number, 3);
 	EXPECT_EQ(result->front().multiplier, 5);
+	EXPECT_EQ(result->front().exchange_index, 2);
+	EXPECT_EQ(result->front().last_updated_ts, "2026-12-11T00:00:00Z");
 }
 
 TEST(Operations, GeneratedKeysRequestEd25519) {

@@ -610,6 +610,18 @@ class SupportedSpec(unittest.TestCase):
         with self.assertRaises(SystemExit):
             generate(copy.deepcopy(spec), parameter_docs={("GetOther", "limit"): "Filter before this."})
 
+    def test_multiplier_must_be_supplied_even_when_zero_is_valid(self) -> None:
+        spec = copy.deepcopy(BASE)
+        name = "UpdateOrderGroupMultiplierRequest"
+        field = {"type": "integer", "minimum": 0, "maximum": 10000}
+        spec["components"]["schemas"][name] = {
+            "type": "object", "required": ["multiplier"], "properties": {"multiplier": field}}
+        generator = generate(copy.deepcopy(spec))
+        self.assertTrue(generator.default_is_invalid(name))
+        field["minimum"] = -1
+        with self.assertRaisesRegex(SystemExit, "required nonnegative integer"):
+            generate(spec)
+
     def test_prose_rules_for_orders_quotes_and_order_groups_are_validated(self) -> None:
         spec = copy.deepcopy(BASE)
         schemas = spec["components"]["schemas"]
