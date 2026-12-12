@@ -46,7 +46,21 @@ sudo apt install build-essential pkg-config pipx libssl-dev libcurl4-openssl-dev
 pipx install cmake && pipx ensurepath   # then open a new shell
 ```
 
-Add `kalshi-cpp` via CMake `FetchContent`:
+### Try it without writing code
+
+After installing the dependencies for your platform, run this on macOS or Ubuntu:
+
+```bash
+git clone https://github.com/Reddimus/kalshi-cpp.git && cd kalshi-cpp
+make run-market_data
+```
+
+No account or key is needed. The example prints the exchange status, then bids and asks for
+New York City temperature markets. `No open markets` is a valid result. It never places orders.
+
+### Add to a CMake project
+
+Use `FetchContent` to pin a specific version:
 
 ```cmake
 include(FetchContent)
@@ -234,7 +248,7 @@ kalshi::KalshiClient client{std::make_shared<kalshi::RetryingTransport>(paced)};
 
 [`examples/`](https://github.com/Reddimus/kalshi-cpp/tree/main/examples) includes
 four runnable programs (public market data, portfolio, demo order placement, and
-live order book streaming). Run `make run-market_data` without a key, or follow
+live order book streaming). For the three that need keys, follow
 the [examples README](https://github.com/Reddimus/kalshi-cpp/blob/main/examples/README.md)
 to configure `.env` for `make run-<name>`.
 
