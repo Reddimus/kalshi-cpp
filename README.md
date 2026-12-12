@@ -254,5 +254,6 @@ to configure `.env` for `make run-<name>`.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for building, testing, spec updates, and
-releases, and [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for building, testing, and spec
+updates, [RELEASING.md](RELEASING.md) for the release process and quality bar,
+and [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
