@@ -149,13 +149,13 @@ void append_utf8(std::string& out, std::uint32_t codepoint) {
 		if (dot == std::string_view::npos) {
 			return false;
 		}
-		const std::string_view expected = pattern.substr(pos, dot - pos);
+		const std::string_view expected(pattern.data() + pos, dot - pos);
 		if (expected != "*" && expected != segment) {
 			return false;
 		}
 		pos = dot + 1;
 	}
-	const std::string_view expected_leaf = pattern.substr(pos);
+	const std::string_view expected_leaf(pattern.data() + pos, pattern.size() - pos);
 	if (expected_leaf.find('.') != std::string_view::npos) {
 		return false;
 	}
