@@ -67,7 +67,7 @@ target_include_directories(kalshi_parse_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/
     ${PROJECT_SOURCE_DIR}/src/ws)
 target_link_libraries(kalshi_parse_benchmark PRIVATE kalshi::kalshi glaze::glaze)
 kalshi_configure_target(kalshi_parse_benchmark)
-if(KALSHI_ENABLE_SANITIZERS OR KALSHI_ENABLE_THREAD_SANITIZER OR KALSHI_ENABLE_COVERAGE)
+if(KALSHI_ENABLE_SANITIZERS OR KALSHI_ENABLE_THREAD_SANITIZER OR KALSHI_ENABLE_COVERAGE OR KALSHI_BUILD_FUZZERS)
     add_test(NAME kalshi_parse_benchmark COMMAND kalshi_parse_benchmark --no-timing)
 else()
     add_test(NAME kalshi_parse_benchmark COMMAND kalshi_parse_benchmark

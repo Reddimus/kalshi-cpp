@@ -58,7 +58,7 @@ std::string mutate_seed(std::string_view base, std::string_view peer, SplitMix64
 	const std::uint64_t op = rng.next() % 5U;
 	if (op == 0U && !mutated.empty()) {
 		// Flip one byte to a JSON delimiter, NUL, quote, backslash, or random byte.
-		constexpr std::string_view kInteresting = R"({}[]":,\0ntf )";
+		constexpr std::string_view kInteresting{"{}[]\":,\\\0ntf ", 13};
 		const std::size_t pos = static_cast<std::size_t>(rng.next() % mutated.size());
 		const std::uint64_t pick = rng.next();
 		mutated[pos] =

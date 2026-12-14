@@ -318,7 +318,7 @@ std::string strip_null_members(std::string_view json,
 			}
 			out.append(key).push_back(':');
 			frames.back().expect_key = false;
-			if (max_preserve_depth > 0) {
+			if (max_preserve_depth > 0 && i < json.size() && (json[i] == '{' || json[i] == '[')) {
 				if (key_depth + 1 < max_preserve_depth) {
 					key_stack.emplace_back(decoded_key);
 					frames.back().pushed_to_stack = true;

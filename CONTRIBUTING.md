@@ -44,9 +44,14 @@ fuzzing with Clang's `libFuzzer`, build the opt-in targets (`fuzz_strip_nulls`,
 `fuzz_rest_decode`, `fuzz_ws_frames`):
 
 ```bash
-cmake -S . -B build-fuzz -DCMAKE_CXX_COMPILER=clang++ -DKALSHI_BUILD_FUZZERS=ON -DKALSHI_BUILD_TESTS=OFF -DKALSHI_BUILD_EXAMPLES=OFF
+# Ubuntu 24.04 (clang-19 + libclang-rt-19-dev)
+cmake -S . -B build-fuzz -DCMAKE_CXX_COMPILER=clang++-19 -DKALSHI_BUILD_FUZZERS=ON -DKALSHI_BUILD_TESTS=OFF -DKALSHI_BUILD_EXAMPLES=OFF
+# macOS (Homebrew LLVM)
+cmake -S . -B build-fuzz -DCMAKE_CXX_COMPILER="$(brew --prefix llvm)/bin/clang++" -DKALSHI_BUILD_FUZZERS=ON -DKALSHI_BUILD_TESTS=OFF -DKALSHI_BUILD_EXAMPLES=OFF
+
 cmake --build build-fuzz --parallel
-./build-fuzz/fuzz/fuzz_ws_frames fuzz/seeds/ws_frames -max_total_time=30
+mkdir -p build-fuzz/corpus
+./build-fuzz/fuzz/fuzz_ws_frames build-fuzz/corpus fuzz/seeds/ws_frames -max_total_time=30
 ```
 
 ## Generated code

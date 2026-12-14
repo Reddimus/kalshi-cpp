@@ -158,7 +158,7 @@ TEST(FixedPoint, SeededPropertiesHoldForRoundTripNoRoundingMonotonicityAndOverfl
 			value = 0;
 		} else {
 			const std::uint64_t bits = rng.next();
-			const unsigned shift = static_cast<unsigned>(rng.next() % 63U);
+			const unsigned shift = 1U + static_cast<unsigned>(rng.next() % 63U);
 			const std::int64_t mag = static_cast<std::int64_t>(bits >> shift);
 			value = (rng.next() & 1U) == 0U ? mag : -mag;
 		}
