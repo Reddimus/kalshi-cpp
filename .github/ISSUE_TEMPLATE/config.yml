@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: API reference and examples
+    url: https://reddimus.github.io/kalshi-cpp/
+    about: Browse REST operations, WebSocket channels, and runnable examples before opening an issue.
   - name: Security vulnerability
     url: https://github.com/Reddimus/kalshi-cpp/security/policy
     about: Report vulnerabilities privately, not in a public issue.

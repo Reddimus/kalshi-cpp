@@ -5,11 +5,18 @@
 
 A C++23 client for Kalshi's Predictions API covering every
 [REST operation](docs/operations.md) and [WebSocket channel](docs/channels.md).
-Types and method names come directly from Kalshi's OpenAPI and AsyncAPI contracts in
-[`spec/`](https://github.com/Reddimus/kalshi-cpp/tree/main/spec) and match
-[Kalshi's API docs](https://docs.kalshi.com) (Kalshi's Margin and Perpetuals API
-is out of scope). Browse every type and method in the
-[API reference](https://reddimus.github.io/kalshi-cpp/).
+It lets applications read live prediction markets, stream real-time order books,
+and place or cancel orders with built-in request signing, rate limiting, and
+retry handling. Types and method names come directly from Kalshi's OpenAPI and
+AsyncAPI contracts in [`spec/`](https://github.com/Reddimus/kalshi-cpp/tree/main/spec)
+and match [Kalshi's API docs](https://docs.kalshi.com) (Kalshi's Margin and
+Perpetuals API is out of scope).
+
+**Quick links:** [API reference](https://reddimus.github.io/kalshi-cpp/) ·
+[Try it without writing code](https://github.com/Reddimus/kalshi-cpp#try-it-without-writing-code) ·
+[Live order book demo](https://github.com/Reddimus/kalshi-cpp#stream-updates) ·
+[Architecture](ARCHITECTURE.md) ·
+[Examples](https://github.com/Reddimus/kalshi-cpp/tree/main/examples)
 
 ## Overview
 
@@ -58,6 +65,18 @@ make run-market_data
 No account or key is needed. The example prints the exchange status, then bids and asks for
 New York City temperature markets. `No open markets` is a valid result. It never places orders.
 
+<details>
+<summary>Troubleshooting common setup issues</summary>
+
+- **macOS OpenSSL mismatch warning or TLS failure:** export `CMAKE_PREFIX_PATH` to the OpenSSL
+  formula linked by Homebrew's `libwebsockets` (command above) and reconfigure.
+- **Ubuntu `CMake 3.31` error:** install a current CMake via `pipx`, or build against an
+  installed Glaze 8.3+ with `-DKALSHI_USE_SYSTEM_GLAZE=ON` (requires CMake 3.21+).
+- **HTTP 401 on authenticated examples:** Kalshi's production and demo exchanges use separate
+  keys; set `KALSHI_ENV=demo` in `.env` when using a demo key.
+
+</details>
+
 ### Add to a CMake project
 
 Use `FetchContent` to pin a specific version:
@@ -66,7 +85,7 @@ Use `FetchContent` to pin a specific version:
 include(FetchContent)
 FetchContent_Declare(kalshi
   GIT_REPOSITORY https://github.com/Reddimus/kalshi-cpp.git
-  GIT_TAG v0.14.0)
+  GIT_TAG v0.14.1)
 FetchContent_MakeAvailable(kalshi)
 target_link_libraries(myapp PRIVATE kalshi::kalshi)
 ```

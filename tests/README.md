@@ -15,7 +15,8 @@ memory.
 | `test_signer.cpp` | Ed25519 and RSA-PSS signing, key files |
 | `test_signer_key_file_memory.cpp` | Key bytes wiped before their memory is freed, in the allocation binary |
 | `test_helpers.cpp` | Cents, contracts, timestamps, order directions, pagination |
-| `test_fixed_point.cpp` | Exact decimal parsing and scaling |
+| `test_fixed_point.cpp` | Exact decimal parsing, scaling, and seeded arithmetic invariants |
+| `test_fuzz_corpus.cpp` | Deterministic replay and mutation of `fuzz/seeds/` for null stripping, REST decode, and WebSocket frames |
 | `test_features.cpp` | Defaults for configs and enums |
 | `test_version.cpp` | `kalshi::VERSION` and its components |
 | `test_examples.cpp` | Helpers the examples share, such as the local order book |

@@ -3,6 +3,7 @@ add_executable(kalshi_tests
     test_examples.cpp
     test_features.cpp
     test_fixed_point.cpp
+    test_fuzz_corpus.cpp
     test_helpers.cpp
     test_http_client.cpp
     test_operation_routes.cpp
@@ -20,9 +21,12 @@ add_executable(kalshi_tests
 # Tests reach implementation headers under src/, which include Glaze.
 target_include_directories(kalshi_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/fuzz
     ${PROJECT_SOURCE_DIR}/src
     ${PROJECT_SOURCE_DIR}/src/api
     ${PROJECT_SOURCE_DIR}/src/ws)
+target_compile_definitions(kalshi_tests PRIVATE
+    KALSHI_FUZZ_SEEDS_DIR="${PROJECT_SOURCE_DIR}/fuzz/seeds")
 target_link_libraries(kalshi_tests PRIVATE
     kalshi::kalshi glaze::glaze OpenSSL::Crypto ${KALSHI_WEBSOCKETS_TARGET} GTest::gtest_main)
 kalshi_configure_target(kalshi_tests)

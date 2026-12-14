@@ -119,8 +119,9 @@ template <class T>
 									 {}});
 	}
 	// Kalshi sometimes sends null for fields its spec marks non-null. Retry
-	// without null members only then, so well-formed bodies parse in one pass.
-	const std::string json = strip_null_members(response->body);
+	// without null members only then, so well-formed bodies parse in one pass,
+	// preserving non-null RawJson subtrees verbatim.
+	const std::string json = strip_null_members(response->body, raw_json_paths<T>());
 	value = T{};
 	if (const glz::error_ctx error = glz::read<kJsonReadOptions>(value, json)) {
 		return std::unexpected(Error{ErrorCode::ParseError,

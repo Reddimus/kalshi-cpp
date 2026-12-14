@@ -97,3 +97,128 @@ TEST(FixedPoint, HandlesInt64BoundariesScaleLimitsAndMalformedInputs) {
 		EXPECT_FALSE(kalshi::FixedPoint::parse(invalid).has_value()) << invalid;
 	}
 }
+
+namespace {
+
+class FixedPointRng {
+public:
+	explicit constexpr FixedPointRng(std::uint64_t seed) noexcept : state_(seed) {}
+
+	[[nodiscard]] constexpr std::uint64_t next() noexcept {
+		std::uint64_t z = (state_ += 0x9E3779B97F4A7C15ULL);
+		z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+		z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+		return z ^ (z >> 31U);
+	}
+
+private:
+	std::uint64_t state_;
+};
+
+std::string format_scaled(std::int64_t value, std::uint8_t scale,
+						  std::size_t extra_trailing_zeros) {
+	const bool negative = value < 0;
+	const std::uint64_t magnitude = negative
+										? (std::uint64_t{0} - static_cast<std::uint64_t>(value))
+										: static_cast<std::uint64_t>(value);
+	std::string digits = std::to_string(magnitude);
+	if (scale == 0U && extra_trailing_zeros == 0U) {
+		return negative ? ("-" + digits) : digits;
+	}
+	if (digits.size() <= scale) {
+		digits.insert(0, static_cast<std::size_t>(scale) + 1U - digits.size(), '0');
+	}
+	const std::size_t split = digits.size() - scale;
+	std::string text;
+	text.reserve(digits.size() + extra_trailing_zeros + 2U);
+	if (negative) {
+		text.push_back('-');
+	}
+	text.append(digits, 0, split);
+	text.push_back('.');
+	text.append(digits, split, scale);
+	text.append(extra_trailing_zeros, '0');
+	return text;
+}
+
+} // namespace
+
+TEST(FixedPoint, SeededPropertiesHoldForRoundTripNoRoundingMonotonicityAndOverflow) {
+	FixedPointRng rng{0x4B414C5348494650ULL};
+	constexpr std::int64_t kMax = (std::numeric_limits<std::int64_t>::max)();
+	constexpr std::int64_t kMin = (std::numeric_limits<std::int64_t>::min)();
+
+	for (std::size_t i = 0; i < 1500; ++i) {
+		std::int64_t value = 0;
+		if (i == 0) {
+			value = kMax;
+		} else if (i == 1) {
+			value = kMin;
+		} else if (i == 2) {
+			value = 0;
+		} else {
+			const std::uint64_t bits = rng.next();
+			const unsigned shift = static_cast<unsigned>(rng.next() % 63U);
+			const std::int64_t mag = static_cast<std::int64_t>(bits >> shift);
+			value = (rng.next() & 1U) == 0U ? mag : -mag;
+		}
+		const std::uint8_t scale = static_cast<std::uint8_t>(rng.next() % 19U);
+		const std::size_t pad = static_cast<std::size_t>(rng.next() % 4U);
+		const std::string text = format_scaled(value, scale, pad);
+
+		const kalshi::Result<kalshi::FixedPoint> parsed = kalshi::FixedPoint::parse(text);
+		ASSERT_TRUE(parsed.has_value()) << text;
+		EXPECT_EQ(parsed->wire(), text);
+
+		const kalshi::Result<std::int64_t> roundtrip = parsed->scaled_integer(scale);
+		ASSERT_TRUE(roundtrip.has_value()) << text << " scale=" << static_cast<int>(scale);
+		EXPECT_EQ(*roundtrip, value);
+
+		// Scaling down never rounds: exact iff divisible by 10.
+		if (scale > 0U) {
+			const kalshi::Result<std::int64_t> coarser =
+				parsed->scaled_integer(static_cast<std::uint8_t>(scale - 1U));
+			if (value % 10 == 0) {
+				ASSERT_TRUE(coarser.has_value()) << text;
+				EXPECT_EQ(*coarser, value / 10);
+			} else {
+				ASSERT_FALSE(coarser.has_value()) << text;
+				EXPECT_EQ(coarser.error().code, kalshi::ErrorCode::InvalidRequest);
+			}
+		}
+
+		// Scaling up multiplies by 10 or fails closed on int64 overflow / scale > 18.
+		const kalshi::Result<std::int64_t> finer =
+			parsed->scaled_integer(static_cast<std::uint8_t>(scale + 1U));
+		const bool fits_finer = scale < 18U && value <= kMax / 10 && value >= kMin / 10;
+		if (fits_finer) {
+			ASSERT_TRUE(finer.has_value()) << text;
+			EXPECT_EQ(*finer, value * 10);
+		} else {
+			ASSERT_FALSE(finer.has_value()) << text;
+			EXPECT_EQ(finer.error().code, kalshi::ErrorCode::InvalidRequest);
+		}
+
+		// Negation symmetry for all values except INT64_MIN.
+		if (value != kMin) {
+			const std::string negated_text = format_scaled(-value, scale, 0U);
+			const kalshi::Result<kalshi::FixedPoint> negated =
+				kalshi::FixedPoint::parse(negated_text);
+			ASSERT_TRUE(negated.has_value());
+			EXPECT_EQ(negated->scaled_integer(scale).value(), -value);
+		}
+	}
+
+	// Monotonicity across 500 random ordered pairs at random valid scales.
+	for (std::size_t i = 0; i < 500; ++i) {
+		const std::uint8_t scale = static_cast<std::uint8_t>(rng.next() % 19U);
+		const std::int64_t a = static_cast<std::int64_t>(rng.next());
+		const std::int64_t b = static_cast<std::int64_t>(rng.next());
+		const std::int64_t sa =
+			kalshi::FixedPoint::parse(format_scaled(a, scale, 0U))->scaled_integer(scale).value();
+		const std::int64_t sb =
+			kalshi::FixedPoint::parse(format_scaled(b, scale, 0U))->scaled_integer(scale).value();
+		EXPECT_EQ(a < b, sa < sb);
+		EXPECT_EQ(a == b, sa == sb);
+	}
+}
