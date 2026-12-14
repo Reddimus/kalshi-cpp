@@ -6,6 +6,30 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-13
+
+### Fixed
+
+- Preserve inner `null` values verbatim inside `RawJson` fields (`custom_strike`,
+  `product_metadata`, `details`, `events`, and `milestone`) when REST `decode()` or WebSocket
+  frame parsing retries after stripping a `null` on a non-nullable sibling field
+  ([#204](https://github.com/Reddimus/kalshi-cpp/issues/204)). Non-`RawJson` struct vectors such
+  as `GetEventsResponse::events` continue to strip null members on their typed fields.
+
+### Added
+
+- Add opt-in Clang `libFuzzer` targets (`KALSHI_BUILD_FUZZERS=ON`, off by default) for
+  `strip_null_members`, REST decoding, and WebSocket frame parsing alongside a compact seed
+  corpus in `fuzz/seeds/` replayed deterministically under `make test` and `make sanitize`, plus
+  seeded property-based invariant checks for `FixedPoint` arithmetic and example orderbook state
+  transitions ([#203](https://github.com/Reddimus/kalshi-cpp/issues/203)).
+
+### Docs
+
+- Add quick-navigation links and a collapsible setup troubleshooting section to `README.md`,
+  update `ARCHITECTURE.md` and `CONTRIBUTING.md` for `RawJson` retry preservation and fuzzing,
+  and add an API reference link to the issue chooser.
+
 ## [0.14.0] - 2026-12-11
 
 ### Added
@@ -1508,7 +1532,8 @@ the 0.5 API; "Migrating from 0.5" below lists what changed.
 
 ## [0.0.2] — initial public release
 
-[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.12.0...v0.12.1

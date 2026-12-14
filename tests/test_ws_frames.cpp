@@ -794,3 +794,62 @@ TEST(WsFrames, DuplicateTypeKeysMustAgree) {
 		R"({"id":1,"type":"subscribed","type":"subscribed","msg":{"channel":"trade","sid":7}})");
 	EXPECT_TRUE(std::holds_alternative<kalshi::detail::SubscribedFrame>(ack));
 }
+
+TEST(WsFrames, NullRetryPreservesInnerNullsInRawJsonFields) {
+	// MarketMetadataUpdated::custom_strike with a null on non-nullable market_ticker.
+	const kalshi::detail::Frame metadata_frame = kalshi::detail::parse_frame(
+		R"({"type":"market_lifecycle_v2","sid":1,"seq":4,"msg":{"event_type":"metadata_updated","market_ticker":null,"custom_strike":{"a":null,"b":{"c":null},"arr":[null,1]}}})");
+	const kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated>* metadata =
+		as<kalshi::ws::Update<kalshi::ws::MarketMetadataUpdated>>(metadata_frame);
+	ASSERT_NE(metadata, nullptr);
+	EXPECT_TRUE(metadata->msg.market_ticker.empty());
+	ASSERT_TRUE(metadata->msg.custom_strike.has_value());
+	EXPECT_EQ(metadata->msg.custom_strike->text, R"({"a":null,"b":{"c":null},"arr":[null,1]})");
+
+	// MarketLifecycleV2::additional_metadata.custom_strike nested under a struct with null fields.
+	const kalshi::detail::Frame lifecycle_frame = kalshi::detail::parse_frame(
+		R"({"type":"market_lifecycle_v2","sid":1,"seq":5,"msg":{"event_type":"created","market_ticker":null,"additional_metadata":{"name":null,"custom_strike":{"k":null,"v":2}}}})");
+	const kalshi::ws::Update<kalshi::ws::MarketLifecycleV2>* lifecycle =
+		as<kalshi::ws::Update<kalshi::ws::MarketLifecycleV2>>(lifecycle_frame);
+	ASSERT_NE(lifecycle, nullptr);
+	EXPECT_TRUE(lifecycle->msg.market_ticker.empty());
+	ASSERT_TRUE(lifecycle->msg.additional_metadata.has_value());
+	EXPECT_TRUE(lifecycle->msg.additional_metadata->name.empty());
+	ASSERT_TRUE(lifecycle->msg.additional_metadata->custom_strike.has_value());
+	EXPECT_EQ(lifecycle->msg.additional_metadata->custom_strike->text, R"({"k":null,"v":2})");
+
+	// MilestoneUpdated::milestone with a null on non-nullable milestone_id.
+	const kalshi::detail::Frame milestone_frame = kalshi::detail::parse_frame(
+		R"({"type":"milestone_updated","sid":1,"seq":6,"msg":{"milestone_id":null,"last_updated_ts_us":42,"milestone":{"id":"m1","details":{"x":null},"end_date":null}}})");
+	const kalshi::ws::Update<kalshi::ws::MilestoneUpdated>* milestone =
+		as<kalshi::ws::Update<kalshi::ws::MilestoneUpdated>>(milestone_frame);
+	ASSERT_NE(milestone, nullptr);
+	EXPECT_TRUE(milestone->msg.milestone_id.empty());
+	EXPECT_EQ(milestone->msg.last_updated_ts_us, 42);
+	EXPECT_EQ(milestone->msg.milestone.text, R"({"id":"m1","details":{"x":null},"end_date":null})");
+
+	// A null RawJson field itself reads as empty beside real content, and rejects when alone.
+	const kalshi::detail::Frame null_milestone = kalshi::detail::parse_frame(
+		R"({"type":"milestone_updated","sid":1,"seq":7,"msg":{"milestone_id":"m1","last_updated_ts_us":null,"milestone":null}})");
+	const kalshi::ws::Update<kalshi::ws::MilestoneUpdated>* null_ms_update =
+		as<kalshi::ws::Update<kalshi::ws::MilestoneUpdated>>(null_milestone);
+	ASSERT_NE(null_ms_update, nullptr);
+	EXPECT_EQ(null_ms_update->msg.milestone_id, "m1");
+	EXPECT_TRUE(null_ms_update->msg.milestone.text.empty());
+
+	EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(kalshi::detail::parse_frame(
+		R"({"type":"milestone_updated","sid":1,"seq":8,"msg":{"milestone_id":null,"milestone":null}})")));
+
+	// Non-RawJson frames (Ticker) still strip null members on retry as before.
+	const kalshi::detail::Frame ticker_frame = kalshi::detail::parse_frame(
+		R"({"type":"ticker","sid":5,"msg":{"market_ticker":null,"price_dollars":"0.5200"}})");
+	const kalshi::ws::Update<kalshi::ws::Ticker>* ticker =
+		as<kalshi::ws::Update<kalshi::ws::Ticker>>(ticker_frame);
+	ASSERT_NE(ticker, nullptr);
+	EXPECT_TRUE(ticker->msg.market_ticker.empty());
+	EXPECT_EQ(ticker->msg.price_dollars, "0.5200");
+
+	// Malformed JSON inside a WebSocket RawJson field is still rejected as malformed.
+	EXPECT_TRUE(std::holds_alternative<kalshi::detail::MalformedFrame>(kalshi::detail::parse_frame(
+		R"({"type":"milestone_updated","sid":1,"seq":9,"msg":{"milestone_id":null,"milestone":{"a":}}})")));
+}

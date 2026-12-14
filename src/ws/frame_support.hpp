@@ -103,24 +103,6 @@ struct UnwrapOptional<std::optional<T>> {
 	using type = T;
 };
 
-template <typename T>
-struct IsOptional : std::false_type {};
-
-template <typename T>
-struct IsOptional<std::optional<T>> : std::true_type {};
-
-template <typename T>
-struct IsVector : std::false_type {};
-
-template <typename T, typename Alloc>
-struct IsVector<std::vector<T, Alloc>> : std::true_type {};
-
-template <typename T>
-struct IsStdArray : std::false_type {};
-
-template <typename T, std::size_t N>
-struct IsStdArray<std::array<T, N>> : std::true_type {};
-
 /// An enum whose `Unset` stands for the empty string on the wire.
 template <typename T>
 concept EnumWithUnset = std::is_enum_v<T> && requires { T::Unset; };
@@ -374,7 +356,7 @@ template <typename T, bool RequireSeq>
 			result.reset();
 			return result;
 		}
-		stripped_msg = strip_null_members(envelope.msg.str);
+		stripped_msg = strip_null_members(envelope.msg.str, raw_json_paths<T>());
 		update.msg = T{};
 		if (glz::read<kWsMsgOptions>(update.msg, stripped_msg)) {
 			result.reset();

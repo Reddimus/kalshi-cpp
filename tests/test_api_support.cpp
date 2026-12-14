@@ -3,13 +3,16 @@
 
 #include "kalshi/api.hpp"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -18,6 +21,17 @@
 #include "support.hpp"
 #include "support/recording_transport.hpp"
 #include "validate.hpp"
+
+namespace raw_json_test_types {
+
+struct RawJsonContainers {
+	std::string label;
+	std::optional<std::vector<kalshi::RawJson>> events;
+	std::map<std::string, kalshi::RawJson> by_key;
+	std::map<std::string, kalshi::Market> markets_by_key;
+};
+
+} // namespace raw_json_test_types
 
 namespace {
 
@@ -320,6 +334,136 @@ TEST(ApiSupport, RawJsonRoundTripsVerbatim) {
 	ASSERT_FALSE(glz::read<options>(reparsed, encoded_market));
 	ASSERT_TRUE(reparsed.custom_strike.has_value());
 	EXPECT_EQ(reparsed.custom_strike->text, R"({"city":"NYC","levels":[1,2.5,null]})");
+}
+
+TEST(ApiSupport, DecodeRetryPreservesNullsInsideRawJsonFields) {
+	// Issue #204: a null on a non-nullable sibling triggers strip_null_members(),
+	// which must strip the sibling null while keeping RawJson subtrees verbatim.
+	const kalshi::Result<kalshi::Market> market = kalshi::detail::decode<kalshi::Market>(response(
+		200,
+		R"({"ticker":null,"custom_strike":{"a":null,"b":1,"c":{"d":null},"arr":[null,{"e":null}]}})"));
+	ASSERT_TRUE(market.has_value()) << market.error().message;
+	EXPECT_TRUE(market->ticker.empty());
+	ASSERT_TRUE(market->custom_strike.has_value());
+	EXPECT_EQ(market->custom_strike->text,
+			  R"({"a":null,"b":1,"c":{"d":null},"arr":[null,{"e":null}]})");
+
+	// A null at the optional RawJson field itself still reads as absent.
+	const kalshi::Result<kalshi::Market> null_strike = kalshi::detail::decode<kalshi::Market>(
+		response(200, R"({"ticker":null,"custom_strike":null})"));
+	ASSERT_TRUE(null_strike.has_value()) << null_strike.error().message;
+	EXPECT_FALSE(null_strike->custom_strike.has_value());
+
+	// Non-optional RawJson keeps inner nulls verbatim, and reads as empty when itself null.
+	const kalshi::Result<kalshi::Milestone> milestone = kalshi::detail::decode<kalshi::Milestone>(
+		response(200, R"({"id":null,"details":{"k":null,"nested":{"m":null}}})"));
+	ASSERT_TRUE(milestone.has_value()) << milestone.error().message;
+	EXPECT_TRUE(milestone->id.empty());
+	EXPECT_EQ(milestone->details.text, R"({"k":null,"nested":{"m":null}})");
+
+	const kalshi::Result<kalshi::Milestone> null_milestone =
+		kalshi::detail::decode<kalshi::Milestone>(response(200, R"({"id":null,"details":null})"));
+	ASSERT_TRUE(null_milestone.has_value()) << null_milestone.error().message;
+	EXPECT_TRUE(null_milestone->details.text.empty());
+}
+
+TEST(ApiSupport, DecodeRetryDistinguishesStructVectorsFromRawJsonVectorsAndMaps) {
+	// GetEventsResponse::events is std::vector<EventData>, NOT RawJson: nulls on
+	// EventData / Market fields inside events must still be stripped, while
+	// product_metadata, custom_strike, and milestone details keep inner nulls.
+	const kalshi::Result<kalshi::GetEventsResponse> events = kalshi::detail::decode<
+		kalshi::GetEventsResponse>(response(
+		200,
+		R"({"cursor":null,"events":[{"event_ticker":"E1","title":null,"product_metadata":{"p":null},"markets":[{"ticker":null,"custom_strike":{"s":null}}]}],"milestones":[{"id":null,"details":{"d":null}}]})"));
+	ASSERT_TRUE(events.has_value()) << events.error().message;
+	EXPECT_TRUE(events->cursor.empty());
+	ASSERT_EQ(events->events.size(), 1U);
+	EXPECT_EQ(events->events[0].event_ticker, "E1");
+	EXPECT_TRUE(events->events[0].title.empty());
+	ASSERT_TRUE(events->events[0].product_metadata.has_value());
+	EXPECT_EQ(events->events[0].product_metadata->text, R"({"p":null})");
+	ASSERT_TRUE(events->events[0].markets.has_value());
+	ASSERT_EQ(events->events[0].markets->size(), 1U);
+	EXPECT_TRUE((*events->events[0].markets)[0].ticker.empty());
+	ASSERT_TRUE((*events->events[0].markets)[0].custom_strike.has_value());
+	EXPECT_EQ((*events->events[0].markets)[0].custom_strike->text, R"({"s":null})");
+	ASSERT_TRUE(events->milestones.has_value());
+	ASSERT_EQ(events->milestones->size(), 1U);
+	EXPECT_EQ((*events->milestones)[0].details.text, R"({"d":null})");
+
+	// PlayByPlayPeriodsItem::events is std::optional<std::vector<RawJson>>.
+	const std::span<const std::string_view> game_paths =
+		kalshi::detail::raw_json_paths<kalshi::GetGameStatsResponse>();
+	ASSERT_EQ(game_paths.size(), 1U);
+	EXPECT_EQ(game_paths[0], "pbp.periods.events");
+
+	// Containers with std::vector<RawJson>, std::map<std::string, RawJson>, and
+	// std::map<std::string, Market> preserve RawJson leaves while stripping non-RawJson nulls.
+	const kalshi::Result<raw_json_test_types::RawJsonContainers> containers = kalshi::detail::decode<
+		raw_json_test_types::RawJsonContainers>(response(
+		200,
+		R"({"label":null,"events":[{"x":null,"deep":{"y":null}},{"z":1}],"by_key":{"k1":{"a":null},"k2":[null,{"b":null}]},"markets_by_key":{"M1":{"ticker":null,"custom_strike":{"c":null}}}} )"));
+	ASSERT_TRUE(containers.has_value()) << containers.error().message;
+	EXPECT_TRUE(containers->label.empty());
+	ASSERT_TRUE(containers->events.has_value());
+	ASSERT_EQ(containers->events->size(), 2U);
+	EXPECT_EQ((*containers->events)[0].text, R"({"x":null,"deep":{"y":null}})");
+	EXPECT_EQ((*containers->events)[1].text, R"({"z":1})");
+	ASSERT_EQ(containers->by_key.size(), 2U);
+	EXPECT_EQ(containers->by_key.at("k1").text, R"({"a":null})");
+	EXPECT_EQ(containers->by_key.at("k2").text, R"([null,{"b":null}])");
+	ASSERT_EQ(containers->markets_by_key.size(), 1U);
+	EXPECT_TRUE(containers->markets_by_key.at("M1").ticker.empty());
+	ASSERT_TRUE(containers->markets_by_key.at("M1").custom_strike.has_value());
+	EXPECT_EQ(containers->markets_by_key.at("M1").custom_strike->text, R"({"c":null})");
+}
+
+TEST(ApiSupport, MalformedJsonInsideRawJsonIsStillRejectedOnRetry) {
+	for (const std::string_view bad :
+		 {std::string_view{R"({"a":})"}, std::string_view{R"([1,])"}, std::string_view{R"(01)"},
+		  std::string_view{R"(1.)"}, std::string_view{R"(NaN)"}, std::string_view{R"("\x")"},
+		  std::string_view{R"(tru)"}}) {
+		for (const std::string_view ticker :
+			 {std::string_view{R"("A")"}, std::string_view{R"(null)"}}) {
+			const std::string body = R"({"ticker":)" + std::string{ticker} +
+									 R"(,"custom_strike":)" + std::string{bad} + "}";
+			const kalshi::Result<kalshi::Market> decoded =
+				kalshi::detail::decode<kalshi::Market>(response(200, body));
+			ASSERT_FALSE(decoded.has_value()) << body;
+			EXPECT_EQ(decoded.error().code, kalshi::ErrorCode::ParseError) << body;
+		}
+	}
+}
+
+TEST(ApiSupport, StripNullMembersPreservePathsHandlesNestingAndLiteralDots) {
+	constexpr std::array<std::string_view, 1> kPaths{"a.b"};
+	// A root key literally containing a dot must not match the two-segment path "a.b".
+	EXPECT_EQ(kalshi::detail::strip_null_members(
+				  R"({"a.b":{"x":null},"a":{"b":{"y":null},"c":null}})", kPaths),
+			  R"({"a.b":{},"a":{"b":{"y":null}}})");
+
+	// Escaped keys decode to their logical name for path matching.
+	constexpr std::array<std::string_view, 1> kStrike{"custom_strike"};
+	EXPECT_EQ(kalshi::detail::strip_null_members(
+				  R"({"ticker":null,"\u0063ustom_strike":{"a": null, "b": 2}})", kStrike),
+			  R"({"\u0063ustom_strike":{"a": null, "b": 2}})");
+
+	// Deep nesting inside a preserved subtree stays iterative and does not overflow the stack.
+	constexpr std::size_t kDepth = 5000;
+	std::string deep;
+	deep.reserve(kDepth * 6 + 64);
+	deep.append(R"({"drop":null,"a":{"b":)");
+	for (std::size_t k = 0; k < kDepth; ++k) {
+		deep.append(R"({"x":)");
+	}
+	deep.append("null");
+	for (std::size_t k = 0; k < kDepth; ++k) {
+		deep.push_back('}');
+	}
+	deep.append("}}");
+	const std::string stripped = kalshi::detail::strip_null_members(deep, kPaths);
+	EXPECT_EQ(stripped.find("drop"), std::string::npos);
+	EXPECT_NE(stripped.find("null"), std::string::npos);
 }
 
 TEST(ApiSupport, EncodedBodiesOmitUnsetOptionalsAndKeepSpecOrder) {

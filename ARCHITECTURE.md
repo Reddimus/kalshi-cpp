@@ -58,8 +58,8 @@ it, so consumers need only OpenSSL, libcurl, and libwebsockets.
   rounding.
 - Glaze reads and writes every JSON payload through compile-time reflection.
   When Kalshi sends `null` for a field its spec marks non-null, the parser
-  strips null members and tries once more, but only after validating the whole
-  document.
+  strips null members outside `RawJson` fields and tries once more, but only
+  after validating the whole document.
 
 ## REST requests
 

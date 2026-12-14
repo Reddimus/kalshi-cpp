@@ -29,3 +29,7 @@ indent_size = 2
 
 [*.md]
 trim_trailing_whitespace = false
+
+[fuzz/seeds/**]
+insert_final_newline = false
+trim_trailing_whitespace = false

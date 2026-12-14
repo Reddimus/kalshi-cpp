@@ -15,7 +15,9 @@ concurrency:
 
 env:
   CTEST_OUTPUT_ON_FAILURE: "1"
+  ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=1:strict_string_checks=1
   UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+  TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
 
 jobs:
   build-linux:
@@ -169,6 +171,26 @@ jobs:
         run: >-
           make tidy CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER=clang++-18
           -DCMAKE_CXX_FLAGS=-stdlib=libc++"
+
+  fuzz-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build \
+            pkg-config clang-19 libclang-rt-19-dev libcurl4-openssl-dev libssl-dev libwebsockets-dev
+      - name: Build libFuzzer targets and replay seed corpus
+        run: |
+          cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=clang++-19 -DKALSHI_BUILD_FUZZERS=ON \
+            -DKALSHI_BUILD_TESTS=OFF -DKALSHI_BUILD_EXAMPLES=OFF -DKALSHI_WARNINGS_AS_ERRORS=ON
+          cmake --build build-fuzz --target fuzz_strip_nulls fuzz_rest_decode fuzz_ws_frames --parallel
+          ./build-fuzz/fuzz/fuzz_strip_nulls -runs=0 fuzz/seeds/strip_nulls/*
+          ./build-fuzz/fuzz/fuzz_rest_decode -runs=0 fuzz/seeds/rest_decode/*
+          ./build-fuzz/fuzz/fuzz_ws_frames -runs=0 fuzz/seeds/ws_frames/*
 
   consumer-smoke:
     runs-on: ubuntu-24.04

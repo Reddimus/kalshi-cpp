@@ -1,0 +1,1 @@
+{"type":"orderbook_delta","sid":2,"seq":3,"msg":{"market_ticker":"KXA","price_dollars":"0.5200","delta_fp":"-10.00","side":"yes"}}

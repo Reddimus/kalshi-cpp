@@ -1,7 +1,7 @@
 # Fetching Glaze needs CMake 3.31; an installed Glaze works with 3.21.
 cmake_minimum_required(VERSION 3.21...4.4)
 project(kalshi-cpp
-    VERSION 0.14.0
+    VERSION 0.14.1
     DESCRIPTION "C++23 client for the Kalshi Predictions API"
     HOMEPAGE_URL "https://github.com/Reddimus/kalshi-cpp"
     LANGUAGES CXX)
@@ -9,6 +9,7 @@ project(kalshi-cpp
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include(GNUInstallDirs)
@@ -19,6 +20,7 @@ include(CMakePackageConfigHelpers)
 option(KALSHI_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
 option(KALSHI_BUILD_EXAMPLES "Build the examples" ${PROJECT_IS_TOP_LEVEL})
 option(KALSHI_BUILD_BENCHMARKS "Build Google Benchmark targets" OFF)
+option(KALSHI_BUILD_FUZZERS "Build libFuzzer targets (requires Clang with libFuzzer)" OFF)
 option(KALSHI_USE_SYSTEM_GLAZE "Use an installed Glaze instead of fetching it" OFF)
 option(KALSHI_ENABLE_LTO "Enable interprocedural optimization for project targets" OFF)
 option(KALSHI_NATIVE_ARCH "Tune project targets for this machine's CPU (-march=native)" OFF)
@@ -32,6 +34,9 @@ option(KALSHI_INSTALL "Generate install rules and package files" ${PROJECT_IS_TO
 
 if(KALSHI_ENABLE_SANITIZERS AND KALSHI_ENABLE_THREAD_SANITIZER)
     message(FATAL_ERROR "AddressSanitizer and ThreadSanitizer require separate builds")
+endif()
+if(KALSHI_BUILD_FUZZERS AND (KALSHI_ENABLE_THREAD_SANITIZER OR KALSHI_ENABLE_COVERAGE))
+    message(FATAL_ERROR "KALSHI_BUILD_FUZZERS cannot be combined with TSan or coverage")
 endif()
 
 # -march=native names the build machine's CPU, so compilers reject it when
@@ -63,7 +68,27 @@ endif()
 
 # Instrumentation applies to every target in this tree, including fetched
 # dependencies, so ASan container checks and TSan see consistent code.
-if(KALSHI_ENABLE_SANITIZERS)
+if(KALSHI_BUILD_FUZZERS)
+    if(MSVC)
+        message(FATAL_ERROR "KALSHI_BUILD_FUZZERS is not supported with MSVC")
+    endif()
+    include(CheckCXXSourceCompiles)
+    include(CMakePushCheckState)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_FLAGS "-fsanitize=fuzzer-no-link,address,undefined")
+    set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=fuzzer,address,undefined")
+    unset(KALSHI_LIBFUZZER_WORKS CACHE)
+    check_cxx_source_compiles(
+        "#include <cstddef>\n#include <cstdint>\nextern \"C\" int LLVMFuzzerTestOneInput(const std::uint8_t*, std::size_t) { return 0; }\n"
+        KALSHI_LIBFUZZER_WORKS)
+    cmake_pop_check_state()
+    if(NOT KALSHI_LIBFUZZER_WORKS)
+        message(FATAL_ERROR "KALSHI_BUILD_FUZZERS requires a Clang toolchain with libFuzzer")
+    endif()
+    add_compile_options(-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all
+        -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+elseif(KALSHI_ENABLE_SANITIZERS)
     if(MSVC)
         message(FATAL_ERROR "AddressSanitizer and UndefinedBehaviorSanitizer options are not supported with MSVC")
     endif()
@@ -151,7 +176,8 @@ add_subdirectory(src)
 # because ASan and TSan replace operator new themselves; coverage builds skip
 # it too.
 if((KALSHI_BUILD_TESTS OR KALSHI_BUILD_BENCHMARKS) AND NOT KALSHI_ENABLE_SANITIZERS
-    AND NOT KALSHI_ENABLE_THREAD_SANITIZER AND NOT KALSHI_ENABLE_COVERAGE)
+    AND NOT KALSHI_ENABLE_THREAD_SANITIZER AND NOT KALSHI_ENABLE_COVERAGE
+    AND NOT KALSHI_BUILD_FUZZERS)
     add_library(kalshi_allocation_counter OBJECT tests/support/allocation_counter.cpp)
     target_include_directories(kalshi_allocation_counter PUBLIC ${PROJECT_SOURCE_DIR}/tests)
     target_compile_definitions(kalshi_allocation_counter PUBLIC KALSHI_COUNT_ALLOCATIONS)
@@ -185,6 +211,10 @@ if(KALSHI_BUILD_BENCHMARKS)
     set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(benchmark)
     add_subdirectory(benchmarks)
+endif()
+
+if(KALSHI_BUILD_FUZZERS)
+    add_subdirectory(fuzz)
 endif()
 
 if(KALSHI_INSTALL)
