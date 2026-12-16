@@ -33,7 +33,7 @@ jobs:
             libwebsockets-dev
       - name: Lint
         run: make lint CLANG_FORMAT=clang-format-18
-      - uses: hendrikmuhs/ccache-action@c8eb9d11a6190c4bad1cf7dbe822b648672895ae # v1.2.27
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           key: linux-release
       - name: Build
@@ -66,7 +66,7 @@ jobs:
           test -n "$openssl" || { echo "libwebsockets does not depend on an openssl@ formula"; exit 1; }
           echo "PKG_CONFIG_PATH=$(brew --prefix "$openssl")/lib/pkgconfig:$(brew --prefix libwebsockets)/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "CMAKE_PREFIX_PATH=$(brew --prefix "$openssl")" >> "$GITHUB_ENV"
-      - uses: hendrikmuhs/ccache-action@c8eb9d11a6190c4bad1cf7dbe822b648672895ae # v1.2.27
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           key: macos-release
       # 13.3 is the documented minimum; std::to_chars(double) needs it.
@@ -130,7 +130,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential ninja-build \
             pkg-config libcurl4-openssl-dev libssl-dev libwebsockets-dev
-      - uses: hendrikmuhs/ccache-action@c8eb9d11a6190c4bad1cf7dbe822b648672895ae # v1.2.27
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           key: linux-asan
       - name: ASan and UBSan
@@ -146,7 +146,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential ninja-build \
             pkg-config libcurl4-openssl-dev libssl-dev libwebsockets-dev
-      - uses: hendrikmuhs/ccache-action@c8eb9d11a6190c4bad1cf7dbe822b648672895ae # v1.2.27
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           key: linux-tsan
       # TSan cannot map its shadow memory with the runner kernel's default ASLR entropy.
