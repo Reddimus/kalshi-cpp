@@ -56,6 +56,12 @@ WsError gave_up_error(std::uint32_t attempts) {
 // server that accepts and then closes at once still backs off and gives up.
 constexpr std::chrono::seconds kStableConnection{10};
 
+constexpr std::chrono::milliseconds kMaxConnectTimeout{0x7fffffff};
+
+std::chrono::milliseconds bounded_connect_timeout(std::chrono::milliseconds timeout) noexcept {
+	return std::min(timeout, kMaxConnectTimeout);
+}
+
 std::uint16_t seconds_field(std::chrono::seconds value) {
 	return static_cast<std::uint16_t>(std::clamp<std::int64_t>(value.count(), 1, 65535));
 }
@@ -87,13 +93,15 @@ int reject_every_certificate(X509_STORE_CTX* /*chain*/, void* /*unused*/) noexce
 /// among them yet.
 void trust_default_verify_paths_only(SSL_CTX* tls) noexcept {
 	X509_STORE* trusted = X509_STORE_new();
-	bool complete = trusted != nullptr && X509_STORE_set_default_paths(trusted) == 1;
+	X509_STORE* existing = SSL_CTX_get_cert_store(tls);
+	bool complete =
+		trusted != nullptr && existing != nullptr && X509_STORE_set_default_paths(trusted) == 1;
 	if (complete) {
 #if OPENSSL_VERSION_NUMBER >= 0x30300000L
-		STACK_OF(X509_OBJECT)* loaded = X509_STORE_get1_objects(SSL_CTX_get_cert_store(tls));
+		STACK_OF(X509_OBJECT)* loaded = X509_STORE_get1_objects(existing);
 		complete = loaded != nullptr;
 #else
-		STACK_OF(X509_OBJECT)* loaded = X509_STORE_get0_objects(SSL_CTX_get_cert_store(tls));
+		STACK_OF(X509_OBJECT)* loaded = X509_STORE_get0_objects(existing);
 #endif
 		for (int index = 0; complete && index < sk_X509_OBJECT_num(loaded); ++index) {
 			const X509_OBJECT* object = sk_X509_OBJECT_value(loaded, index);
@@ -151,6 +159,8 @@ thread_local std::uint64_t reporting_client = 0;
 /// The client whose connect() this thread is in, making its first attempt, during
 /// which libwebsockets can run the client's callbacks on this thread; 0 for none.
 thread_local std::uint64_t attempting_client = 0;
+/// The client whose network service thread this is; 0 on caller threads.
+thread_local std::uint64_t service_client = 0;
 
 /// Sets a thread-local client mark for a scope.
 class ClientMark {
@@ -253,6 +263,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		const std::lock_guard lock(mutex);
 		return service_id == std::this_thread::get_id();
 	}
+
+	[[nodiscard]] static bool on_any_service_thread() noexcept { return service_client != 0; }
 
 	// ----- callbacks to the user --------------------------------------------
 
@@ -387,11 +399,12 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		// Needed for client TLS; keep_openssl_initialized() stops its cleanup.
 		keep_openssl_initialized();
 		info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+		const std::chrono::milliseconds connect_timeout =
+			bounded_connect_timeout(config.connect_timeout);
 		// Bounds each reconnect's handshake the way connect_timeout bounds the first.
 		const std::int64_t timeout_secs = std::max<std::int64_t>(
-			1, std::chrono::ceil<std::chrono::seconds>(config.connect_timeout).count());
-		info.timeout_secs = static_cast<unsigned int>(std::min<std::int64_t>(
-			timeout_secs, static_cast<std::int64_t>((std::numeric_limits<unsigned int>::max)())));
+			1, std::chrono::ceil<std::chrono::seconds>(connect_timeout).count());
+		info.timeout_secs = static_cast<unsigned int>(timeout_secs);
 		lws_context* created = lws_create_context(&info);
 		if (created == nullptr) {
 			return std::unexpected(Error::network("Failed to create the WebSocket context"));
@@ -463,7 +476,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 
 		std::unique_lock lock(mutex);
-		const bool settled = changed.wait_for(lock, config.connect_timeout, [&] {
+		const bool settled = changed.wait_for(lock, connect_timeout, [&] {
 			return state == WsState::Connected || connect_error.has_value() || stopping ||
 				   established;
 		});
@@ -472,9 +485,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			(established && state == WsState::Reconnecting && !stopping && config.auto_reconnect)) {
 			return {};
 		}
-		Error error =
-			Error::network("Timed out after " + std::to_string(config.connect_timeout.count()) +
-						   " ms waiting for the WebSocket handshake");
+		Error error = Error::network("Timed out after " + std::to_string(connect_timeout.count()) +
+									 " ms waiting for the WebSocket handshake");
 		if (connect_error) {
 			error = *connect_error;
 		} else if (established && !aborted) {
@@ -559,9 +571,13 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 
 	void disconnect() {
 		stop(true, true); // also interrupts a connect() in progress
-		if (on_service_thread()) {
-			// The thread exits once this callback returns; connect() or ~Impl reaps it.
-			report(WsState::Disconnected);
+		if (on_service_thread() || on_any_service_thread()) {
+			// A network thread cannot join itself or another client's network thread
+			// (two clients disconnecting each other from callbacks would deadlock).
+			// The stopped thread exits on its own; connect() or ~Impl reaps it.
+			if (attempting_client != serial) {
+				report_ended(current_session());
+			}
 			return;
 		}
 		std::uint64_t ended = 0;
@@ -589,8 +605,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		error_callback.set(nullptr);
 		state_callback.set(nullptr);
 		stop(true);
-		if (on_service_thread()) {
-			// The thread holds its own reference and finishes after this callback.
+		if (on_service_thread() || on_any_service_thread()) {
+			// A network thread cannot join itself or another client's network thread.
+			// The thread holds its own reference and finishes once stopped.
 			std::thread self;
 			detail::Orphans::Finished finished;
 			{
@@ -610,6 +627,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	void run() {
+		const ClientMark running_mark(service_client, serial);
 #ifndef _WIN32
 		// OpenSSL sends with write(), which raises SIGPIPE once the peer has reset the
 		// connection. libwebsockets ignores SIGPIPE process-wide, but the app may restore
@@ -801,7 +819,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					deliver(WsError{0, "WebSocket message exceeds max_message_bytes"});
 					return -1;
 				}
-				rx.append(static_cast<const char*>(in), len);
+				if (in != nullptr && len > 0) {
+					rx.append(static_cast<const char*>(in), len);
+				}
 				if (lws_is_final_fragment(connection) != 0 &&
 					lws_remaining_packet_payload(connection) == 0) {
 					on_frame(connection);
@@ -1040,8 +1060,9 @@ WebSocketClient::WebSocketClient(Signer signer, WsConfig config)
 	: impl_(std::make_shared<Impl>(std::move(signer), std::move(config))) {}
 
 WebSocketClient::~WebSocketClient() {
-	if (impl_) {
-		impl_->destroy();
+	const std::shared_ptr<Impl> impl = std::move(impl_);
+	if (impl) {
+		impl->destroy();
 	}
 }
 
@@ -1049,30 +1070,34 @@ WebSocketClient::WebSocketClient(WebSocketClient&& other) noexcept = default;
 
 WebSocketClient& WebSocketClient::operator=(WebSocketClient&& other) noexcept {
 	if (this != &other) {
-		if (impl_) {
-			impl_->destroy();
-		}
+		const std::shared_ptr<Impl> old = std::move(impl_);
 		impl_ = std::move(other.impl_);
+		if (old) {
+			old->destroy();
+		}
 	}
 	return *this;
 }
 
 Result<void> WebSocketClient::connect() {
-	return impl_ ? impl_->connect() : std::unexpected(moved_from());
+	const std::shared_ptr<Impl> impl = impl_;
+	return impl ? impl->connect() : std::unexpected(moved_from());
 }
 
 void WebSocketClient::disconnect() {
-	if (impl_) {
-		impl_->disconnect();
+	const std::shared_ptr<Impl> impl = impl_;
+	if (impl) {
+		impl->disconnect();
 	}
 }
 
 WsState WebSocketClient::state() const noexcept {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return WsState::Disconnected;
 	}
-	const std::lock_guard lock(impl_->mutex);
-	return impl_->state;
+	const std::lock_guard lock(impl->mutex);
+	return impl->state;
 }
 
 bool WebSocketClient::is_connected() const noexcept {
@@ -1081,38 +1106,41 @@ bool WebSocketClient::is_connected() const noexcept {
 
 Result<ws::Subscription> WebSocketClient::subscribe(ws::Channel channel,
 													ws::SubscribeParams params) {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return std::unexpected(moved_from());
 	}
 	std::vector<std::string> frames;
-	const std::lock_guard lock(impl_->mutex);
-	Result<ws::Subscription> subscription = impl_->registry.subscribe(
-		channel, std::move(params), impl_->state == WsState::Connected, frames);
-	impl_->queue(frames);
+	const std::lock_guard lock(impl->mutex);
+	Result<ws::Subscription> subscription = impl->registry.subscribe(
+		channel, std::move(params), impl->state == WsState::Connected, frames);
+	impl->queue(frames);
 	return subscription;
 }
 
 Result<void> WebSocketClient::unsubscribe(ws::Subscription subscription) {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return std::unexpected(moved_from());
 	}
 	std::vector<std::string> frames;
-	const std::lock_guard lock(impl_->mutex);
-	Result<void> result = impl_->registry.unsubscribe(subscription, frames);
-	impl_->queue(frames);
+	const std::lock_guard lock(impl->mutex);
+	Result<void> result = impl->registry.unsubscribe(subscription, frames);
+	impl->queue(frames);
 	return result;
 }
 
 Result<void> WebSocketClient::update_subscription(ws::Subscription subscription,
 												  const ws::UpdateSubscriptionParams& params) {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return std::unexpected(moved_from());
 	}
 	std::vector<std::string> frames;
-	const std::lock_guard lock(impl_->mutex);
+	const std::lock_guard lock(impl->mutex);
 	Result<void> result =
-		impl_->registry.update(subscription, params, impl_->state == WsState::Connected, frames);
-	impl_->queue(frames);
+		impl->registry.update(subscription, params, impl->state == WsState::Connected, frames);
+	impl->queue(frames);
 	return result;
 }
 
@@ -1135,42 +1163,47 @@ Result<void> WebSocketClient::request_snapshot(ws::Subscription subscription,
 }
 
 Result<std::int64_t> WebSocketClient::list_subscriptions() {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return std::unexpected(moved_from());
 	}
 	std::vector<std::string> frames;
-	const std::lock_guard lock(impl_->mutex);
-	if (impl_->state != WsState::Connected) {
+	const std::lock_guard lock(impl->mutex);
+	if (impl->state != WsState::Connected) {
 		return std::unexpected(Error::network("Not connected"));
 	}
-	const std::int64_t id = impl_->registry.list_subscriptions(frames);
-	impl_->queue(frames);
+	const std::int64_t id = impl->registry.list_subscriptions(frames);
+	impl->queue(frames);
 	return id;
 }
 
 std::vector<ws::Subscription> WebSocketClient::subscriptions() const {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return {};
 	}
-	const std::lock_guard lock(impl_->mutex);
-	return impl_->registry.subscriptions();
+	const std::lock_guard lock(impl->mutex);
+	return impl->registry.subscriptions();
 }
 
 void WebSocketClient::on_message(std::function<void(const WsMessage&)> callback) {
-	if (impl_) {
-		impl_->message_callback.set(std::move(callback));
+	const std::shared_ptr<Impl> impl = impl_;
+	if (impl) {
+		impl->message_callback.set(std::move(callback));
 	}
 }
 
 void WebSocketClient::on_error(std::function<void(const WsError&)> callback) {
-	if (impl_) {
-		impl_->error_callback.set(std::move(callback));
+	const std::shared_ptr<Impl> impl = impl_;
+	if (impl) {
+		impl->error_callback.set(std::move(callback));
 	}
 }
 
 void WebSocketClient::on_state_change(std::function<void(WsState)> callback) {
-	if (impl_) {
-		impl_->state_callback.set(std::move(callback));
+	const std::shared_ptr<Impl> impl = impl_;
+	if (impl) {
+		impl->state_callback.set(std::move(callback));
 	}
 }
 

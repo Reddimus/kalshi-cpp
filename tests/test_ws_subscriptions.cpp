@@ -2409,3 +2409,28 @@ TEST(WsSubscriptions, DataCompletesOnlyItsOwnSubscriptionsRequests) {
 	ASSERT_TRUE(error.error.has_value());
 	EXPECT_EQ(error.error->subscription, book);
 }
+
+TEST(WsSubscriptions, NonMutatingUpdateOkDoesNotOverwriteTrackedMarkets) {
+	SubscriptionRegistry registry;
+	std::vector<std::string> frames;
+	const kalshi::ws::Subscription book =
+		confirmed(registry, Channel::OrderbookDelta, {.market_tickers = {"KXA", "KXB"}}, 3);
+
+	ASSERT_TRUE(registry.update(
+		book, {.market_tickers = {"KXA"}, .action = kalshi::ws::UpdateAction::GetSnapshot}, true,
+		frames));
+	const std::int64_t subset_cmd = id_of(frames.back());
+	(void)registry.on_ok({subset_cmd, 3, std::nullopt, R"({"market_tickers":["KXA"]})"});
+
+	ASSERT_TRUE(registry.update(
+		book, {.market_tickers = {"KXB"}, .action = kalshi::ws::UpdateAction::GetSnapshot}, true,
+		frames));
+	const std::int64_t empty_cmd = id_of(frames.back());
+	(void)registry.on_ok({empty_cmd, 3, std::nullopt, R"({"market_tickers":[]})"});
+
+	frames.clear();
+	registry.on_disconnected();
+	registry.on_connected(frames);
+	ASSERT_EQ(frames.size(), 1U);
+	EXPECT_NE(frames[0].find(R"("market_tickers":["KXA","KXB"]})"), std::string::npos) << frames[0];
+}

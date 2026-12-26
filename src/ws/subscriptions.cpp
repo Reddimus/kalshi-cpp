@@ -734,15 +734,17 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 		// them (even when empty, e.g. after server-pruned determined markets);
 		// fall back to local merge only when omitted (e.g. skip_ticker_ack).
 		const ws::UpdateSubscriptionParams& upd = *command.update;
-		if (entry->selector == MarketSelector::Tickers && parsed.has_market_tickers) {
-			entry->params.market_ticker.reset();
-			entry->params.market_tickers = updated.market_tickers;
-		} else if (entry->selector == MarketSelector::Ids && parsed.has_market_ids) {
-			entry->params.market_id.reset();
-			entry->params.market_ids = updated.market_ids;
-		} else if (upd.action == ws::UpdateAction::AddMarkets ||
-				   upd.action == ws::UpdateAction::DeleteMarkets) {
-			apply(entry->params, upd);
+		if (upd.action == ws::UpdateAction::AddMarkets ||
+			upd.action == ws::UpdateAction::DeleteMarkets) {
+			if (entry->selector == MarketSelector::Tickers && parsed.has_market_tickers) {
+				entry->params.market_ticker.reset();
+				entry->params.market_tickers = updated.market_tickers;
+			} else if (entry->selector == MarketSelector::Ids && parsed.has_market_ids) {
+				entry->params.market_id.reset();
+				entry->params.market_ids = updated.market_ids;
+			} else {
+				apply(entry->params, upd);
+			}
 		}
 		if (upd.action == ws::UpdateAction::SubscribeIndices ||
 			upd.action == ws::UpdateAction::UnsubscribeIndices) {

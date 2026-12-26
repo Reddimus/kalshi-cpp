@@ -1088,3 +1088,111 @@ TEST_F(WsClient, MaxMessageBytesBoundsReassembledMessages) {
 		EXPECT_TRUE(recorder.reached(kalshi::WsState::Disconnected));
 	}
 }
+
+TEST_F(WsClient, ExtremeConnectTimeoutDoesNotOverflowOrHang) {
+	kalshi::WsConfig config = local(server);
+	config.connect_timeout = std::chrono::milliseconds::max();
+	config.auto_reconnect = false;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+
+	const kalshi::Result<void> connected = ws.connect();
+	ASSERT_TRUE(connected.has_value()) << connected.error().message;
+	EXPECT_TRUE(ws.is_connected());
+	ws.disconnect();
+
+	server.reject(true);
+	const kalshi::Result<void> refused = ws.connect();
+	ASSERT_FALSE(refused.has_value());
+	EXPECT_EQ(refused.error().code, kalshi::ErrorCode::NetworkError);
+	EXPECT_FALSE(ws.is_connected());
+}
+
+// Destroying a WebSocketClient from its Connected callback while connect() is
+// still returning must keep Impl alive until connect() finishes.
+TEST_F(WsClient, DestroyingClientInConnectedCallbackDuringConnectIsSafe) {
+	for (int attempt = 0; attempt < 5; ++attempt) {
+		SCOPED_TRACE(attempt);
+		std::shared_ptr<std::unique_ptr<kalshi::WebSocketClient>> holder =
+			std::make_shared<std::unique_ptr<kalshi::WebSocketClient>>();
+		std::shared_ptr<std::promise<void>> destroyed = std::make_shared<std::promise<void>>();
+		std::future<void> destroyed_future = destroyed->get_future();
+		kalshi::WsConfig config = local(server);
+		config.auto_reconnect = false;
+		*holder = std::make_unique<kalshi::WebSocketClient>(kalshi::test::make_signer(), config);
+		kalshi::WebSocketClient* raw = holder->get();
+		raw->on_state_change([holder, destroyed](kalshi::WsState state) {
+			if (state == kalshi::WsState::Connected) {
+				holder->reset();
+				destroyed->set_value();
+			}
+		});
+		const kalshi::Result<void> result = raw->connect();
+		ASSERT_EQ(destroyed_future.wait_for(5s), std::future_status::ready);
+		(void)result;
+	}
+}
+
+// Two clients simultaneously disconnecting each other from their own network
+// threads must not deadlock joining each other's service threads.
+TEST_F(WsClient, ReciprocalNetworkThreadDisconnectsDoNotDeadlock) {
+	WsTestServer other_server;
+	ASSERT_TRUE(other_server.running());
+	std::mutex rendezvous_mutex;
+	std::condition_variable rendezvous_cv;
+	int arrived = 0;
+	const auto wait_both = [&] {
+		std::unique_lock lock(rendezvous_mutex);
+		++arrived;
+		rendezvous_cv.notify_all();
+		return rendezvous_cv.wait_for(lock, 5s, [&] { return arrived == 2; });
+	};
+	std::promise<void> a_done;
+	std::promise<void> b_done;
+	std::future<void> a_done_future = a_done.get_future();
+	std::future<void> b_done_future = b_done.get_future();
+	std::atomic<bool> a_once{false};
+	std::atomic<bool> b_once{false};
+	Recorder a_recorder;
+	Recorder b_recorder;
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(server));
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), local(other_server));
+	a_recorder.attach(a);
+	b_recorder.attach(b);
+	a.on_error([&](const kalshi::WsError&) {
+		if (a_once.exchange(true)) {
+			return;
+		}
+		if (wait_both()) {
+			b.disconnect();
+		}
+		a_done.set_value();
+	});
+	b.on_error([&](const kalshi::WsError&) {
+		if (b_once.exchange(true)) {
+			return;
+		}
+		if (wait_both()) {
+			a.disconnect();
+		}
+		b_done.set_value();
+	});
+	ASSERT_TRUE(a.connect().has_value());
+	ASSERT_TRUE(b.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	ASSERT_TRUE(other_server.wait_for_connections(1));
+
+	server.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"hold-a"}})");
+	other_server.send(R"({"type":"error","id":2,"msg":{"code":1,"msg":"hold-b"}})");
+
+	if (a_done_future.wait_for(5s) != std::future_status::ready ||
+		b_done_future.wait_for(5s) != std::future_status::ready) {
+		ADD_FAILURE() << "Reciprocal network-thread disconnect() deadlocked";
+		std::_Exit(1); // the deadlocked threads would hang the test binary
+	}
+	a.disconnect();
+	b.disconnect();
+	EXPECT_EQ(a.state(), kalshi::WsState::Disconnected);
+	EXPECT_EQ(b.state(), kalshi::WsState::Disconnected);
+	EXPECT_TRUE(a_recorder.reached(kalshi::WsState::Disconnected));
+	EXPECT_TRUE(b_recorder.reached(kalshi::WsState::Disconnected));
+}

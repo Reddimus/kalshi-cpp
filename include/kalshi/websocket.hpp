@@ -60,7 +60,8 @@ struct WsConfig {
 	/// and `SSL_CERT_DIR` override, or on Windows in the system's root store.
 	/// REST calls trust what libcurl trusts, which can differ.
 	std::string url{websocket_url(Environment::Production)};
-	/// How long `connect()` waits for the handshake.
+	/// How long `connect()` waits for the handshake. Must be positive; durations
+	/// above 2^31 - 1 milliseconds (about 24.8 days) are capped there.
 	std::chrono::milliseconds connect_timeout{std::chrono::seconds{10}};
 	/// Reconnect and resubscribe after the connection drops.
 	bool auto_reconnect{true};

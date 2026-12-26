@@ -6,6 +6,25 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-26
+
+### Fixed
+
+- Cap `WsConfig::connect_timeout` at `2^31 - 1` milliseconds (~24.8 days), matching
+  `ClientConfig::connect_timeout`, preventing signed 64-bit nanosecond overflow and hangs in
+  `std::condition_variable::wait_for` on extreme timeouts.
+- Guard WebSocket `ok` reply market-list reconciliation in `SubscriptionRegistry::on_ok` so
+  non-mutating update actions (such as `get_snapshot`) cannot overwrite the subscription's
+  tracked markets if a reply carries `market_tickers` or `market_ids`.
+- Guard empty WebSocket receive fragments against calling `std::string::append(nullptr, 0)`
+  and check `SSL_CTX_get_cert_store()` for null before cloning OpenSSL trust-store objects.
+- Keep `WebSocketClient::Impl` pinned across public calls (`connect()`, `disconnect()`, and
+  callback/subscription methods) so destroying a client inside its `Connected` callback during
+  `connect()` cannot release `Impl` while the connecting thread is still using it.
+- Avoid blocking thread joins when `disconnect()` or client destruction runs on another
+  `WebSocketClient`'s network thread, preventing deadlocks when two clients disconnect or
+  destroy each other from callbacks.
+
 ## [0.14.1] - 2026-12-13
 
 ### Fixed
@@ -1532,7 +1551,8 @@ the 0.5 API; "Migrating from 0.5" below lists what changed.
 
 ## [0.0.2] — initial public release
 
-[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.14.2...HEAD
+[0.14.2]: https://github.com/Reddimus/kalshi-cpp/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.12.1...v0.13.0
