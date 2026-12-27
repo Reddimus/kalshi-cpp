@@ -46,6 +46,12 @@ inline void set_before_worker_start_hook(void (*hook)()) noexcept {
 	before_worker_start_hook.store(hook, std::memory_order_release);
 }
 
+inline std::atomic<void (*)()> before_connect_stop_hook{nullptr};
+
+inline void set_before_connect_stop_hook(void (*hook)()) noexcept {
+	before_connect_stop_hook.store(hook, std::memory_order_release);
+}
+
 /// Move-only worker thread handle with a strictly non-blocking try_reap()
 /// that reclaims exited workers without blocking the caller or spawning a
 /// background thread.

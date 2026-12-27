@@ -631,6 +631,10 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			error = Error::network("Disconnected while connecting");
 		}
 		lock.unlock();
+		if (void (*const hook)() = detail::before_connect_stop_hook.load(std::memory_order_acquire);
+			hook != nullptr) {
+			hook();
+		}
 		stop();
 		if (!on_any_service_thread()) {
 			reap();
@@ -657,6 +661,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				if (on_any_service_thread()) {
 					deferred_end = sessions;
 				}
+			} else if (was_up && reason == StopReason::PreserveSubscriptions &&
+					   on_any_service_thread() && service_client != serial && thread.joinable()) {
+				// Another client's service thread cannot reap() this worker after a
+				// failed connect(); let run() deliver any owed Disconnected on exit.
+				deferred_end = sessions;
 			}
 			stopping = true;
 			if (reason == StopReason::Disconnect) {

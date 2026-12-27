@@ -1530,6 +1530,35 @@ struct PreWorkerGate {
 		}
 	}
 };
+
+struct ConnectStopGate {
+	inline static std::atomic<bool> armed{false};
+	inline static WsTestServer* server{nullptr};
+	inline static std::future<void>* connected{nullptr};
+	inline static std::atomic<bool> hook_saw_connected{false};
+
+	static void pause() {
+		if (!armed.exchange(false, std::memory_order_acq_rel)) {
+			return;
+		}
+		if (server != nullptr) {
+			server->hold_handshakes(false);
+		}
+		if (connected != nullptr && connected->wait_for(5s) == std::future_status::ready) {
+			hook_saw_connected.store(true, std::memory_order_release);
+		}
+	}
+};
+
+struct StopHookGuard {
+	explicit StopHookGuard(void (*hook)()) { kalshi::detail::set_before_connect_stop_hook(hook); }
+	~StopHookGuard() {
+		ConnectStopGate::armed.store(false, std::memory_order_release);
+		ConnectStopGate::server = nullptr;
+		ConnectStopGate::connected = nullptr;
+		kalshi::detail::set_before_connect_stop_hook(nullptr);
+	}
+};
 } // namespace
 
 TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconnectedAndIsolates) {
@@ -1679,6 +1708,86 @@ TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconne
 		b.disconnect();
 		c.disconnect();
 	}
+}
+
+TEST_F(WsClient, NetworkCallbackConnectTimeoutAfterWorkerConnectedReportsDisconnected) {
+	WsTestServer sa;
+	WsTestServer sb;
+	ASSERT_TRUE(sa.running());
+	ASSERT_TRUE(sb.running());
+
+	sb.hold_handshakes(true);
+	struct HoldGuard {
+		WsTestServer* srv;
+		~HoldGuard() { srv->hold_handshakes(false); }
+	} hold_guard{&sb};
+
+	kalshi::WsConfig b_cfg = local(sb);
+	b_cfg.connect_timeout = 250ms;
+	b_cfg.auto_reconnect = false;
+
+	std::mutex states_mutex;
+	std::vector<kalshi::WsState> states;
+	std::promise<void> b_connected;
+	std::future<void> b_connected_future = b_connected.get_future();
+	std::promise<void> b_disconnected;
+	std::future<void> b_disconnected_future = b_disconnected.get_future();
+	std::atomic<bool> saw_connected{false};
+	std::atomic<bool> saw_disconnected{false};
+
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(sa));
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), b_cfg);
+	b.on_state_change([&](kalshi::WsState state) {
+		{
+			const std::lock_guard lock(states_mutex);
+			states.push_back(state);
+		}
+		if (state == kalshi::WsState::Connected && !saw_connected.exchange(true)) {
+			b_connected.set_value();
+		} else if (state == kalshi::WsState::Disconnected && !saw_disconnected.exchange(true)) {
+			b_disconnected.set_value();
+		}
+	});
+
+	ConnectStopGate::server = &sb;
+	ConnectStopGate::connected = &b_connected_future;
+	ConnectStopGate::hook_saw_connected.store(false, std::memory_order_release);
+	const StopHookGuard guard(&ConnectStopGate::pause);
+
+	std::promise<kalshi::Result<void>> connect_result;
+	std::future<kalshi::Result<void>> connect_result_future = connect_result.get_future();
+	std::atomic<bool> a_once{false};
+	a.on_error([&](const kalshi::WsError&) {
+		if (!a_once.exchange(true)) {
+			connect_result.set_value(b.connect());
+		}
+	});
+
+	ASSERT_TRUE(a.connect().has_value());
+	ASSERT_TRUE(sa.wait_for_connections(1));
+
+	ConnectStopGate::armed.store(true, std::memory_order_release);
+	sa.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"timeout-race"}})");
+
+	ASSERT_EQ(connect_result_future.wait_for(5s), std::future_status::ready);
+	const kalshi::Result<void> res = connect_result_future.get();
+	ASSERT_FALSE(res.has_value());
+	EXPECT_TRUE(has(res.error().message, "Timed out")) << res.error().message;
+	EXPECT_TRUE(ConnectStopGate::hook_saw_connected.load(std::memory_order_acquire));
+
+	ASSERT_EQ(b_disconnected_future.wait_for(5s), std::future_status::ready);
+	{
+		const std::lock_guard lock(states_mutex);
+		EXPECT_EQ(states, (std::vector<kalshi::WsState>{kalshi::WsState::Connected,
+														kalshi::WsState::Disconnected}));
+	}
+	EXPECT_EQ(b.state(), kalshi::WsState::Disconnected);
+
+	ASSERT_TRUE(b.connect().has_value());
+	EXPECT_TRUE(b.is_connected());
+
+	a.disconnect();
+	b.disconnect();
 }
 
 TEST_F(WsClient, DisconnectInsideGaveUpDisconnectedCallbackStopsTrailingError) {
