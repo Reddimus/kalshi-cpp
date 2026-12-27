@@ -1779,6 +1779,15 @@ class Generator:
         out.append("} // namespace glz\n")
         return "".join(out)
 
+    def default_route_query(self, op: Operation) -> str:
+        """A valid default params struct still sends its required numbers and booleans."""
+        parts = []
+        for name, member in op.query:
+            if member.required and member.base_kind == "scalar":
+                cpp = self.aliases.get(member.cpp_type, member.cpp_type)
+                parts.append(f"{name}={'false' if cpp == 'bool' else '0'}")
+        return "&".join(parts)
+
     def routes_test(self, bodies: dict[str, str], queries: dict[str, tuple[str, str]]) -> str:
         # Require a positive sample whenever a default would stop at validation.
         # A removed constraint should also force us to revisit its negative test.
@@ -1821,7 +1830,7 @@ class Generator:
                 args.append(f"{op.body_type}{{{bodies.get(op.body_type, '')}}}")
             if op.params_struct:
                 name = op.params_struct.name
-                fields, query = queries.get(name, ("", ""))
+                fields, query = queries.get(name, ("", self.default_route_query(op)))
                 defaults.append(f"{name}{{}}")
                 args.append(f"{name}{{{fields}}}")
                 if query:

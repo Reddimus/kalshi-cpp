@@ -129,6 +129,21 @@ class SupportedSpec(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "empty route query"):
             generate(spec).routes_test({"Thing": '.name = "example"'}, {"GetThingParams": (".limit = 1", "")})
 
+    def test_route_includes_valid_required_scalar_defaults_in_parameter_order(self) -> None:
+        spec = copy.deepcopy(BASE)
+        spec["components"]["schemas"]["Flag"] = {"type": "boolean"}
+        params = spec["paths"]["/things/{id}"]["get"]["parameters"]
+        params[0]["required"] = True
+        params.extend([
+            {"name": "flag", "in": "query", "required": True, "schema": ref("Flag")},
+            {"name": "price", "in": "query", "required": True, "schema": {"type": "number"}},
+            {"name": "optional", "in": "query", "schema": {"type": "boolean"}},
+        ])
+        tests = generate(spec).routes_test({"Thing": '.name = "example"'}, {})
+        self.assertIn('client.get_thing("p0", GetThingParams{})', tests)
+        self.assertIn('expect_route(HttpMethod::GET, "/things/p0?limit=0&flag=false&price=0")', tests)
+        self.assertNotIn("TEST_F(InvalidOperationDefaults, GetThing)", tests)
+
     def test_pinned_enum_name_does_not_move_when_a_schema_comes_first(self) -> None:
         spec = copy.deepcopy(BASE)
         first = {"AThing": {"type": "object", "properties": {"size": {"type": "string", "enum": ["s", "m"]}}}}
