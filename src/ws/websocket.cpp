@@ -447,8 +447,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 						try {
 							retired_workers.reserve(kept + 1);
 						} catch (...) {
-							// Keep the message within small-string storage so OOM cannot throw.
-							return std::unexpected(Error::network("Out of memory"));
+							// <= 10 chars so it fits small-string storage even on 32-bit libc++.
+							return std::unexpected(Error::network("No memory"));
 						}
 						retired_workers.push_back(std::move(thread));
 					}
@@ -611,11 +611,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				thread_run_done = std::move(run_done);
 				thread = std::move(launched);
 			} catch (const std::bad_alloc&) {
-				// Fits small-string storage on Release C++11/libc++/MSVC builds
-				// (same trade-off documented on Signer::from_pem_file).
-				return std::unexpected(Error::network("Out of memory"));
+				// <= 10 chars so it fits small-string storage (including 32-bit libc++),
+				// with the same debug/COW ABI trade-off as Signer::from_pem_file.
+				return std::unexpected(Error::network("No memory"));
 			} catch (...) {
-				return std::unexpected(Error::network("Worker failed"));
+				return std::unexpected(Error::network("No worker"));
 			}
 			worker_started = true;
 			(void)created_guard.release();
