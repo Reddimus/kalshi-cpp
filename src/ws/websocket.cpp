@@ -445,10 +445,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 						retired_workers.resize(kept);
 						try {
 							retired_workers.reserve(kept + 1);
-						} catch (
-							...) { // NOLINT(bugprone-empty-catch): preserve worker ownership on OOM
-							return std::unexpected(Error::network(
-								"Failed to reserve WebSocket worker retirement slot"));
+						} catch (...) {
+							// Keep the message within small-string storage so OOM cannot throw.
+							return std::unexpected(Error::network("Out of memory"));
 						}
 						retired_workers.push_back(std::move(thread));
 					}
