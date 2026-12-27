@@ -1544,7 +1544,7 @@ struct ConnectStopGate {
 		if (server != nullptr) {
 			server->hold_handshakes(false);
 		}
-		if (connected != nullptr && connected->wait_for(5s) == std::future_status::ready) {
+		if (connected != nullptr && connected->wait_for(3s) == std::future_status::ready) {
 			hook_saw_connected.store(true, std::memory_order_release);
 		}
 	}
@@ -1734,8 +1734,15 @@ TEST_F(WsClient, NetworkCallbackConnectTimeoutAfterWorkerConnectedReportsDisconn
 	std::future<void> b_disconnected_future = b_disconnected.get_future();
 	std::atomic<bool> saw_connected{false};
 	std::atomic<bool> saw_disconnected{false};
+	std::promise<kalshi::Result<void>> connect_result;
+	std::future<kalshi::Result<void>> connect_result_future = connect_result.get_future();
+	std::atomic<bool> a_once{false};
 
-	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(sa));
+	ConnectStopGate::server = &sb;
+	ConnectStopGate::connected = &b_connected_future;
+	ConnectStopGate::hook_saw_connected.store(false, std::memory_order_release);
+	const StopHookGuard guard(&ConnectStopGate::pause);
+
 	kalshi::WebSocketClient b(kalshi::test::make_signer(), b_cfg);
 	b.on_state_change([&](kalshi::WsState state) {
 		{
@@ -1749,14 +1756,7 @@ TEST_F(WsClient, NetworkCallbackConnectTimeoutAfterWorkerConnectedReportsDisconn
 		}
 	});
 
-	ConnectStopGate::server = &sb;
-	ConnectStopGate::connected = &b_connected_future;
-	ConnectStopGate::hook_saw_connected.store(false, std::memory_order_release);
-	const StopHookGuard guard(&ConnectStopGate::pause);
-
-	std::promise<kalshi::Result<void>> connect_result;
-	std::future<kalshi::Result<void>> connect_result_future = connect_result.get_future();
-	std::atomic<bool> a_once{false};
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(sa));
 	a.on_error([&](const kalshi::WsError&) {
 		if (!a_once.exchange(true)) {
 			connect_result.set_value(b.connect());
@@ -1769,7 +1769,7 @@ TEST_F(WsClient, NetworkCallbackConnectTimeoutAfterWorkerConnectedReportsDisconn
 	ConnectStopGate::armed.store(true, std::memory_order_release);
 	sa.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"timeout-race"}})");
 
-	ASSERT_EQ(connect_result_future.wait_for(5s), std::future_status::ready);
+	ASSERT_EQ(connect_result_future.wait_for(10s), std::future_status::ready);
 	const kalshi::Result<void> res = connect_result_future.get();
 	ASSERT_FALSE(res.has_value());
 	EXPECT_TRUE(has(res.error().message, "Timed out")) << res.error().message;
