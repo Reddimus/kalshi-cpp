@@ -418,8 +418,6 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					}
 				}
 			} connect_scope{this};
-			detail::WorkerThread retiring_worker;
-			std::shared_ptr<detail::Orphans> retiring_orphans;
 			{
 				const std::lock_guard lock(mutex);
 				if (destroyed) {
@@ -434,52 +432,33 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					if (!thread_run_done || !thread_run_done->load(std::memory_order_acquire)) {
 						return std::unexpected(Error::network("WebSocket worker is still active"));
 					}
-					retiring_worker = std::move(thread);
+					if (!thread.try_join()) {
+						std::size_t kept = 0;
+						for (std::size_t i = 0; i < retired_workers.size(); ++i) {
+							if (!retired_workers[i].try_join()) {
+								if (kept != i) {
+									retired_workers[kept] = std::move(retired_workers[i]);
+								}
+								++kept;
+							}
+						}
+						retired_workers.resize(kept);
+						try {
+							retired_workers.reserve(kept + 1);
+						} catch (
+							...) { // NOLINT(bugprone-empty-catch): preserve worker ownership on OOM
+							return std::unexpected(Error::network(
+								"Failed to reserve WebSocket worker retirement slot"));
+						}
+						retired_workers.push_back(std::move(thread));
+					}
 					thread_run_done.reset();
-					retiring_orphans = orphans;
 				}
 				// A disconnect during reap() must cancel this attempt, even when
 				// called from another network thread that cannot take lifecycle.
 				disconnect_requested = false;
 				connect_starting = true;
 				connect_scope.active = true;
-			}
-			if (retiring_worker.joinable() && !retiring_worker.try_join()) {
-				detail::WorkerThread fallback;
-				{
-					const std::lock_guard lock(mutex);
-					if (!destroyed) {
-						bool adopted = false;
-						try {
-							std::size_t kept = 0;
-							for (std::size_t i = 0; i < retired_workers.size(); ++i) {
-								if (!retired_workers[i].try_join()) {
-									if (kept != i) {
-										retired_workers[kept] = std::move(retired_workers[i]);
-									}
-									++kept;
-								}
-							}
-							retired_workers.resize(kept + 1);
-							adopted = true;
-						} catch (...) { // NOLINT(bugprone-empty-catch): fall back to orphan pool
-						}
-						if (adopted) {
-							retired_workers.back() = std::move(retiring_worker);
-						} else {
-							fallback = std::move(retiring_worker);
-						}
-					} else {
-						fallback = std::move(retiring_worker);
-					}
-				}
-				if (fallback.joinable()) {
-					if (retiring_orphans) {
-						retiring_orphans->adopt(std::move(fallback));
-					} else {
-						fallback.detach();
-					}
-				}
 			}
 			result = connect_session(worker_started);
 			const std::lock_guard lock(mutex);

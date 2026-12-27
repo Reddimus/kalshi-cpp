@@ -193,13 +193,12 @@ public:
 			return;
 		}
 #if KALSHI_USE_PTHREAD_TRYJOIN || KALSHI_USE_PTHREAD_EXIT_KEY
-		if (pthread_detach(handle_) == 0) {
-			joinable_ = false;
-			handle_ = pthread_t{};
+		(void)pthread_detach(handle_);
+		joinable_ = false;
+		handle_ = pthread_t{};
 #if KALSHI_USE_PTHREAD_EXIT_KEY
-			exited_.reset();
+		exited_.reset();
 #endif
-		}
 #else
 		try {
 			thread_.detach();
