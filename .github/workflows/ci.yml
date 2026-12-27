@@ -222,13 +222,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential ninja-build \
-            clang-18 clang-tidy-18 libc++-18-dev libc++abi-18-dev pkg-config jq \
+            clang-19 clang-tidy-19 libc++-19-dev libc++abi-19-dev pkg-config jq \
             libcurl4-openssl-dev libssl-dev libwebsockets-dev
       - name: Configure the library compilation database
-        # libc++ provides std::expected to clang 18; libstdc++ 13 hides it.
+        # clang-tidy 18 spends most of the run matching forwarding references
+        # in the WebSocket translation units. Keep that check enabled with 19.
         run: >-
-          make configure-tidy CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER=clang++-18
-          -DCMAKE_CXX_FLAGS=-stdlib=libc++"
+          make configure-tidy CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER=clang++-19
+          -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DKALSHI_CLANG_TIDY_EXECUTABLE=/usr/bin/clang-tidy-19"
       - name: Run clang-tidy on library translation units
         shell: bash
         run: |
@@ -238,7 +239,7 @@ jobs:
             sort -zrn | cut -z -d ' ' -f 2- |
             split -t '\0' -n r/${{ matrix.shard }}/${{ strategy.job-total }} > build-tidy/shard
           test -s build-tidy/shard
-          xargs -0 -n 1 -P 4 -t clang-tidy-18 -p build-tidy --warnings-as-errors='*' < build-tidy/shard
+          xargs -0 -n 1 -P 4 -t clang-tidy-19 -p build-tidy --warnings-as-errors='*' < build-tidy/shard
 
   # Keep the required check name stable and fail it if any worker fails or is skipped.
   clang-tidy:
