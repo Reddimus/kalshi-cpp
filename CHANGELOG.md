@@ -21,9 +21,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Keep `WebSocketClient::Impl` pinned across public calls (`connect()`, `disconnect()`, and
   callback/subscription methods) so destroying a client inside its `Connected` callback during
   `connect()` cannot release `Impl` while the connecting thread is still using it.
-- Avoid blocking thread joins when `disconnect()` or client destruction runs on another
-  `WebSocketClient`'s network thread, preventing deadlocks when two clients disconnect or
-  destroy each other from callbacks.
+- Let clients disconnect or destroy each other from network callbacks without
+  deadlocking. The stopped client finishes its callback before reporting
+  `Disconnected`. Destroying it during a reconnect prevents a replacement
+  connection from starting.
 
 ## [0.14.1] - 2026-12-13
 

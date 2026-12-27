@@ -1120,16 +1120,51 @@ TEST_F(WsClient, DestroyingClientInConnectedCallbackDuringConnectIsSafe) {
 		config.auto_reconnect = false;
 		*holder = std::make_unique<kalshi::WebSocketClient>(kalshi::test::make_signer(), config);
 		kalshi::WebSocketClient* raw = holder->get();
-		raw->on_state_change([holder, destroyed](kalshi::WsState state) {
+		raw->on_state_change([weak = std::weak_ptr{holder}, destroyed](kalshi::WsState state) {
 			if (state == kalshi::WsState::Connected) {
-				holder->reset();
-				destroyed->set_value();
+				if (const std::shared_ptr owner = weak.lock()) {
+					owner->reset();
+					destroyed->set_value();
+				}
 			}
 		});
 		const kalshi::Result<void> result = raw->connect();
 		ASSERT_EQ(destroyed_future.wait_for(5s), std::future_status::ready);
 		(void)result;
 	}
+}
+
+TEST_F(WsClient, DestructionDuringReconnectPreventsAReplacementWorker) {
+	std::promise<void> reconnecting;
+	std::future<void> ready = reconnecting.get_future();
+	std::atomic<bool> replacing{false};
+	std::unique_ptr<kalshi::WebSocketClient> client =
+		std::make_unique<kalshi::WebSocketClient>(kalshi::test::make_signer(), local(server));
+	kalshi::WebSocketClient* raw = client.get();
+	raw->on_state_change([&](kalshi::WsState state) {
+		if (state != kalshi::WsState::Reconnecting) {
+			return;
+		}
+		reconnecting.set_value();
+		// The second connect() stops this session before joining this callback.
+		const std::chrono::steady_clock::time_point deadline =
+			std::chrono::steady_clock::now() + 5s;
+		while (!replacing || raw->state() != kalshi::WsState::Disconnected) {
+			if (std::chrono::steady_clock::now() >= deadline) {
+				FAIL() << "connect() did not stop the previous session";
+			}
+			std::this_thread::yield();
+		}
+		client.reset();
+	});
+	ASSERT_TRUE(raw->connect());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	server.drop();
+	ASSERT_EQ(ready.wait_for(5s), std::future_status::ready);
+	replacing = true;
+	EXPECT_FALSE(raw->connect());
+	EXPECT_EQ(client, nullptr);
+	EXPECT_EQ(server.connections(), 1);
 }
 
 // Two clients simultaneously disconnecting each other from their own network
@@ -1152,16 +1187,29 @@ TEST_F(WsClient, ReciprocalNetworkThreadDisconnectsDoNotDeadlock) {
 	std::future<void> b_done_future = b_done.get_future();
 	std::atomic<bool> a_once{false};
 	std::atomic<bool> b_once{false};
-	Recorder a_recorder;
-	Recorder b_recorder;
+	std::thread::id a_thread;
+	std::thread::id b_thread;
+	std::promise<std::thread::id> a_ended;
+	std::promise<std::thread::id> b_ended;
+	std::future<std::thread::id> a_end = a_ended.get_future();
+	std::future<std::thread::id> b_end = b_ended.get_future();
 	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(server));
 	kalshi::WebSocketClient b(kalshi::test::make_signer(), local(other_server));
-	a_recorder.attach(a);
-	b_recorder.attach(b);
+	a.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			a_ended.set_value(std::this_thread::get_id());
+		}
+	});
+	b.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			b_ended.set_value(std::this_thread::get_id());
+		}
+	});
 	a.on_error([&](const kalshi::WsError&) {
 		if (a_once.exchange(true)) {
 			return;
 		}
+		a_thread = std::this_thread::get_id();
 		if (wait_both()) {
 			b.disconnect();
 		}
@@ -1171,6 +1219,7 @@ TEST_F(WsClient, ReciprocalNetworkThreadDisconnectsDoNotDeadlock) {
 		if (b_once.exchange(true)) {
 			return;
 		}
+		b_thread = std::this_thread::get_id();
 		if (wait_both()) {
 			a.disconnect();
 		}
@@ -1189,10 +1238,10 @@ TEST_F(WsClient, ReciprocalNetworkThreadDisconnectsDoNotDeadlock) {
 		ADD_FAILURE() << "Reciprocal network-thread disconnect() deadlocked";
 		std::_Exit(1); // the deadlocked threads would hang the test binary
 	}
-	a.disconnect();
-	b.disconnect();
 	EXPECT_EQ(a.state(), kalshi::WsState::Disconnected);
 	EXPECT_EQ(b.state(), kalshi::WsState::Disconnected);
-	EXPECT_TRUE(a_recorder.reached(kalshi::WsState::Disconnected));
-	EXPECT_TRUE(b_recorder.reached(kalshi::WsState::Disconnected));
+	ASSERT_EQ(a_end.wait_for(5s), std::future_status::ready);
+	ASSERT_EQ(b_end.wait_for(5s), std::future_status::ready);
+	EXPECT_EQ(a_end.get(), a_thread);
+	EXPECT_EQ(b_end.get(), b_thread);
 }

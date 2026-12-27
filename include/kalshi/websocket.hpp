@@ -101,9 +101,12 @@ struct WsConfig {
 /// Updates still unanswered or unsent when the connection dropped follow it,
 /// each on its own once the new subscription is confirmed, so a rejected one
 /// is reported in `on_error` and the subscription stays. Snapshot and list
-/// requests are not sent again. Callbacks run on the client's network thread, which blocks
-/// SIGPIPE on POSIX systems, except the Disconnected state change from
-/// `disconnect()` or a failed `connect()`, which runs on the caller's.
+/// requests are not sent again. Callbacks run on the client's network thread,
+/// which blocks SIGPIPE on POSIX systems. A failed `connect()` or a regular
+/// caller's `disconnect()` can report Disconnected on the caller's thread.
+/// From another client's network thread, disconnect and destruction return
+/// without waiting for a callback in progress. The stopped network thread
+/// delivers any pending Disconnected after that callback returns.
 /// They may call any method but `connect()`, which fails there, and may destroy
 /// the client, but should return quickly. Every method is thread-safe.
 class WebSocketClient {

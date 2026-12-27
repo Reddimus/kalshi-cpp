@@ -38,6 +38,8 @@ for layer boundaries, request sequences, WebSocket connection states, and code g
 
 ## Install
 
+[Build and test from source on Windows 11 or Ubuntu under WSL 2](https://github.com/Reddimus/kalshi-cpp/blob/main/CONTRIBUTING.md#windows-11-and-ubuntu-on-wsl).
+
 Requires a C++23 compiler, CMake 3.31+, OpenSSL 3+, libcurl 7.65+, and
 libwebsockets. When libwebsockets uses OpenSSL, `kalshi-cpp` must link against
 that same OpenSSL build; CMake warns when it can tell they differ. CI tests Ubuntu 24.04
@@ -223,10 +225,12 @@ sequenceDiagram
     WS->>K: reconnect, then subscribe again with the same markets
 ```
 
-- `connect()` blocks until the connection opens or fails; callbacks run on the
-  network thread until `disconnect()` or destruction (except the `Disconnected`
-  state change from `disconnect()` or a failed `connect()`, which runs on the
-  caller's thread).
+- `connect()` waits for the handshake and fails inside a network callback.
+  Callbacks run on the network thread. A failed connection or an explicit
+  disconnect can report `Disconnected` on the caller's thread. Disconnecting
+  another client from a network callback lets its thread finish the current
+  callback before reporting `Disconnected`. Destruction from a network
+  callback also returns without waiting for the other thread.
 - On dropped connections, `WebSocketClient` reconnects, resubscribes, and keeps
   existing `ws::Subscription` handles valid.
 - Sequence gaps on sequenced channels invoke `on_error` and request fresh

@@ -233,6 +233,10 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	/// disconnect() stopped it; 0 for none. Its end owes them one Disconnected,
 	/// whichever path claims it.
 	mutable std::uint64_t live_session{0};
+	/// A different client's callback stopped this session. Its own thread
+	/// delivers Disconnected after the callback in progress returns.
+	std::uint64_t deferred_end{0};
+	bool destroyed{false}; // teardown is permanent, even across a pending connect()
 	std::atomic<bool> stopping{false};
 	bool aborted{false};				// caller or fatal session failure ended this session
 	std::optional<Error> connect_error; // why the first attempt failed
@@ -242,7 +246,6 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	lws_context* context{nullptr};
 	std::thread thread;
 	detail::Orphans::Finished thread_finished; // set once `thread` has dropped its reference
-	std::thread::id service_id;
 
 	// Service thread only.
 	lws* wsi{nullptr};
@@ -258,11 +261,6 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	Timer timer{};
 	lws_retry_bo_t retry{};
 	std::array<lws_protocols, 2> protocols{};
-
-	[[nodiscard]] bool on_service_thread() const {
-		const std::lock_guard lock(mutex);
-		return service_id == std::this_thread::get_id();
-	}
 
 	[[nodiscard]] static bool on_any_service_thread() noexcept { return service_client != 0; }
 
@@ -318,7 +316,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		state_callback.invoke(next);
 	}
 
-	/// Reports, on a caller's thread, the Disconnected owed for a live session no
+	/// Reports the Disconnected owed for a live session no
 	/// newer than `ended`. connect() fails inside the callback, as it does on the
 	/// service thread. Touches no member after the callback, which may destroy
 	/// the client.
@@ -331,7 +329,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	[[nodiscard]] bool in_callback() const {
-		return reporting_client == serial || attempting_client == serial || on_service_thread();
+		return reporting_client == serial || attempting_client == serial || on_any_service_thread();
 	}
 
 	// ----- lifecycle ---------------------------------------------------------
@@ -390,8 +388,6 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					  0,
 					  {}});
 		}
-		endpoint = std::move(*parsed);
-
 		lws_context_creation_info info{};
 		info.port = CONTEXT_PORT_NO_LISTEN;
 		info.protocols = protocols.data();
@@ -435,8 +431,13 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		ContextGuard created_guard{this, created};
 		{
 			const std::lock_guard lock(mutex);
+			if (destroyed) {
+				return std::unexpected(Error::network("Client destroyed while connecting"));
+			}
+			endpoint = std::move(*parsed);
 			context = created;
 			++sessions;
+			deferred_end = 0;
 			stopping = false;
 			aborted = false;
 			state = WsState::Connecting;
@@ -462,6 +463,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		attempting.reset();
 		{
 			const std::lock_guard lock(mutex);
+			if (destroyed || stopping) {
+				return std::unexpected(Error::network("Disconnected while connecting"));
+			}
 			std::shared_ptr<std::atomic<bool>> finished =
 				std::make_shared<std::atomic<bool>>(false);
 			thread = std::thread([self = shared_from_this(), finished]() mutable {
@@ -471,7 +475,6 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				finished->store(true, std::memory_order_release);
 			});
 			thread_finished = std::move(finished);
-			service_id = thread.get_id();
 			(void)created_guard.release();
 		}
 
@@ -512,6 +515,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			was_up = state != WsState::Disconnected;
 			if (was_up && owe_end) {
 				live_session = sessions;
+				if (on_any_service_thread() && service_client != serial) {
+					deferred_end = sessions;
+				}
 			}
 			stopping = true;
 			aborted = aborted || forget;
@@ -565,18 +571,15 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		if (worker.joinable()) {
 			worker.join();
 		}
-		const std::lock_guard lock(mutex);
-		service_id = {};
 	}
 
 	void disconnect() {
 		stop(true, true); // also interrupts a connect() in progress
-		if (on_service_thread() || on_any_service_thread()) {
-			// A network thread cannot join itself or another client's network thread
-			// (two clients disconnecting each other from callbacks would deadlock).
-			// The stopped thread exits on its own; connect() or ~Impl reaps it.
-			if (attempting_client != serial) {
-				report_ended(current_session());
+		if (on_any_service_thread() || attempting_client == serial) {
+			// Never join from a callback. Only this client's own network
+			// thread can report immediately without racing another callback.
+			if (service_client == serial) {
+				report(WsState::Disconnected);
 			}
 			return;
 		}
@@ -601,11 +604,15 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	void teardown() {
+		{
+			const std::lock_guard lock(mutex);
+			destroyed = true;
+		}
 		message_callback.set(nullptr);
 		error_callback.set(nullptr);
 		state_callback.set(nullptr);
 		stop(true);
-		if (on_service_thread() || on_any_service_thread()) {
+		if (on_any_service_thread() || attempting_client == serial) {
 			// A network thread cannot join itself or another client's network thread.
 			// The thread holds its own reference and finishes once stopped.
 			std::thread self;
@@ -664,6 +671,14 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		timer.sul = lws_sorted_usec_list_t{};
 		wsi = nullptr;
 		open = false;
+		std::uint64_t ended = 0;
+		{
+			const std::lock_guard lock(mutex);
+			ended = std::exchange(deferred_end, 0);
+		}
+		if (ended != 0) {
+			report_ended(ended);
+		}
 	}
 
 	// ----- connection attempts (service thread, or before it starts) ---------
