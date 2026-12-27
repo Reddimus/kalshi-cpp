@@ -1,232 +1,336 @@
 #pragma once
 
 #include <atomic>
-#include <condition_variable>
 #include <cstddef>
+#include <exception>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#if defined(__linux__) && defined(__GLIBC__) && defined(_GNU_SOURCE)
+#include <pthread.h>
+#define KALSHI_USE_PTHREAD_TRYJOIN 1
+#else
+#define KALSHI_USE_PTHREAD_TRYJOIN 0
+#endif
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace kalshi::detail {
 
-/// Network threads of clients destroyed from a network callback. Joining
-/// between callbacks could deadlock, so each thread finishes on its own and
-/// is handed to a dedicated reaper thread. Neither callbacks nor callers block
-/// waiting for another worker inside adopt(). Joining the rest at the latest
-/// from this object's destructor at exit keeps them from racing process
-/// teardown. The destructor runs before OpenSSL's exit handler, which was
-/// registered earlier.
-class Orphans {
+inline std::atomic<void (*)()> before_worker_start_hook{nullptr};
+
+inline void set_before_worker_start_hook(void (*hook)()) noexcept {
+	before_worker_start_hook.store(hook, std::memory_order_release);
+}
+
+/// Move-only worker thread handle with a strictly non-blocking try_join()
+/// that succeeds only after OS-level thread exit (including TLS and
+/// pthread_key_t / FLS destructors).
+class WorkerThread {
 public:
-	class Signal {
-	public:
-		Signal() = default;
-		Signal(const Signal&) = delete;
-		Signal& operator=(const Signal&) = delete;
+#if KALSHI_USE_PTHREAD_TRYJOIN || defined(_WIN32)
+	static constexpr bool kNonBlockingTryJoin = true;
+#else
+	static constexpr bool kNonBlockingTryJoin = false;
+#endif
 
-		void mark_finished() noexcept {
-			done_.store(true, std::memory_order_release);
-			try {
-				std::shared_ptr<Wake> target;
-				{
-					const std::lock_guard lock(mutex_);
-					target = wake_.lock();
-				}
-				if (target) {
-					const std::lock_guard wake_lock(target->mutex);
-					target->cv.notify_all();
-				}
-			} catch (...) { // NOLINT(bugprone-empty-catch): called from thread_local destructor
+	WorkerThread() noexcept = default;
+
+	explicit WorkerThread(std::function<void()> task) {
+#if KALSHI_USE_PTHREAD_TRYJOIN
+		std::unique_ptr<StartData> data = std::make_unique<StartData>(StartData{std::move(task)});
+		const int rc = pthread_create(&handle_, nullptr, &WorkerThread::start_routine, data.get());
+		if (rc != 0) {
+			throw std::system_error(rc, std::generic_category(), "pthread_create failed");
+		}
+		const StartData* const transferred = data.release();
+		(void)transferred;
+		joinable_ = true;
+#else
+		thread_ = std::thread(std::move(task));
+#endif
+	}
+
+	WorkerThread(const WorkerThread&) = delete;
+	WorkerThread& operator=(const WorkerThread&) = delete;
+
+	WorkerThread(WorkerThread&& other) noexcept { move_from(std::move(other)); }
+
+	WorkerThread& operator=(WorkerThread&& other) noexcept {
+		if (this != &other) {
+			if (joinable()) {
+				std::terminate();
 			}
+			move_from(std::move(other));
 		}
+		return *this;
+	}
 
-		[[nodiscard]] bool is_done() const noexcept {
-			return done_.load(std::memory_order_acquire);
+	~WorkerThread() {
+		if (joinable()) {
+			std::terminate();
 		}
+	}
 
-	private:
-		friend class Orphans;
+	[[nodiscard]] bool joinable() const noexcept {
+#if KALSHI_USE_PTHREAD_TRYJOIN
+		return joinable_;
+#else
+		return thread_.joinable();
+#endif
+	}
 
-		struct Wake {
-			std::mutex mutex;
-			std::condition_variable cv;
-		};
+	[[nodiscard]] bool is_current_thread() const noexcept {
+#if KALSHI_USE_PTHREAD_TRYJOIN
+		return joinable_ && pthread_equal(handle_, pthread_self()) != 0;
+#else
+		return thread_.joinable() && thread_.get_id() == std::this_thread::get_id();
+#endif
+	}
 
-		void attach(const std::shared_ptr<Wake>& target) noexcept {
-			try {
-				const std::lock_guard lock(mutex_);
-				wake_ = target;
-			} catch (...) { // NOLINT(bugprone-empty-catch): best-effort wakeup attachment
-			}
+	[[nodiscard]] bool try_join() noexcept {
+		if (!joinable()) {
+			return true;
 		}
+		if (is_current_thread()) {
+			return false;
+		}
+#if KALSHI_USE_PTHREAD_TRYJOIN
+		const int rc = pthread_tryjoin_np(handle_, nullptr);
+		if (rc == 0) {
+			joinable_ = false;
+			handle_ = pthread_t{};
+			return true;
+		}
+		return false;
+#elif defined(_WIN32)
+		const DWORD wait_rc = WaitForSingleObject(static_cast<HANDLE>(thread_.native_handle()), 0);
+		if (wait_rc != WAIT_OBJECT_0) {
+			return false;
+		}
+		try {
+			thread_.join();
+			return true;
+		} catch (...) { // NOLINT(bugprone-empty-catch): treat failed join as not yet reaped
+			return false;
+		}
+#else
+		return false;
+#endif
+	}
 
-		std::atomic<bool> done_{false};
-		std::mutex mutex_;
-		std::weak_ptr<Wake> wake_;
+	void join() {
+		if (!joinable()) {
+			throw std::system_error(std::make_error_code(std::errc::invalid_argument));
+		}
+		if (is_current_thread()) {
+			throw std::system_error(std::make_error_code(std::errc::resource_deadlock_would_occur));
+		}
+#if KALSHI_USE_PTHREAD_TRYJOIN
+		const int rc = pthread_join(handle_, nullptr);
+		if (rc != 0) {
+			throw std::system_error(rc, std::generic_category(), "pthread_join failed");
+		}
+		joinable_ = false;
+		handle_ = pthread_t{};
+#else
+		thread_.join();
+#endif
+	}
+
+	void detach() noexcept {
+		if (!joinable()) {
+			return;
+		}
+#if KALSHI_USE_PTHREAD_TRYJOIN
+		if (pthread_detach(handle_) == 0) {
+			joinable_ = false;
+			handle_ = pthread_t{};
+		}
+#else
+		try {
+			thread_.detach();
+		} catch (...) { // NOLINT(bugprone-empty-catch): best-effort detach
+		}
+#endif
+	}
+
+private:
+#if KALSHI_USE_PTHREAD_TRYJOIN
+	struct StartData {
+		std::function<void()> fn;
 	};
 
-	using Finished = std::shared_ptr<Signal>;
-
-	static Orphans& instance() {
-		static Orphans orphans;
-		return orphans;
+	static void* start_routine(void* arg) noexcept {
+		const std::unique_ptr<StartData> data(static_cast<StartData*>(arg));
+		try {
+			data->fn();
+		} catch (...) {
+			std::terminate();
+		}
+		return nullptr;
 	}
+
+	void move_from(WorkerThread&& other) noexcept {
+		handle_ = other.handle_;
+		joinable_ = other.joinable_;
+		other.handle_ = pthread_t{};
+		other.joinable_ = false;
+	}
+
+	pthread_t handle_{};
+	bool joinable_{false};
+#else
+	void move_from(WorkerThread&& other) noexcept { thread_ = std::move(other.thread_); }
+
+	std::thread thread_;
+#endif
+};
+
+/// Network threads of clients destroyed from a network callback. Joining
+/// between callbacks could deadlock, so adopt() only performs non-blocking
+/// OS-level try_join() checks with no background reaper thread. Each client
+/// holds a shared_ptr acquired after OpenSSL initialization so teardown can
+/// never touch a destroyed static pool during process exit.
+class Orphans {
+public:
+	static std::shared_ptr<Orphans> shared() {
+		struct Holder {
+			std::shared_ptr<Orphans> value{std::make_shared<Orphans>()};
+			~Holder() noexcept {
+				try {
+					if (value) {
+						(void)value->reap(true);
+					}
+				} catch (...) { // NOLINT(bugprone-empty-catch): process exit has no caller
+				}
+			}
+		};
+		static Holder holder;
+		return holder.value;
+	}
+
+	static Orphans& instance() { return *shared(); }
 
 	Orphans() = default;
 	Orphans(const Orphans&) = delete;
 	Orphans& operator=(const Orphans&) = delete;
 
-	~Orphans() {
+	~Orphans() noexcept {
 		try {
-			std::thread reaper;
-			{
-				const std::lock_guard lock(state_->wake->mutex);
-				state_->shutdown = true;
-				state_->wake->cv.notify_all();
-				reaper = std::move(reaper_);
-			}
-			if (reaper.joinable()) {
-				reaper.join();
-			}
-			(void)drain_inline();
-		} catch (...) { // NOLINT(bugprone-empty-catch): process exit has no one to report to
+			(void)reap(true);
+		} catch (...) { // NOLINT(bugprone-empty-catch): process exit has no caller
 		}
 	}
 
-	void adopt(std::thread thread, Finished finished) {
+	void adopt(WorkerThread thread) noexcept {
 		if (!thread.joinable()) {
 			return;
 		}
-		if (finished) {
-			finished->attach(state_->wake);
+		if (thread.try_join()) {
+			return;
 		}
-		const std::lock_guard lock(state_->wake->mutex);
-		state_->orphans.push_back(Orphan{std::move(thread), std::move(finished)});
-		if (!state_->reaper_active && !state_->shutdown) {
-			try {
-				reaper_ = std::thread(&Orphans::reaper_loop, state_);
-				state_->reaper_active = true;
-			} catch (...) { // NOLINT(bugprone-empty-catch): ~Orphans() drains inline on failure
+		try {
+			const std::lock_guard lock(mutex_);
+			if (exiting_) {
+				thread.detach();
+				return;
+			}
+			std::size_t kept = 0;
+			for (std::size_t i = 0; i < orphans_.size(); ++i) {
+				if (!orphans_[i].try_join()) {
+					if (kept != i) {
+						orphans_[kept] = std::move(orphans_[i]);
+					}
+					++kept;
+				}
+			}
+			orphans_.resize(kept);
+			orphans_.push_back(std::move(thread));
+		} catch (...) { // NOLINT(bugprone-empty-catch): detach rather than terminate on OOM
+			if (thread.joinable()) {
+				thread.detach();
 			}
 		}
-		state_->wake->cv.notify_all();
 	}
 
-	/// Waits until every currently adopted thread has been joined. Returns true
-	/// if any thread was present to join.
-	bool reap() {
-		std::unique_lock lock(state_->wake->mutex);
-		if (state_->orphans.empty() && state_->joining == 0) {
-			return false;
-		}
-		if (state_->reaper_active) {
-			++state_->reap_waiters;
-			state_->wake->cv.notify_all();
-			state_->drained.wait(lock, [this] {
-				return (state_->orphans.empty() && state_->joining == 0) || !state_->reaper_active;
-			});
-			--state_->reap_waiters;
-			if (state_->orphans.empty() && state_->joining == 0) {
-				return true;
+	/// Joins adopted threads except the calling one. When mark_exiting is true,
+	/// detaches the calling thread if present and stops accepting future joins
+	/// once the queue drains.
+	bool reap(bool mark_exiting = false) {
+		bool joined_any = false;
+		for (;;) {
+			std::vector<WorkerThread> batch;
+			{
+				const std::lock_guard lock(mutex_);
+				if (orphans_.empty()) {
+					if (mark_exiting) {
+						exiting_ = true;
+					}
+					return joined_any;
+				}
+				batch.swap(orphans_);
+			}
+			std::vector<WorkerThread> self_threads;
+			bool pass_joined = false;
+			for (WorkerThread& worker : batch) {
+				if (!worker.joinable()) {
+					continue;
+				}
+				if (worker.is_current_thread()) {
+					if (mark_exiting) {
+						worker.detach();
+					} else {
+						self_threads.push_back(std::move(worker));
+					}
+				} else {
+					try {
+						worker.join();
+						joined_any = true;
+						pass_joined = true;
+					} catch (...) { // NOLINT(bugprone-empty-catch): detach failing exit join
+						worker.detach();
+					}
+				}
+			}
+			if (!self_threads.empty()) {
+				const std::lock_guard lock(mutex_);
+				for (WorkerThread& self_worker : self_threads) {
+					if (exiting_) {
+						self_worker.detach();
+					} else {
+						orphans_.push_back(std::move(self_worker));
+					}
+				}
+				if (!pass_joined) {
+					return joined_any;
+				}
 			}
 		}
-		lock.unlock();
-		return drain_inline();
 	}
 
 	[[nodiscard]] std::size_t size() const {
-		const std::lock_guard lock(state_->wake->mutex);
-		return state_->orphans.size() + state_->joining;
+		const std::lock_guard lock(mutex_);
+		return orphans_.size();
 	}
 
 private:
-	struct Orphan {
-		std::thread thread;
-		Finished finished;
-	};
-
-	struct State {
-		std::shared_ptr<Signal::Wake> wake{std::make_shared<Signal::Wake>()};
-		std::condition_variable drained;
-		std::vector<Orphan> orphans;
-		std::size_t joining{0};
-		std::size_t reap_waiters{0};
-		bool reaper_active{false};
-		bool shutdown{false};
-	};
-
-	static void reaper_loop(const std::shared_ptr<State>& state) {
-		std::unique_lock lock(state->wake->mutex);
-		for (;;) {
-			std::size_t index = state->orphans.size();
-			for (std::size_t i = 0; i < state->orphans.size(); ++i) {
-				const Orphan& orphan = state->orphans[i];
-				if (!orphan.finished || orphan.finished->is_done()) {
-					index = i;
-					break;
-				}
-			}
-			if (index == state->orphans.size() && (state->shutdown || state->reap_waiters > 0) &&
-				!state->orphans.empty()) {
-				index = 0;
-			}
-			if (index == state->orphans.size()) {
-				if (state->shutdown) {
-					state->reaper_active = false;
-					state->drained.notify_all();
-					return;
-				}
-				if (state->orphans.empty() && state->joining == 0) {
-					state->drained.notify_all();
-				}
-				state->wake->cv.wait(lock);
-				continue;
-			}
-			Orphan next = std::move(state->orphans[index]);
-			state->orphans.erase(state->orphans.begin() + static_cast<std::ptrdiff_t>(index));
-			++state->joining;
-			lock.unlock();
-			try {
-				if (next.thread.joinable()) {
-					next.thread.join();
-				}
-			} catch (...) { // NOLINT(bugprone-empty-catch): continue reaping remaining orphans
-			}
-			lock.lock();
-			--state->joining;
-			if (state->orphans.empty() && state->joining == 0) {
-				state->drained.notify_all();
-			}
-		}
-	}
-
-	bool drain_inline() {
-		bool joined_any = false;
-		for (;;) {
-			Orphan next;
-			{
-				const std::lock_guard lock(state_->wake->mutex);
-				if (state_->orphans.empty()) {
-					return joined_any;
-				}
-				next = std::move(state_->orphans.front());
-				state_->orphans.erase(state_->orphans.begin());
-			}
-			if (next.thread.joinable()) {
-				if (next.thread.get_id() == std::this_thread::get_id()) {
-					next.thread.detach();
-				} else {
-					next.thread.join();
-					joined_any = true;
-				}
-			}
-		}
-	}
-
-	std::shared_ptr<State> state_{std::make_shared<State>()};
-	std::thread reaper_;
+	mutable std::mutex mutex_;
+	std::vector<WorkerThread> orphans_;
+	bool exiting_{false};
 };
 
 } // namespace kalshi::detail

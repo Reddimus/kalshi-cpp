@@ -29,11 +29,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   prevents a replacement connection from starting. A callback can
   connect an idle backup without joining any worker, and still reports
   `Disconnected` if another callback cancels the attempt before a worker
-  launches. Adopted workers from destroyed clients are joined by a
-  dedicated reaper thread so callbacks never block in `adopt()`.
-  A repeated disconnect in the old worker's `Disconnected` notification
-  (including non-reconnecting sessions) preserves the next connection and its
-  subscriptions. A first disconnect during reconnection still cancels it. A thread-local destructor can close a
+  launches. Adopted workers from destroyed clients are reaped
+  non-blockingly using OS-level exit checks without a background thread,
+  and each client retains its orphan pool so shutdown cannot hit a
+  destroyed pool. A backup callback can retry `connect()` once the prior
+  worker finishes. Repeated disconnects inside nested `Disconnected`
+  notifications (including workerless cancellations and non-reconnecting
+  sessions) preserve the next connection and its subscriptions. A first
+  disconnect during reconnection still cancels it. A thread-local destructor can close a
   client without joining its own worker. Teardown publishes the closed
   state and prevents callback registration during capture release.
   Move assignment acquires the incoming client before releasing

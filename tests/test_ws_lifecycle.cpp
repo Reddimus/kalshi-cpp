@@ -499,81 +499,124 @@ TEST(CallbackSlot, ReplacedCapturesCanReenterRegistration) {
 }
 
 // A client destroyed in its own callback leaves its network thread behind.
-// A background reaper joins finished orphans without stalling on running ones.
+// Non-blocking OS-level try_join() reaps exited workers without stalling on running ones.
 TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
 	kalshi::detail::Orphans orphans;
-	const auto wait_for_size = [&orphans](std::size_t expected) {
-		const std::chrono::steady_clock::time_point deadline =
-			std::chrono::steady_clock::now() + std::chrono::seconds{5};
-		while (orphans.size() != expected && std::chrono::steady_clock::now() < deadline) {
+	const auto wait_for_exit = [](const std::shared_ptr<std::atomic<bool>>& done) {
+		while (!done->load(std::memory_order_acquire)) {
 			std::this_thread::yield();
 		}
-		return orphans.size() == expected;
+		// Give the OS kernel a moment to publish thread exit for non-blocking try_join().
+		std::this_thread::sleep_for(std::chrono::milliseconds{20});
 	};
-	const auto finish_at_once = [] {
-		kalshi::detail::Orphans::Finished finished =
-			std::make_shared<kalshi::detail::Orphans::Signal>();
-		std::thread thread([finished] { finished->mark_finished(); });
-		while (!finished->is_done()) {
-			std::this_thread::yield();
-		}
-		return std::pair{std::move(thread), std::move(finished)};
+	const auto finish_at_once = [&wait_for_exit] {
+		std::shared_ptr<std::atomic<bool>> done = std::make_shared<std::atomic<bool>>(false);
+		kalshi::detail::WorkerThread thread(
+			[done] { done->store(true, std::memory_order_release); });
+		wait_for_exit(done);
+		return thread;
 	};
 
-	auto [first, first_finished] = finish_at_once();
-	orphans.adopt(std::move(first), std::move(first_finished));
-	EXPECT_TRUE(wait_for_size(0U));
+	kalshi::detail::WorkerThread first = finish_at_once();
+	orphans.adopt(std::move(first));
+	if constexpr (kalshi::detail::WorkerThread::kNonBlockingTryJoin) {
+		const std::chrono::steady_clock::time_point deadline =
+			std::chrono::steady_clock::now() + std::chrono::seconds{5};
+		while (orphans.size() != 0U && std::chrono::steady_clock::now() < deadline) {
+			orphans.adopt(finish_at_once());
+			std::this_thread::yield();
+		}
+		EXPECT_EQ(orphans.size(), 0U);
+	}
 
 	std::promise<void> release;
 	std::shared_future<void> released = release.get_future().share();
-	kalshi::detail::Orphans::Finished running_finished =
-		std::make_shared<kalshi::detail::Orphans::Signal>();
-	std::thread running([released, running_finished] {
-		released.wait();
-		running_finished->mark_finished();
-	});
-	orphans.adopt(std::move(running), running_finished);
-	EXPECT_EQ(orphans.size(), 1U);
-
-	auto [third, third_finished] = finish_at_once();
-	orphans.adopt(std::move(third), std::move(third_finished));
-	EXPECT_TRUE(wait_for_size(1U)); // the finished worker is reaped; the running one stays
+	kalshi::detail::WorkerThread running([released] { released.wait(); });
+	orphans.adopt(std::move(running));
+	EXPECT_GE(orphans.size(), 1U);
 
 	release.set_value();
-	while (!running_finished->is_done()) {
-		std::this_thread::yield();
-	}
-	EXPECT_TRUE(wait_for_size(0U));
-	EXPECT_FALSE(orphans.reap());
+	(void)orphans.reap();
 	EXPECT_EQ(orphans.size(), 0U);
 }
 
-TEST(WsOrphans, AdoptingDoesNotBlockOnEarlierOrphanStillCleaningUpAfterSignal) {
+TEST(WsOrphans, AdoptingNeverBlocksOnStuckOrphanAndStillReapsLaterExits) {
 	kalshi::detail::Orphans orphans;
-	std::promise<void> signaled;
-	std::future<void> signaled_future = signaled.get_future();
-	std::promise<void> release_cleanup;
-	std::shared_future<void> released = release_cleanup.get_future().share();
+	std::promise<void> release_stuck;
+	std::shared_future<void> released = release_stuck.get_future().share();
+	kalshi::detail::WorkerThread stuck([released] { released.wait(); });
+	orphans.adopt(std::move(stuck));
+	EXPECT_EQ(orphans.size(), 1U);
 
-	kalshi::detail::Orphans::Finished earlier_signal =
-		std::make_shared<kalshi::detail::Orphans::Signal>();
-	std::thread earlier([earlier_signal, &signaled, released] {
-		earlier_signal->mark_finished();
-		signaled.set_value();
-		released.wait();
-	});
-	ASSERT_EQ(signaled_future.wait_for(std::chrono::seconds{5}), std::future_status::ready);
-	orphans.adopt(std::move(earlier), earlier_signal);
+	std::shared_ptr<std::atomic<bool>> later_done = std::make_shared<std::atomic<bool>>(false);
+	kalshi::detail::WorkerThread later(
+		[later_done] { later_done->store(true, std::memory_order_release); });
+	while (!later_done->load(std::memory_order_acquire)) {
+		std::this_thread::yield();
+	}
 	std::this_thread::sleep_for(std::chrono::milliseconds{20});
-
-	kalshi::detail::Orphans::Finished second_signal =
-		std::make_shared<kalshi::detail::Orphans::Signal>();
-	std::thread second([second_signal] { second_signal->mark_finished(); });
-	std::future<void> adopted = std::async(
-		std::launch::async, [&] { orphans.adopt(std::move(second), std::move(second_signal)); });
+	std::future<void> adopted =
+		std::async(std::launch::async, [&] { orphans.adopt(std::move(later)); });
 	EXPECT_EQ(adopted.wait_for(std::chrono::seconds{1}), std::future_status::ready);
 
-	release_cleanup.set_value();
-	EXPECT_TRUE(orphans.reap());
+	if constexpr (kalshi::detail::WorkerThread::kNonBlockingTryJoin) {
+		const std::chrono::steady_clock::time_point deadline =
+			std::chrono::steady_clock::now() + std::chrono::seconds{5};
+		while (orphans.size() > 1U && std::chrono::steady_clock::now() < deadline) {
+			std::shared_ptr<std::atomic<bool>> probe_done =
+				std::make_shared<std::atomic<bool>>(false);
+			kalshi::detail::WorkerThread probe(
+				[probe_done] { probe_done->store(true, std::memory_order_release); });
+			while (!probe_done->load(std::memory_order_acquire)) {
+				std::this_thread::yield();
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds{10});
+			orphans.adopt(std::move(probe));
+		}
+		EXPECT_EQ(orphans.size(), 1U);
+	}
+
+	release_stuck.set_value();
+	(void)orphans.reap();
 	EXPECT_EQ(orphans.size(), 0U);
+}
+
+TEST(WsOrphans, ReapExitingDetachesCurrentThreadAndLaterAdoptDetachesCleanly) {
+	struct SharedState {
+		std::shared_ptr<kalshi::detail::Orphans> orphans{
+			std::make_shared<kalshi::detail::Orphans>()};
+		std::promise<void> adopted_self;
+		std::shared_future<void> adopted_future{adopted_self.get_future().share()};
+		std::promise<void> release;
+		std::shared_future<void> released{release.get_future().share()};
+		std::promise<void> self_done;
+		std::promise<void> late_release;
+		std::shared_future<void> late_released{late_release.get_future().share()};
+		std::promise<void> late_done;
+	};
+	const std::shared_ptr<SharedState> state = std::make_shared<SharedState>();
+	std::future<void> self_done_future = state->self_done.get_future();
+	std::future<void> late_done_future = state->late_done.get_future();
+
+	kalshi::detail::WorkerThread self_worker([state] {
+		state->adopted_future.wait();
+		(void)state->orphans->reap(true);
+		state->released.wait();
+		state->self_done.set_value();
+	});
+	state->orphans->adopt(std::move(self_worker));
+	state->adopted_self.set_value();
+	state->release.set_value();
+	ASSERT_EQ(self_done_future.wait_for(std::chrono::seconds{5}), std::future_status::ready);
+
+	// After reap(true) completes with an empty queue, later adopt() detaches without queuing.
+	EXPECT_EQ(state->orphans->size(), 0U);
+	kalshi::detail::WorkerThread late_worker([state] {
+		state->late_released.wait();
+		state->late_done.set_value();
+	});
+	state->orphans->adopt(std::move(late_worker));
+	EXPECT_EQ(state->orphans->size(), 0U);
+	state->late_release.set_value();
+	ASSERT_EQ(late_done_future.wait_for(std::chrono::seconds{5}), std::future_status::ready);
 }

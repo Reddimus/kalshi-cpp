@@ -52,15 +52,6 @@ WsError gave_up_error(std::uint32_t attempts) {
 	return WsError{0, "Gave up reconnecting after " + std::to_string(attempts) + " attempts"};
 }
 
-struct ThreadExitSignal {
-	detail::Orphans::Finished finished;
-	~ThreadExitSignal() noexcept {
-		if (finished) {
-			finished->mark_finished();
-		}
-	}
-};
-
 // A connection that drops sooner than this counts as a failed attempt, so a
 // server that accepts and then closes at once still backs off and gives up.
 constexpr std::chrono::seconds kStableConnection{10};
@@ -162,14 +153,41 @@ void keep_openssl_initialized() {
 // Clients are told apart on a thread by serial, not pointer, so a callback that
 // destroys its client leaves nothing dangling.
 std::atomic<std::uint64_t> next_client_serial{1};
-/// The client whose state callback this thread runs outside its service thread,
-/// from disconnect() or a failed connect(); 0 for none.
-thread_local std::uint64_t reporting_client = 0;
+/// Intrusive stack of clients whose Disconnected callback is currently running
+/// on this thread outside (or after) their service loop.
+struct ReportingFrame {
+	std::uint64_t client;
+	const ReportingFrame* previous;
+};
+thread_local const ReportingFrame* reporting_stack = nullptr;
 /// The client whose connect() this thread is in, making its first attempt, during
 /// which libwebsockets can run the client's callbacks on this thread; 0 for none.
 thread_local std::uint64_t attempting_client = 0;
 /// The client whose network service thread this is; 0 on caller threads.
 thread_local std::uint64_t service_client = 0;
+
+/// Pushes a client serial onto this thread's active Disconnected callback stack.
+class ReportingMark {
+public:
+	explicit ReportingMark(std::uint64_t client) noexcept : frame_{client, reporting_stack} {
+		reporting_stack = &frame_;
+	}
+	~ReportingMark() noexcept { reporting_stack = frame_.previous; }
+	ReportingMark(const ReportingMark&) = delete;
+	ReportingMark& operator=(const ReportingMark&) = delete;
+
+private:
+	ReportingFrame frame_;
+};
+
+[[nodiscard]] bool is_reporting(std::uint64_t client) noexcept {
+	for (const ReportingFrame* frame = reporting_stack; frame != nullptr; frame = frame->previous) {
+		if (frame->client == client) {
+			return true;
+		}
+	}
+	return false;
+}
 
 /// Sets a thread-local client mark for a scope.
 class ClientMark {
@@ -253,8 +271,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	std::deque<std::string> outbox;
 	detail::SubscriptionRegistry registry;
 	lws_context* context{nullptr};
-	std::thread thread;
-	detail::Orphans::Finished thread_finished;
+	detail::WorkerThread thread;
+	std::shared_ptr<std::atomic<bool>> thread_run_done;
+	std::shared_ptr<detail::Orphans> orphans;
 
 	// Service thread only.
 	lws* wsi{nullptr};
@@ -315,7 +334,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			if (!claim_end(current_session())) {
 				return;
 			}
-			const ClientMark mark(reporting_client, serial);
+			const ReportingMark mark(serial);
 			state_callback.invoke(next);
 			return;
 		}
@@ -337,13 +356,12 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		if (!claim_end(ended)) {
 			return;
 		}
-		const ClientMark mark(reporting_client, serial);
+		const ReportingMark mark(serial);
 		state_callback.invoke(WsState::Disconnected);
 	}
 
 	[[nodiscard]] bool in_callback() const {
-		return reporting_client == serial || attempting_client == serial ||
-			   service_client == serial;
+		return is_reporting(serial) || attempting_client == serial || service_client == serial;
 	}
 
 	// ----- lifecycle ---------------------------------------------------------
@@ -367,6 +385,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			} else {
 				lifecycle_lock.lock();
 			}
+			detail::WorkerThread retiring_worker;
+			std::shared_ptr<detail::Orphans> retiring_orphans;
 			{
 				const std::lock_guard lock(mutex);
 				if (destroyed) {
@@ -377,11 +397,23 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					return {};
 				}
 				if (on_any_service_thread() && thread.joinable()) {
-					return std::unexpected(Error::network("WebSocket worker is still active"));
+					if (!thread_run_done || !thread_run_done->load(std::memory_order_acquire)) {
+						return std::unexpected(Error::network("WebSocket worker is still active"));
+					}
+					retiring_worker = std::move(thread);
+					thread_run_done.reset();
+					retiring_orphans = orphans;
 				}
 				// A disconnect during reap() must cancel this attempt, even when
 				// called from another network thread that cannot take lifecycle.
 				disconnect_requested = false;
+			}
+			if (retiring_worker.joinable() && !retiring_worker.try_join()) {
+				if (retiring_orphans) {
+					retiring_orphans->adopt(std::move(retiring_worker));
+				} else {
+					retiring_worker.detach();
+				}
 			}
 			result = connect_session(worker_started);
 			const std::lock_guard lock(mutex);
@@ -431,7 +463,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		info.user = this;
 		// Needed for client TLS; keep_openssl_initialized() stops its cleanup.
 		keep_openssl_initialized();
-		(void)detail::Orphans::instance();
+		const std::shared_ptr<detail::Orphans> shared_orphans = detail::Orphans::shared();
 		info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
 		const std::chrono::milliseconds connect_timeout =
 			bounded_connect_timeout(config.connect_timeout);
@@ -497,20 +529,24 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			stop();
 			return std::unexpected(reason ? std::move(*reason) : std::move(started.error()));
 		}
+		if (void (*const hook)() = detail::before_worker_start_hook.load(std::memory_order_acquire);
+			hook != nullptr) {
+			hook();
+		}
 		{
 			const std::lock_guard lock(mutex);
 			if (destroyed || stopping) {
 				return std::unexpected(Error::network("Disconnected while connecting"));
 			}
-			const detail::Orphans::Finished finished = std::make_shared<detail::Orphans::Signal>();
-			thread_finished = finished;
-			thread = std::thread([self = shared_from_this(), thread_exit = finished]() mutable {
-				// Thread-local destructors can also destroy or disconnect clients.
+			orphans = shared_orphans;
+			const std::shared_ptr<std::atomic<bool>> run_done =
+				std::make_shared<std::atomic<bool>>(false);
+			thread_run_done = run_done;
+			thread = detail::WorkerThread([self = shared_from_this(), done = run_done]() mutable {
 				service_client = self->serial;
-				thread_local ThreadExitSignal exit_signal;
-				exit_signal.finished = std::move(thread_exit);
 				self->run();
 				self.reset();
+				done->store(true, std::memory_order_release);
 			});
 			worker_started = true;
 			(void)created_guard.release();
@@ -609,10 +645,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 
 	/// Joins a stopped service thread. Never called on that thread.
 	void reap() {
-		std::thread worker;
+		detail::WorkerThread worker;
 		{
 			const std::lock_guard lock(mutex);
 			worker = std::move(thread);
+			thread_run_done.reset();
 		}
 		if (worker.joinable()) {
 			worker.join();
@@ -620,9 +657,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	void disconnect() {
-		// This worker is reporting the disconnect it already processed.
+		// This thread is already reporting this client's disconnect.
 		// A repeat must not cancel the next connect or erase its subscriptions.
-		if (service_client == serial && reporting_client == serial) {
+		if (is_reporting(serial)) {
 			return;
 		}
 		stop(StopReason::Disconnect); // also interrupts a connect() in progress
@@ -660,15 +697,20 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		if (on_any_service_thread() || attempting_client == serial) {
 			// A network thread cannot join itself or another client's network thread.
 			// The thread holds its own reference and finishes once stopped.
-			std::thread self;
-			detail::Orphans::Finished finished;
+			detail::WorkerThread self;
+			std::shared_ptr<detail::Orphans> orphan_pool;
 			{
 				const std::lock_guard lock(mutex);
 				self = std::move(thread);
-				finished = std::move(thread_finished);
+				thread_run_done.reset();
+				orphan_pool = orphans;
 			}
 			if (self.joinable()) {
-				detail::Orphans::instance().adopt(std::move(self), std::move(finished));
+				if (orphan_pool) {
+					orphan_pool->adopt(std::move(self));
+				} else {
+					self.detach();
+				}
 			}
 			return;
 		}
