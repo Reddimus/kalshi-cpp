@@ -12,6 +12,7 @@
 #include <libwebsockets.h>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <openssl/crypto.h>
 #include <openssl/opensslv.h>
 #include <openssl/ssl.h>
@@ -593,20 +594,28 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				return std::unexpected(Error::network("Disconnected while connecting"));
 			}
 			orphans = shared_orphans;
-			const std::shared_ptr<std::atomic<bool>> run_done =
-				std::make_shared<std::atomic<bool>>(false);
-			thread_run_done = run_done;
 			const std::uint64_t started_session = sessions;
-			thread = detail::WorkerThread(
-				[self = shared_from_this(), done = run_done, started_session]() mutable {
-					service_client = self->serial;
-					service_session = started_session;
-					service_run_finished = false;
-					self->run();
-					service_run_finished = true;
-					self.reset();
-					done->store(true, std::memory_order_release);
-				});
+			try {
+				std::shared_ptr<std::atomic<bool>> run_done =
+					std::make_shared<std::atomic<bool>>(false);
+				detail::WorkerThread launched(
+					[self = shared_from_this(), done = run_done, started_session]() mutable {
+						service_client = self->serial;
+						service_session = started_session;
+						service_run_finished = false;
+						self->run();
+						service_run_finished = true;
+						self.reset();
+						done->store(true, std::memory_order_release);
+					});
+				thread_run_done = std::move(run_done);
+				thread = std::move(launched);
+			} catch (const std::bad_alloc&) {
+				// Keep the message within small-string storage so OOM cannot throw.
+				return std::unexpected(Error::network("Out of memory"));
+			} catch (...) {
+				return std::unexpected(Error::network("Worker failed"));
+			}
 			worker_started = true;
 			(void)created_guard.release();
 		}

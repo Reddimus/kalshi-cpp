@@ -1589,8 +1589,8 @@ TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconne
 		std::atomic<int> disconnects{0};
 		std::atomic<bool> a_once{false};
 		std::atomic<bool> c_once{false};
-		kalshi::WebSocketClient a(kalshi::test::make_signer(), local(sa));
 		kalshi::WebSocketClient b(kalshi::test::make_signer(), local(sb));
+		kalshi::WebSocketClient a(kalshi::test::make_signer(), local(sa));
 		kalshi::WebSocketClient c(kalshi::test::make_signer(), local(sc));
 		b.on_state_change([&](kalshi::WsState state) {
 			if (state == kalshi::WsState::Disconnected && disconnects.fetch_add(1) == 0) {
@@ -1664,8 +1664,8 @@ TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconne
 		std::atomic<bool> a_once{false};
 		std::atomic<bool> b_once{false};
 		std::atomic<bool> c_once{false};
-		kalshi::WebSocketClient a(kalshi::test::make_signer(), a_cfg);
 		kalshi::WebSocketClient b(kalshi::test::make_signer(), local(sb));
+		kalshi::WebSocketClient a(kalshi::test::make_signer(), a_cfg);
 		kalshi::WebSocketClient c(kalshi::test::make_signer(), local(sc));
 		b.on_state_change([&](kalshi::WsState state) {
 			if (state == kalshi::WsState::Disconnected && !b_once.exchange(true)) {
@@ -1806,11 +1806,11 @@ TEST_F(WsClient, DisconnectInsideGaveUpDisconnectedCallbackStopsTrailingError) {
 
 	kalshi::WsConfig config = local(server);
 	config.max_reconnect_attempts = 1;
-	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
 	const std::shared_ptr<std::promise<void>> worker_done = std::make_shared<std::promise<void>>();
 	std::future<void> worker_done_future = worker_done->get_future();
 	std::atomic<bool> once{false};
 	std::atomic<bool> saw_gave_up{false};
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
 	ws.on_state_change([&](kalshi::WsState state) {
 		if (state == kalshi::WsState::Disconnected && !once.exchange(true)) {
 			WorkerExitGuard::install(worker_done);
@@ -1920,10 +1920,10 @@ TEST_F(WsClient, DisconnectInsideImmediateCloseDisconnectedCallbackClearsSubscri
 	kalshi::WsConfig config = local(server);
 	config.auto_reconnect = false;
 	for (int iter = 0; iter < 10; ++iter) {
-		kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
 		std::promise<void> disconnected;
 		std::future<void> disconnected_future = disconnected.get_future();
 		std::atomic<bool> once{false};
+		kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
 		ws.on_state_change([&](kalshi::WsState state) {
 			if (state == kalshi::WsState::Disconnected && !once.exchange(true)) {
 				ws.disconnect();

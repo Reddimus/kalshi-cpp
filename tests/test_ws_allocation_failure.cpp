@@ -1,6 +1,7 @@
 // Sustained allocation failure must not escape libwebsockets' C callback.
 #include "kalshi/websocket.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <future>
@@ -9,6 +10,7 @@
 #include <string>
 #include <variant>
 
+#include "orphans.hpp"
 #include "support/allocation_counter.hpp"
 #include "support/ws_frames.hpp"
 #include "support/ws_test_server.hpp"
@@ -71,6 +73,121 @@ TEST(WsAllocationFailure, DisconnectWithPendingUpdateStopsWithoutAllocatingAgain
 	ASSERT_TRUE(ws.connect().has_value());
 	EXPECT_TRUE(ws.is_connected());
 	ws.disconnect();
+}
+
+struct WorkerStartFailGate {
+	inline static std::atomic<bool> armed{false};
+
+	static void trigger() {
+		if (armed.exchange(false, std::memory_order_acq_rel)) {
+			kalshi::test::set_allocation_failure(true);
+		}
+	}
+};
+
+struct WorkerStartHookGuard {
+	explicit WorkerStartHookGuard(void (*hook)()) {
+		kalshi::detail::set_before_worker_start_hook(hook);
+	}
+	~WorkerStartHookGuard() {
+		WorkerStartFailGate::armed.store(false, std::memory_order_release);
+		kalshi::test::set_allocation_failure(false);
+		kalshi::detail::set_before_worker_start_hook(nullptr);
+	}
+};
+
+TEST(WsAllocationFailure, WorkerStartAllocationFailureReturnsErrorAndDeliversDisconnected) {
+	// Subcase 1: regular caller replacing a Reconnecting session gets a typed error
+	// and observes Disconnected once.
+	{
+		kalshi::test::WsTestServer server;
+		ASSERT_TRUE(server.running());
+		std::promise<void> reconnecting;
+		std::future<void> reconnecting_future = reconnecting.get_future();
+		std::atomic<bool> saw_reconnecting{false};
+		std::atomic<int> disconnected_count{0};
+		const WorkerStartHookGuard hook_guard(&WorkerStartFailGate::trigger);
+
+		kalshi::WsConfig config;
+		config.url = server.url();
+		config.connect_timeout = 5s;
+		config.reconnect_delay = 5s;
+		config.max_reconnect_delay = 5s;
+		kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+		ws.on_state_change([&](kalshi::WsState state) {
+			if (state == kalshi::WsState::Reconnecting && !saw_reconnecting.exchange(true)) {
+				reconnecting.set_value();
+			} else if (state == kalshi::WsState::Disconnected) {
+				disconnected_count.fetch_add(1, std::memory_order_release);
+			}
+		});
+		ASSERT_TRUE(ws.connect().has_value());
+		ASSERT_TRUE(server.wait_for_connections(1));
+		server.drop();
+		ASSERT_EQ(reconnecting_future.wait_for(5s), std::future_status::ready);
+
+		const std::uint64_t failures_before = kalshi::test::allocation_failures();
+		WorkerStartFailGate::armed.store(true, std::memory_order_release);
+		const kalshi::Result<void> replacement = ws.connect();
+		kalshi::test::set_allocation_failure(false);
+
+		ASSERT_FALSE(replacement.has_value());
+		EXPECT_EQ(replacement.error().code, kalshi::ErrorCode::NetworkError);
+		EXPECT_GT(kalshi::test::allocation_failures(), failures_before);
+		EXPECT_EQ(disconnected_count.load(std::memory_order_acquire), 1);
+		EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
+
+		const kalshi::Result<void> recovered = ws.connect();
+		ASSERT_TRUE(recovered.has_value()) << recovered.error().message;
+		EXPECT_TRUE(ws.is_connected());
+		ws.disconnect();
+	}
+
+	// Subcase 2: network callback starting a backup client receives a typed error
+	// instead of letting the exception vanish in the callback wrapper.
+	{
+		kalshi::test::WsTestServer sa;
+		kalshi::test::WsTestServer sb;
+		ASSERT_TRUE(sa.running());
+		ASSERT_TRUE(sb.running());
+		std::promise<kalshi::Result<void>> cb_result;
+		std::future<kalshi::Result<void>> cb_result_future = cb_result.get_future();
+		std::atomic<bool> a_once{false};
+		const WorkerStartHookGuard hook_guard(&WorkerStartFailGate::trigger);
+
+		kalshi::WsConfig b_cfg;
+		b_cfg.url = sb.url();
+		b_cfg.connect_timeout = 5s;
+		kalshi::WebSocketClient b(kalshi::test::make_signer(), b_cfg);
+
+		kalshi::WsConfig a_cfg;
+		a_cfg.url = sa.url();
+		a_cfg.connect_timeout = 5s;
+		kalshi::WebSocketClient a(kalshi::test::make_signer(), a_cfg);
+		a.on_error([&](const kalshi::WsError&) {
+			if (!a_once.exchange(true)) {
+				kalshi::Result<void> res = b.connect();
+				kalshi::test::set_allocation_failure(false);
+				cb_result.set_value(std::move(res));
+			}
+		});
+		ASSERT_TRUE(a.connect().has_value());
+		ASSERT_TRUE(sa.wait_for_connections(1));
+
+		WorkerStartFailGate::armed.store(true, std::memory_order_release);
+		sa.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"oom-launch"}})");
+
+		ASSERT_EQ(cb_result_future.wait_for(5s), std::future_status::ready);
+		const kalshi::Result<void> res = cb_result_future.get();
+		ASSERT_FALSE(res.has_value());
+		EXPECT_EQ(res.error().code, kalshi::ErrorCode::NetworkError);
+		EXPECT_EQ(b.state(), kalshi::WsState::Disconnected);
+
+		ASSERT_TRUE(b.connect().has_value());
+		EXPECT_TRUE(b.is_connected());
+		a.disconnect();
+		b.disconnect();
+	}
 }
 
 } // namespace
