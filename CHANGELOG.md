@@ -10,6 +10,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Start HTTP writes on a fresh connection so libcurl cannot repeat them
+  when a server closes a reused connection without replying.
 - Cap `WsConfig::connect_timeout` at `2^31 - 1` milliseconds (~24.8 days), matching
   `ClientConfig::connect_timeout`, preventing signed 64-bit nanosecond overflow and hangs in
   `std::condition_variable::wait_for` on extreme timeouts.
@@ -23,8 +25,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `connect()` cannot release `Impl` while the connecting thread is still using it.
 - Let clients disconnect or destroy each other from network callbacks without
   deadlocking. The stopped client finishes its callback before reporting
-  `Disconnected`. Destroying it during a reconnect prevents a replacement
-  connection from starting.
+  `Disconnected`. Disconnecting or destroying a client during a reconnect
+  prevents a replacement connection from starting. A callback can still
+  connect an idle backup. Move assignment releases old callback captures
+  before they can affect the incoming client.
+
+### Documentation
+
+- Add separate build and test instructions for native Windows 11 x64 and
+  Ubuntu 24.04 or 26.04 on WSL 2 in `CONTRIBUTING.md`.
 
 ## [0.14.1] - 2026-12-13
 

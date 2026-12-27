@@ -104,11 +104,14 @@ struct WsConfig {
 /// requests are not sent again. Callbacks run on the client's network thread,
 /// which blocks SIGPIPE on POSIX systems. A failed `connect()` or a regular
 /// caller's `disconnect()` can report Disconnected on the caller's thread.
-/// From another client's network thread, disconnect and destruction return
-/// without waiting for a callback in progress. The stopped network thread
-/// delivers any pending Disconnected after that callback returns.
-/// They may call any method but `connect()`, which fails there, and may destroy
-/// the client, but should return quickly. Every method is thread-safe.
+/// A network callback can disconnect this or another client without waiting.
+/// The stopped thread reports Disconnected after its current callback returns.
+/// Destruction unregisters callbacks, including pending notifications. From a
+/// network callback it does not wait for another client's thread to finish.
+/// Callbacks may destroy their client or call its methods except `connect()`.
+/// They can connect an idle backup client, but cannot wait for another active
+/// worker to finish. Keep callbacks short. Methods are thread-safe. Coordinate
+/// moves and destruction with users of the client object and its references.
 class WebSocketClient {
 public:
 	/// Creates a client that authenticates with a copy of `signer`.

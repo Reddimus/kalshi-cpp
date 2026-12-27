@@ -22,8 +22,12 @@ Run these commands from the repository root. Each platform needs its own build d
 
 ### Windows 11 or later (x64)
 
-Install Visual Studio 2022 17.8+ with **Desktop development with C++**, Git, Python 3,
-Ninja and CMake 3.31+. In an x64 Developer PowerShell, set `VCPKG_ROOT` to a
+Install Visual Studio 2022 17.14+ with **Desktop development with C++**, Git, Python 3,
+Ninja and CMake 3.31+. From Start, open **x64 Native Tools Command Prompt
+for VS 2022** and run `powershell -NoProfile`. Check that `$env:VSCMD_ARG_TGT_ARCH`
+prints `x64` and `cl` reports version 19.44 or newer for x64.
+If `cmake --version` selects an older bundled copy, put the newer CMake
+`bin` directory first on `PATH` in that shell. Set `$env:VCPKG_ROOT` to a
 [bootstrapped vcpkg checkout](https://learn.microsoft.com/vcpkg/get_started/get-started).
 CMake installs dependencies from `vcpkg.json` on the first configure.
 
@@ -37,14 +41,19 @@ ctest --test-dir build-windows --output-on-failure
 
 ### Ubuntu on WSL 2
 
-Clone with Linux Git under `~/src` and use Ubuntu's compiler and CMake 3.31+.
-Ubuntu 26.04 includes a suitable CMake. On 24.04, run `pipx install cmake` after installing
-the packages below, then `export PATH="$HOME/.local/bin:$PATH"` before configuring.
+Use Ubuntu 24.04 or 26.04 with GCC 13+ and CMake 3.31+. Clone with Linux Git
+under `~/src` and run the commands in Ubuntu.
+Ubuntu 24.04 ships CMake 3.28, so the commands below install a newer copy with pipx.
 
 ```bash
 sudo apt update
 sudo apt install build-essential git cmake ninja-build pkg-config python3 pipx \
   libcurl4-openssl-dev libssl-dev libwebsockets-dev
+. /etc/os-release
+if [ "$VERSION_ID" = "24.04" ]; then
+  pipx install 'cmake>=3.31'
+  export PATH="$HOME/.local/bin:$PATH"
+fi
 cmake -S . -B build-wsl -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-wsl --parallel 4
 ctest --test-dir build-wsl --output-on-failure

@@ -155,7 +155,14 @@ TEST(WsLifecycle, MoveAssignLeavesMovedFromSafe) {
 	kalshi::WebSocketClient a(signer);
 	kalshi::WebSocketClient b(signer);
 
+	struct DisconnectOnRelease {
+		kalshi::WebSocketClient* client;
+		~DisconnectOnRelease() { client->disconnect(); }
+	};
+	b.on_error([release = std::make_shared<DisconnectOnRelease>(&b)](const kalshi::WsError&) {});
+	ASSERT_TRUE(a.subscribe(kalshi::ws::Channel::Trade));
 	b = std::move(a);
+	EXPECT_EQ(b.subscriptions().size(), 1U);
 	EXPECT_FALSE(b.is_connected());
 	EXPECT_FALSE(a.is_connected()); // NOLINT(bugprone-use-after-move)
 }

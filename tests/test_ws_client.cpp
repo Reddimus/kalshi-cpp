@@ -704,14 +704,20 @@ TEST_F(WsClient, DestroyingTheClientInsideItsCallbackIsSafe) {
 }
 
 TEST_F(WsClient, DisconnectInsideACallbackThenReconnect) {
-	std::promise<void> disconnected;
-	std::future<void> disconnected_future = disconnected.get_future();
+	std::atomic<bool> disconnect_returned{false};
+	std::promise<bool> disconnected;
+	std::future<bool> disconnected_future = disconnected.get_future();
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
 	ASSERT_TRUE(ws.connect().has_value());
+	ws.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			disconnected.set_value(disconnect_returned.load());
+		}
+	});
 	ws.on_message([&](const kalshi::WsMessage&) {
 		ws.disconnect();
 		EXPECT_FALSE(ws.connect().has_value()); // not from the network thread
-		disconnected.set_value();
+		disconnect_returned = true;
 	});
 	const kalshi::Result<kalshi::ws::Subscription> trades =
 		ws.subscribe(kalshi::ws::Channel::Trade);
@@ -720,6 +726,7 @@ TEST_F(WsClient, DisconnectInsideACallbackThenReconnect) {
 	ASSERT_TRUE(command.has_value());
 	server.send(subscribed(id_of(*command), "trade", 5));
 	ASSERT_EQ(disconnected_future.wait_for(5s), std::future_status::ready);
+	EXPECT_TRUE(disconnected_future.get());
 
 	ws.on_message(nullptr);
 	EXPECT_TRUE(ws.connect().has_value());
