@@ -26,11 +26,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Let clients disconnect or destroy each other from network callbacks without
   deadlocking. The stopped client finishes its callback before reporting
   `Disconnected`. Disconnecting or destroying a client during a reconnect
-  prevents a replacement connection from starting. A callback can still
-  connect an idle backup without joining its worker on handshake failure.
-  A repeated disconnect in the old worker's final notification preserves
-  the next connection and its subscriptions. A first disconnect during
-  reconnection still cancels it. A thread-local destructor can close a
+  prevents a replacement connection from starting. A callback can
+  connect an idle backup without joining any worker, and still reports
+  `Disconnected` if another callback cancels the attempt before a worker
+  launches. Adopted workers from destroyed clients are joined by a
+  dedicated reaper thread so callbacks never block in `adopt()`.
+  A repeated disconnect in the old worker's `Disconnected` notification
+  (including non-reconnecting sessions) preserves the next connection and its
+  subscriptions. A first disconnect during reconnection still cancels it. A thread-local destructor can close a
   client without joining its own worker. Teardown publishes the closed
   state and prevents callback registration during capture release.
   Move assignment acquires the incoming client before releasing

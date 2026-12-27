@@ -131,7 +131,7 @@ public:
 
 	/// Closes the connection and forgets every subscription. `connect()` can
 	/// open a new session afterwards. Repeating this call in the worker's
-	/// deferred Disconnected notification leaves the next session alone.
+	/// Disconnected notification leaves the next session alone.
 	void disconnect();
 
 	[[nodiscard]] WsState state() const noexcept;

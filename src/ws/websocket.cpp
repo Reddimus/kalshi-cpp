@@ -56,7 +56,7 @@ struct ThreadExitSignal {
 	detail::Orphans::Finished finished;
 	~ThreadExitSignal() noexcept {
 		if (finished) {
-			finished->store(true, std::memory_order_release);
+			finished->mark_finished();
 		}
 	}
 };
@@ -315,7 +315,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			if (!claim_end(current_session())) {
 				return;
 			}
-		} else {
+			const ClientMark mark(reporting_client, serial);
+			state_callback.invoke(next);
+			return;
+		}
+		{
 			const std::lock_guard lock(mutex);
 			if (stopping) {
 				return;
@@ -351,6 +355,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 		Result<void> result;
 		std::uint64_t ended = 0;
+		bool worker_started = false;
 		{
 			std::unique_lock lifecycle_lock(lifecycle, std::defer_lock);
 			if (on_any_service_thread()) {
@@ -371,32 +376,34 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					live_session = sessions;
 					return {};
 				}
-				if (on_any_service_thread() && thread.joinable() && thread_finished &&
-					!thread_finished->load(std::memory_order_acquire)) {
+				if (on_any_service_thread() && thread.joinable()) {
 					return std::unexpected(Error::network("WebSocket worker is still active"));
 				}
 				// A disconnect during reap() must cancel this attempt, even when
 				// called from another network thread that cannot take lifecycle.
 				disconnect_requested = false;
 			}
-			result = connect_session();
+			result = connect_session(worker_started);
 			const std::lock_guard lock(mutex);
 			ended = sessions;
+			if (!result && !worker_started) {
+				deferred_end = 0;
+			}
 			if (result && state != WsState::Disconnected) {
 				live_session = sessions; // the caller now knows it is up
 			}
 		}
 		// A normal caller joined the worker and can report its end. When a
-		// network callback starts a backup, leave any pending notification
-		// to the backup worker or the caller that disconnected it.
-		if (!result && !on_any_service_thread()) {
+		// network callback starts a backup that launches a worker, leave any
+		// pending notification to that worker; if no worker started, report here.
+		if (!result && (!on_any_service_thread() || !worker_started)) {
 			report_ended(ended);
 		}
 		return result;
 	}
 
 	/// connect() without the final report. Runs under `lifecycle`.
-	Result<void> connect_session() {
+	Result<void> connect_session(bool& worker_started) {
 		stop();
 		reap(); // a session that dropped or gave up
 
@@ -424,6 +431,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		info.user = this;
 		// Needed for client TLS; keep_openssl_initialized() stops its cleanup.
 		keep_openssl_initialized();
+		(void)detail::Orphans::instance();
 		info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
 		const std::chrono::milliseconds connect_timeout =
 			bounded_connect_timeout(config.connect_timeout);
@@ -494,7 +502,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			if (destroyed || stopping) {
 				return std::unexpected(Error::network("Disconnected while connecting"));
 			}
-			const detail::Orphans::Finished finished = std::make_shared<std::atomic<bool>>(false);
+			const detail::Orphans::Finished finished = std::make_shared<detail::Orphans::Signal>();
 			thread_finished = finished;
 			thread = std::thread([self = shared_from_this(), thread_exit = finished]() mutable {
 				// Thread-local destructors can also destroy or disconnect clients.
@@ -504,6 +512,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				self->run();
 				self.reset();
 			});
+			worker_started = true;
 			(void)created_guard.release();
 		}
 

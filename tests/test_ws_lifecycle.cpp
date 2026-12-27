@@ -499,13 +499,22 @@ TEST(CallbackSlot, ReplacedCapturesCanReenterRegistration) {
 }
 
 // A client destroyed in its own callback leaves its network thread behind.
-// Adopting the next one joins those that have finished, so they don't pile up.
+// A background reaper joins finished orphans without stalling on running ones.
 TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
 	kalshi::detail::Orphans orphans;
+	const auto wait_for_size = [&orphans](std::size_t expected) {
+		const std::chrono::steady_clock::time_point deadline =
+			std::chrono::steady_clock::now() + std::chrono::seconds{5};
+		while (orphans.size() != expected && std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::yield();
+		}
+		return orphans.size() == expected;
+	};
 	const auto finish_at_once = [] {
-		std::shared_ptr<std::atomic<bool>> finished = std::make_shared<std::atomic<bool>>(false);
-		std::thread thread([finished] { finished->store(true, std::memory_order_release); });
-		while (!finished->load(std::memory_order_acquire)) {
+		kalshi::detail::Orphans::Finished finished =
+			std::make_shared<kalshi::detail::Orphans::Signal>();
+		std::thread thread([finished] { finished->mark_finished(); });
+		while (!finished->is_done()) {
 			std::this_thread::yield();
 		}
 		return std::pair{std::move(thread), std::move(finished)};
@@ -513,31 +522,58 @@ TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
 
 	auto [first, first_finished] = finish_at_once();
 	orphans.adopt(std::move(first), std::move(first_finished));
-	EXPECT_EQ(orphans.size(), 1U);
+	EXPECT_TRUE(wait_for_size(0U));
 
 	std::promise<void> release;
 	std::shared_future<void> released = release.get_future().share();
-	std::shared_ptr<std::atomic<bool>> running_finished =
-		std::make_shared<std::atomic<bool>>(false);
+	kalshi::detail::Orphans::Finished running_finished =
+		std::make_shared<kalshi::detail::Orphans::Signal>();
 	std::thread running([released, running_finished] {
 		released.wait();
-		running_finished->store(true, std::memory_order_release);
+		running_finished->mark_finished();
 	});
 	orphans.adopt(std::move(running), running_finished);
-	EXPECT_EQ(orphans.size(), 1U); // the first was joined; the running one stays
+	EXPECT_EQ(orphans.size(), 1U);
 
 	auto [third, third_finished] = finish_at_once();
 	orphans.adopt(std::move(third), std::move(third_finished));
-	EXPECT_EQ(orphans.size(), 2U); // still running, so not joined
+	EXPECT_TRUE(wait_for_size(1U)); // the finished worker is reaped; the running one stays
 
 	release.set_value();
-	while (!running_finished->load(std::memory_order_acquire)) {
+	while (!running_finished->is_done()) {
 		std::this_thread::yield();
 	}
-	auto [fourth, fourth_finished] = finish_at_once();
-	orphans.adopt(std::move(fourth), std::move(fourth_finished));
-	EXPECT_EQ(orphans.size(), 1U);
+	EXPECT_TRUE(wait_for_size(0U));
+	EXPECT_FALSE(orphans.reap());
+	EXPECT_EQ(orphans.size(), 0U);
+}
 
+TEST(WsOrphans, AdoptingDoesNotBlockOnEarlierOrphanStillCleaningUpAfterSignal) {
+	kalshi::detail::Orphans orphans;
+	std::promise<void> signaled;
+	std::future<void> signaled_future = signaled.get_future();
+	std::promise<void> release_cleanup;
+	std::shared_future<void> released = release_cleanup.get_future().share();
+
+	kalshi::detail::Orphans::Finished earlier_signal =
+		std::make_shared<kalshi::detail::Orphans::Signal>();
+	std::thread earlier([earlier_signal, &signaled, released] {
+		earlier_signal->mark_finished();
+		signaled.set_value();
+		released.wait();
+	});
+	ASSERT_EQ(signaled_future.wait_for(std::chrono::seconds{5}), std::future_status::ready);
+	orphans.adopt(std::move(earlier), earlier_signal);
+	std::this_thread::sleep_for(std::chrono::milliseconds{20});
+
+	kalshi::detail::Orphans::Finished second_signal =
+		std::make_shared<kalshi::detail::Orphans::Signal>();
+	std::thread second([second_signal] { second_signal->mark_finished(); });
+	std::future<void> adopted = std::async(
+		std::launch::async, [&] { orphans.adopt(std::move(second), std::move(second_signal)); });
+	EXPECT_EQ(adopted.wait_for(std::chrono::seconds{1}), std::future_status::ready);
+
+	release_cleanup.set_value();
 	EXPECT_TRUE(orphans.reap());
 	EXPECT_EQ(orphans.size(), 0U);
 }
