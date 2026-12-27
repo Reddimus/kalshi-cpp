@@ -54,6 +54,9 @@ inline void set_before_connect_stop_hook(void (*hook)()) noexcept {
 	before_connect_stop_hook.store(hook, std::memory_order_release);
 }
 
+inline std::atomic<std::size_t> last_retired_worker_count{0};
+inline std::atomic<std::size_t> last_retired_joiner_pending{0};
+
 /// Move-only worker thread handle with a strictly non-blocking try_reap()
 /// that reclaims exited workers without blocking the caller or spawning a
 /// background thread.
@@ -122,6 +125,37 @@ public:
 		return joinable_ && pthread_equal(handle_, pthread_self()) != 0;
 #else
 		return thread_.joinable() && thread_.get_id() == std::this_thread::get_id();
+#endif
+	}
+
+	struct NativeId {
+#if KALSHI_USE_PTHREAD_TRYJOIN || KALSHI_USE_PTHREAD_EXIT_KEY
+		pthread_t handle{};
+#else
+		std::thread::id id{};
+#endif
+		bool valid{false};
+
+		[[nodiscard]] bool is_current_thread() const noexcept {
+			if (!valid) {
+				return false;
+			}
+#if KALSHI_USE_PTHREAD_TRYJOIN || KALSHI_USE_PTHREAD_EXIT_KEY
+			return pthread_equal(handle, pthread_self()) != 0;
+#else
+			return id == std::this_thread::get_id();
+#endif
+		}
+	};
+
+	[[nodiscard]] NativeId native_id() const noexcept {
+		if (!joinable()) {
+			return {};
+		}
+#if KALSHI_USE_PTHREAD_TRYJOIN || KALSHI_USE_PTHREAD_EXIT_KEY
+		return NativeId{handle_, true};
+#else
+		return NativeId{thread_.get_id(), true};
 #endif
 	}
 
@@ -421,6 +455,71 @@ public:
 		return worker;
 	}
 
+	void request_stop() noexcept {
+		{
+			const std::lock_guard lock(mutex_);
+			stop_ = true;
+		}
+		cv_.notify_all();
+	}
+
+	[[nodiscard]] bool try_reap_thread() noexcept {
+		const std::lock_guard lock(mutex_);
+		return !thread_.joinable() || thread_.try_reap();
+	}
+
+	[[nodiscard]] bool blocks_current_thread() const noexcept {
+		const std::lock_guard lock(mutex_);
+		if (thread_.is_current_thread() || (joining_ && joining_target_.is_current_thread())) {
+			return true;
+		}
+		for (const WorkerThread& worker : queue_) {
+			if (worker.is_current_thread()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void shutdown_for_exit() noexcept {
+		WorkerThread worker;
+		bool detach_joiner = false;
+		{
+			const std::lock_guard lock(mutex_);
+			stop_ = true;
+			std::size_t kept = 0;
+			for (std::size_t i = 0; i < queue_.size(); ++i) {
+				if (queue_[i].is_current_thread()) {
+					queue_[i].detach();
+				} else {
+					if (kept != i) {
+						queue_[kept] = std::move(queue_[i]);
+					}
+					++kept;
+				}
+			}
+			while (queue_.size() > kept) {
+				queue_.pop_back();
+			}
+			detach_joiner =
+				thread_.is_current_thread() || (joining_ && joining_target_.is_current_thread());
+			worker = std::move(thread_);
+		}
+		cv_.notify_all();
+		if (!worker.joinable()) {
+			return;
+		}
+		if (detach_joiner) {
+			worker.detach();
+			return;
+		}
+		try {
+			worker.join();
+		} catch (...) { // NOLINT(bugprone-empty-catch): best-effort exit join
+			worker.detach();
+		}
+	}
+
 	[[nodiscard]] std::size_t pending() const {
 		const std::lock_guard lock(mutex_);
 		return queue_.size() + (joining_ ? 1U : 0U);
@@ -440,6 +539,7 @@ private:
 				next = std::move(queue_.back());
 				queue_.pop_back();
 				joining_ = true;
+				joining_target_ = next.native_id();
 			}
 			if (next.joinable()) {
 				if (next.is_current_thread()) {
@@ -455,6 +555,7 @@ private:
 			{
 				const std::lock_guard lock(mutex_);
 				joining_ = false;
+				joining_target_ = {};
 				if (queue_.empty()) {
 					idle_cv_.notify_all();
 				}
@@ -467,6 +568,7 @@ private:
 	std::condition_variable idle_cv_;
 	std::vector<WorkerThread> queue_;
 	WorkerThread thread_;
+	WorkerThread::NativeId joining_target_{};
 	bool stop_{false};
 	bool joining_{false};
 };
@@ -545,6 +647,35 @@ public:
 		}
 	}
 
+	void adopt_joiner(std::shared_ptr<RetiredJoiner> joiner) noexcept {
+		if (!joiner) {
+			return;
+		}
+		joiner->request_stop();
+		if (joiner->try_reap_thread()) {
+			return;
+		}
+		try {
+			const std::lock_guard lock(mutex_);
+			if (exiting_) {
+				WorkerThread worker = joiner->request_stop_and_take_thread();
+				if (worker.joinable()) {
+					worker.detach();
+				}
+				return;
+			}
+			sweep_locked();
+			joiners_.push_back(std::move(joiner));
+		} catch (...) { // NOLINT(bugprone-empty-catch): detach rather than terminate on OOM
+			if (joiner) {
+				WorkerThread worker = joiner->request_stop_and_take_thread();
+				if (worker.joinable()) {
+					worker.detach();
+				}
+			}
+		}
+	}
+
 	void try_reap() noexcept {
 		try {
 			const std::lock_guard lock(mutex_);
@@ -553,24 +684,28 @@ public:
 		}
 	}
 
-	/// Joins adopted threads except the calling one. When mark_exiting is true,
-	/// detaches the calling thread if present and stops accepting future joins
-	/// once the queue drains.
+	/// Joins adopted threads and retired joiners except those blocking the
+	/// calling thread. When mark_exiting is true, detaches the calling thread
+	/// (or any joiner currently joining it) and stops accepting future joins
+	/// once the queues drain.
 	bool reap(bool mark_exiting = false) {
 		bool joined_any = false;
 		for (;;) {
 			std::vector<WorkerThread> batch;
+			std::vector<std::shared_ptr<RetiredJoiner>> joiner_batch;
 			{
 				const std::lock_guard lock(mutex_);
-				if (orphans_.empty()) {
+				if (orphans_.empty() && joiners_.empty()) {
 					if (mark_exiting) {
 						exiting_ = true;
 					}
 					return joined_any;
 				}
 				batch.swap(orphans_);
+				joiner_batch.swap(joiners_);
 			}
 			std::vector<WorkerThread> self_threads;
+			std::vector<std::shared_ptr<RetiredJoiner>> self_joiners;
 			bool pass_joined = false;
 			for (WorkerThread& worker : batch) {
 				if (!worker.joinable()) {
@@ -592,13 +727,36 @@ public:
 					}
 				}
 			}
-			if (!self_threads.empty()) {
+			for (std::shared_ptr<RetiredJoiner>& joiner : joiner_batch) {
+				if (!joiner) {
+					continue;
+				}
+				if (mark_exiting) {
+					joiner->shutdown_for_exit();
+					joined_any = true;
+					pass_joined = true;
+				} else if (joiner->blocks_current_thread()) {
+					self_joiners.push_back(std::move(joiner));
+				} else {
+					joiner->shutdown_and_join();
+					joined_any = true;
+					pass_joined = true;
+				}
+			}
+			if (!self_threads.empty() || !self_joiners.empty()) {
 				const std::lock_guard lock(mutex_);
 				for (WorkerThread& self_worker : self_threads) {
 					if (exiting_) {
 						self_worker.detach();
 					} else {
 						orphans_.push_back(std::move(self_worker));
+					}
+				}
+				for (std::shared_ptr<RetiredJoiner>& self_joiner : self_joiners) {
+					if (exiting_) {
+						self_joiner->shutdown_for_exit();
+					} else {
+						joiners_.push_back(std::move(self_joiner));
 					}
 				}
 				if (!pass_joined) {
@@ -610,7 +768,7 @@ public:
 
 	[[nodiscard]] std::size_t size() const {
 		const std::lock_guard lock(mutex_);
-		return orphans_.size();
+		return orphans_.size() + joiners_.size();
 	}
 
 private:
@@ -625,10 +783,21 @@ private:
 			}
 		}
 		orphans_.resize(kept);
+		std::size_t kept_joiners = 0;
+		for (std::size_t i = 0; i < joiners_.size(); ++i) {
+			if (joiners_[i] && !joiners_[i]->try_reap_thread()) {
+				if (kept_joiners != i) {
+					joiners_[kept_joiners] = std::move(joiners_[i]);
+				}
+				++kept_joiners;
+			}
+		}
+		joiners_.resize(kept_joiners);
 	}
 
 	mutable std::mutex mutex_;
 	std::vector<WorkerThread> orphans_;
+	std::vector<std::shared_ptr<RetiredJoiner>> joiners_;
 	bool exiting_{false};
 };
 

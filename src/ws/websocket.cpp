@@ -324,36 +324,47 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 #endif
 
+	void sweep_retired_workers_locked() noexcept {
+		if (retired_workers.empty()) {
+			return;
+		}
+		std::size_t kept = 0;
+		for (std::size_t i = 0; i < retired_workers.size(); ++i) {
+			bool reclaimed = retired_workers[i].try_join();
+#if KALSHI_USE_PTHREAD_EXIT_KEY
+			if (!reclaimed) {
+				reclaimed = enqueue_exited_worker_locked(retired_workers[i]);
+			}
+#endif
+			if (!reclaimed) {
+				if (kept != i) {
+					retired_workers[kept] = std::move(retired_workers[i]);
+				}
+				++kept;
+			}
+		}
+		while (retired_workers.size() > kept) {
+			retired_workers.pop_back();
+		}
+	}
+
 	[[nodiscard]] bool retire_worker_locked(detail::WorkerThread& incoming) noexcept {
 		try {
-			if (!retired_workers.empty()) {
-				std::size_t kept = 0;
-				for (std::size_t i = 0; i < retired_workers.size(); ++i) {
-					bool reclaimed = retired_workers[i].try_join();
+			sweep_retired_workers_locked();
+			bool reclaimed = incoming.try_join();
 #if KALSHI_USE_PTHREAD_EXIT_KEY
-					if (!reclaimed) {
-						reclaimed = enqueue_exited_worker_locked(retired_workers[i]);
-					}
-#endif
-					if (!reclaimed) {
-						if (kept != i) {
-							retired_workers[kept] = std::move(retired_workers[i]);
-						}
-						++kept;
-					}
-				}
-				retired_workers.resize(kept);
-			}
-			if (incoming.try_join()) {
-				return true;
-			}
-#if KALSHI_USE_PTHREAD_EXIT_KEY
-			if (enqueue_exited_worker_locked(incoming)) {
-				return true;
+			if (!reclaimed) {
+				reclaimed = enqueue_exited_worker_locked(incoming);
 			}
 #endif
-			retired_workers.reserve(retired_workers.size() + 1);
-			retired_workers.push_back(std::move(incoming));
+			if (!reclaimed) {
+				retired_workers.reserve(retired_workers.size() + 1);
+				retired_workers.push_back(std::move(incoming));
+			}
+			detail::last_retired_worker_count.store(retired_workers.size(),
+													std::memory_order_release);
+			detail::last_retired_joiner_pending.store(
+				retired_joiner ? retired_joiner->pending() : 0U, std::memory_order_release);
 			return true;
 		} catch (...) { // NOLINT(bugprone-empty-catch): caller retains incoming worker on OOM
 			return false;
@@ -501,20 +512,18 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			try {
 				result = connect_session(worker_started);
 			} catch (const std::bad_alloc&) {
-				if (worker_started) {
-					stop();
-					if (!on_any_service_thread()) {
-						reap();
-					}
+				// Always stop with non-allocating Failure even if worker_started is false,
+				// in case stop(PreserveSubscriptions) threw while stopping an old worker.
+				stop(StopReason::Failure);
+				if (!on_any_service_thread()) {
+					reap();
 				}
 				// <= 10 chars so it fits small-string storage even on 32-bit libc++.
 				result = std::unexpected(Error::network("No memory"));
 			} catch (...) {
-				if (worker_started) {
-					stop();
-					if (!on_any_service_thread()) {
-						reap();
-					}
+				stop(StopReason::Failure);
+				if (!on_any_service_thread()) {
+					reap();
 				}
 				result = std::unexpected(Error::network("WS failed"));
 			}
@@ -633,14 +642,16 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		open = false;
 
 		if (Result<void> started = attempt(); !started) {
-			std::optional<Error> reason;
+			stop();
 			{
 				const std::lock_guard lock(mutex);
-				reason = std::move(connect_error); // libwebsockets may have reported why
-				connect_error.reset();
+				if (connect_error) {
+					// Copy directly into the return slot to avoid noexcept string move on
+					// MSVC debug iterators.
+					return Result<void>(std::unexpect, *connect_error);
+				}
 			}
-			stop();
-			return std::unexpected(reason ? std::move(*reason) : std::move(started.error()));
+			return std::unexpected(std::move(started.error()));
 		}
 		if (void (*const hook)() = detail::before_worker_start_hook.load(std::memory_order_acquire);
 			hook != nullptr) {
@@ -689,8 +700,6 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			(established && state == WsState::Reconnecting && !stopping && config.auto_reconnect)) {
 			return {};
 		}
-		std::optional<Error> saved_error = std::move(connect_error);
-		connect_error.reset();
 		const bool closed_after_open = established && !disconnect_requested;
 		lock.unlock();
 		if (void (*const hook)() = detail::before_connect_stop_hook.load(std::memory_order_acquire);
@@ -701,10 +710,13 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		if (!on_any_service_thread()) {
 			reap();
 		}
-		if (saved_error) {
-			return std::unexpected(std::move(*saved_error));
-		}
 		try {
+			{
+				const std::lock_guard err_lock(mutex);
+				if (connect_error) {
+					return Result<void>(std::unexpect, *connect_error);
+				}
+			}
 			if (closed_after_open) {
 				return std::unexpected(
 					Error::network("The WebSocket connection closed right after it opened"));
@@ -751,18 +763,27 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				disconnect_requested = true;
 			}
 			state = WsState::Disconnected;
+			// Clear queued frames and cancel libwebsockets before any allocating
+			// subscription update merge so OOM cannot leave the worker running.
+			outbox.clear();
+			if (context != nullptr) {
+				lws_cancel_service(context);
+			}
 			if (reason != StopReason::PreserveSubscriptions) {
 				registry.clear();
 				session_end_watermark = 0;
 			} else {
-				(void)registry.on_disconnected(); // stop() calls no user code
-				if (was_up && live_session == sessions) {
-					session_end_watermark = registry.watermark();
+				try {
+					(void)registry.on_disconnected(); // stop() calls no user code
+					if (was_up && live_session == sessions) {
+						session_end_watermark = registry.watermark();
+					}
+				} catch (...) {
+					registry.clear();
+					session_end_watermark = 0;
+					changed.notify_all();
+					throw;
 				}
-			}
-			outbox.clear();
-			if (context != nullptr) {
-				lws_cancel_service(context);
 			}
 		}
 		changed.notify_all();
@@ -794,21 +815,21 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 	}
 
-	/// Joins a stopped service thread and all callback-retired workers,
-	/// draining any lazy RetiredJoiner (shutting it down during teardown).
+	/// Joins a stopped service thread, sweeping callback-retired workers
+	/// non-blockingly unless `join_retired` is requested during teardown.
 	/// Never called on those threads.
-	void reap(bool teardown_joiner = false) {
+	void reap(bool join_retired = false) {
 		detail::WorkerThread worker;
 		std::vector<detail::WorkerThread> retired;
 		std::shared_ptr<detail::RetiredJoiner> joiner;
 		{
 			const std::lock_guard lock(mutex);
 			worker = std::move(thread);
-			retired.swap(retired_workers);
-			if (teardown_joiner) {
+			if (join_retired) {
+				retired.swap(retired_workers);
 				joiner = std::move(retired_joiner);
 			} else {
-				joiner = retired_joiner;
+				sweep_retired_workers_locked();
 			}
 			thread_run_done.reset();
 		}
@@ -826,11 +847,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			}
 		}
 		if (joiner) {
-			if (teardown_joiner) {
-				joiner->shutdown_and_join();
-			} else {
-				joiner->wait_idle();
-			}
+			joiner->shutdown_and_join();
 		}
 	}
 
@@ -936,11 +953,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				}
 			}
 			if (joiner) {
-				detail::WorkerThread joiner_thread = joiner->request_stop_and_take_thread();
-				if (joiner_thread.joinable()) {
-					if (orphan_pool) {
-						orphan_pool->adopt(std::move(joiner_thread));
-					} else {
+				if (orphan_pool) {
+					orphan_pool->adopt_joiner(std::move(joiner));
+				} else {
+					detail::WorkerThread joiner_thread = joiner->request_stop_and_take_thread();
+					if (joiner_thread.joinable()) {
 						joiner_thread.detach();
 					}
 				}

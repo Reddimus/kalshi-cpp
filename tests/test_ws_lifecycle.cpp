@@ -652,13 +652,35 @@ TEST(WsRetiredJoiner, JoinsEnqueuedWorkersAndWaitsUntilIdle) {
 	kalshi::detail::WorkerThread extra(
 		[completed] { completed->fetch_add(1, std::memory_order_release); });
 	ASSERT_TRUE(joiner->enqueue(extra));
-	kalshi::detail::WorkerThread joiner_thread = joiner->request_stop_and_take_thread();
-	ASSERT_TRUE(joiner_thread.joinable());
 	kalshi::detail::Orphans orphans;
-	orphans.adopt(std::move(joiner_thread));
+	orphans.adopt_joiner(std::move(joiner));
 	(void)orphans.reap(true);
 	EXPECT_EQ(completed->load(std::memory_order_acquire), 17);
 	EXPECT_EQ(orphans.size(), 0U);
+
+	// Exiting from a worker currently being joined by an adopted RetiredJoiner
+	// must detach the joiner rather than deadlocking in pthread_join().
+	struct ExitJoinState {
+		std::shared_ptr<kalshi::detail::Orphans> pool{std::make_shared<kalshi::detail::Orphans>()};
+		std::promise<void> adopted;
+		std::shared_future<void> adopted_future{adopted.get_future().share()};
+		std::promise<void> exited;
+	};
+	const std::shared_ptr<ExitJoinState> exit_state = std::make_shared<ExitJoinState>();
+	std::future<void> exited_future = exit_state->exited.get_future();
+	std::shared_ptr<kalshi::detail::RetiredJoiner> exit_joiner =
+		std::make_shared<kalshi::detail::RetiredJoiner>();
+	kalshi::detail::WorkerThread exit_worker([exit_state] {
+		exit_state->adopted_future.wait();
+		(void)exit_state->pool->reap(true);
+		exit_state->exited.set_value();
+	});
+	ASSERT_TRUE(exit_joiner->enqueue(exit_worker));
+	exit_state->pool->adopt_joiner(std::move(exit_joiner));
+	std::this_thread::sleep_for(std::chrono::milliseconds{20});
+	exit_state->adopted.set_value();
+	ASSERT_EQ(exited_future.wait_for(std::chrono::seconds{5}), std::future_status::ready);
+	EXPECT_EQ(exit_state->pool->size(), 0U);
 
 	std::shared_ptr<kalshi::detail::RetiredJoiner> stopped_joiner =
 		std::make_shared<kalshi::detail::RetiredJoiner>();

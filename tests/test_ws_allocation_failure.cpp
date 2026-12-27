@@ -229,6 +229,8 @@ TEST(WsAllocationFailure, PreLaunchAllocationFailureReturnsErrorAndDeliversDisco
 #endif
 	kalshi::test::WsTestServer server;
 	ASSERT_TRUE(server.running());
+	std::promise<void> acknowledged;
+	std::future<void> ack = acknowledged.get_future();
 	std::promise<void> reconnecting;
 	std::future<void> reconnecting_future = reconnecting.get_future();
 	std::atomic<bool> saw_reconnecting{false};
@@ -240,6 +242,11 @@ TEST(WsAllocationFailure, PreLaunchAllocationFailureReturnsErrorAndDeliversDisco
 	config.reconnect_delay = 5s;
 	config.max_reconnect_delay = 5s;
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+	ws.on_message([&](const kalshi::WsMessage& message) {
+		if (std::holds_alternative<kalshi::ws::Subscribed>(message)) {
+			acknowledged.set_value();
+		}
+	});
 	ws.on_state_change([&](kalshi::WsState state) {
 		if (state == kalshi::WsState::Reconnecting && !saw_reconnecting.exchange(true)) {
 			reconnecting.set_value();
@@ -249,6 +256,17 @@ TEST(WsAllocationFailure, PreLaunchAllocationFailureReturnsErrorAndDeliversDisco
 	});
 	ASSERT_TRUE(ws.connect().has_value());
 	ASSERT_TRUE(server.wait_for_connections(1));
+	// Queue an unacknowledged market update so stop(PreserveSubscriptions) must
+	// allocate while merging held updates during the replacement connect().
+	const kalshi::Result<kalshi::ws::Subscription> subscription =
+		ws.subscribe(kalshi::ws::Channel::OrderbookDelta, {.market_tickers = {"KXA"}});
+	ASSERT_TRUE(subscription.has_value());
+	const std::optional<std::string> command = server.next_command();
+	ASSERT_TRUE(command.has_value());
+	server.send(kalshi::test::subscribed(kalshi::test::id_of(*command), "orderbook_delta", 1));
+	ASSERT_EQ(ack.wait_for(5s), std::future_status::ready);
+	ASSERT_TRUE(ws.add_markets(*subscription, {"KXB"}).has_value());
+	ASSERT_TRUE(server.next_command().has_value());
 	server.drop();
 	ASSERT_EQ(reconnecting_future.wait_for(5s), std::future_status::ready);
 
@@ -262,6 +280,7 @@ TEST(WsAllocationFailure, PreLaunchAllocationFailureReturnsErrorAndDeliversDisco
 	EXPECT_GT(kalshi::test::allocation_failures(), failures_before);
 	EXPECT_EQ(disconnected_count.load(std::memory_order_acquire), 1);
 	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
+	EXPECT_TRUE(ws.subscriptions().empty());
 
 	const kalshi::Result<void> recovered = ws.connect();
 	ASSERT_TRUE(recovered.has_value()) << recovered.error().message;

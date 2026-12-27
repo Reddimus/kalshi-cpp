@@ -2065,6 +2065,8 @@ TEST_F(WsClient, RepeatedCallbackReplacementsKeepRetiredWorkersBounded) {
 
 	ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Trade).has_value());
 	EXPECT_EQ(b.subscriptions().size(), 1U);
+	EXPECT_LE(kalshi::detail::last_retired_worker_count.load(std::memory_order_acquire), 2U);
+	EXPECT_LE(kalshi::detail::last_retired_joiner_pending.load(std::memory_order_acquire), 2U);
 	a.disconnect();
 	b.disconnect();
 }
