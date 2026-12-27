@@ -97,6 +97,13 @@ struct WorkerStartHookGuard {
 };
 
 TEST(WsAllocationFailure, WorkerStartAllocationFailureReturnsErrorAndDeliversDisconnected) {
+	// Where every std::string allocates, even the last-resort Error does, so
+	// connect() can throw std::bad_alloc once memory runs out.
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+	GTEST_SKIP() << "MSVC debug iterators allocate for every string, so no Error can be built";
+#elif defined(_GLIBCXX_USE_CXX11_ABI) && _GLIBCXX_USE_CXX11_ABI == 0
+	GTEST_SKIP() << "copy-on-write strings allocate for any text, so no Error can be built";
+#endif
 	// Subcase 1: regular caller replacing a Reconnecting session gets a typed error
 	// and observes Disconnected once.
 	{
