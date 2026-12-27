@@ -285,6 +285,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	detail::SubscriptionRegistry registry;
 	lws_context* context{nullptr};
 	detail::WorkerThread thread;
+	std::vector<detail::WorkerThread> retired_workers;
 	std::shared_ptr<std::atomic<bool>> thread_run_done;
 	std::shared_ptr<detail::Orphans> orphans;
 
@@ -444,10 +445,40 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				connect_scope.active = true;
 			}
 			if (retiring_worker.joinable() && !retiring_worker.try_reap()) {
-				if (retiring_orphans) {
-					retiring_orphans->adopt(std::move(retiring_worker));
-				} else {
-					retiring_worker.detach();
+				detail::WorkerThread fallback;
+				{
+					const std::lock_guard lock(mutex);
+					if (!destroyed) {
+						bool adopted = false;
+						try {
+							std::size_t kept = 0;
+							for (std::size_t i = 0; i < retired_workers.size(); ++i) {
+								if (!retired_workers[i].try_reap()) {
+									if (kept != i) {
+										retired_workers[kept] = std::move(retired_workers[i]);
+									}
+									++kept;
+								}
+							}
+							retired_workers.resize(kept + 1);
+							adopted = true;
+						} catch (...) { // NOLINT(bugprone-empty-catch): fall back to orphan pool
+						}
+						if (adopted) {
+							retired_workers.back() = std::move(retiring_worker);
+						} else {
+							fallback = std::move(retiring_worker);
+						}
+					} else {
+						fallback = std::move(retiring_worker);
+					}
+				}
+				if (fallback.joinable()) {
+					if (retiring_orphans) {
+						retiring_orphans->adopt(std::move(fallback));
+					} else {
+						fallback.detach();
+					}
 				}
 			}
 			result = connect_session(worker_started);
@@ -473,7 +504,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	/// connect() without the final report. Runs under `lifecycle`.
 	Result<void> connect_session(bool& worker_started) {
 		stop();
-		reap(); // a session that dropped or gave up
+		if (!on_any_service_thread()) {
+			reap(); // a session that dropped or gave up
+		}
 
 		Result<detail::WsEndpoint> parsed = detail::parse_ws_endpoint(config.url);
 		if (!parsed) {
@@ -694,26 +727,39 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 	}
 
-	/// Joins a stopped service thread. Never called on that thread.
+	/// Joins a stopped service thread and any prior callback-retired workers.
+	/// Never called on those threads.
 	void reap() {
 		detail::WorkerThread worker;
+		std::vector<detail::WorkerThread> retired;
 		{
 			const std::lock_guard lock(mutex);
 			worker = std::move(thread);
+			retired.swap(retired_workers);
 			thread_run_done.reset();
 		}
 		if (worker.joinable()) {
 			worker.join();
 		}
+		for (detail::WorkerThread& previous : retired) {
+			if (!previous.joinable()) {
+				continue;
+			}
+			try {
+				previous.join();
+			} catch (...) { // NOLINT(bugprone-empty-catch): avoid terminating on join failure
+				previous.detach();
+			}
+		}
 	}
 
 	void disconnect() {
 		if (const ReportingFrame* frame = find_reporting(serial); frame != nullptr) {
-			// Clear subscriptions from the ended session if no replacement connect()
-			// started or is in progress; never cancel a replacement or erase newer subscriptions.
-			if (frame->watermark > 0) {
-				const std::lock_guard lock(mutex);
-				if (!destroyed && sessions == frame->session && !connect_active) {
+			const std::lock_guard lock(mutex);
+			if (!destroyed && sessions == frame->session && !connect_active) {
+				stopping = true;
+				disconnect_requested = true;
+				if (frame->watermark > 0) {
 					registry.clear_through(frame->watermark);
 					session_end_watermark = 0;
 				}
@@ -721,14 +767,20 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			return;
 		}
 		if (service_client == serial && service_run_finished) {
-			// An old worker whose run() already finished (e.g. in a thread_local or
-			// pthread_key_t destructor) must never cancel or clear a replacement session.
 			const std::lock_guard lock(mutex);
-			if (!destroyed && sessions == service_session && !connect_active) {
+			if (!destroyed && !disconnect_requested && sessions == service_session &&
+				!connect_active) {
 				registry.clear();
 				session_end_watermark = 0;
+				disconnect_requested = true;
 			}
 			return;
+		}
+		{
+			const std::lock_guard lock(mutex);
+			if (destroyed) {
+				return;
+			}
 		}
 		stop(StopReason::Disconnect); // also interrupts a connect() in progress
 		if (on_any_service_thread() || attempting_client == serial) {
@@ -774,10 +826,12 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			// A network thread cannot join itself or another client's network thread.
 			// The thread holds its own reference and finishes once stopped.
 			detail::WorkerThread self;
+			std::vector<detail::WorkerThread> retired;
 			std::shared_ptr<detail::Orphans> orphan_pool;
 			{
 				const std::lock_guard lock(mutex);
 				self = std::move(thread);
+				retired.swap(retired_workers);
 				thread_run_done.reset();
 				orphan_pool = orphans;
 			}
@@ -786,6 +840,16 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					orphan_pool->adopt(std::move(self));
 				} else {
 					self.detach();
+				}
+			}
+			for (detail::WorkerThread& previous : retired) {
+				if (!previous.joinable()) {
+					continue;
+				}
+				if (orphan_pool) {
+					orphan_pool->adopt(std::move(previous));
+				} else {
+					previous.detach();
 				}
 			}
 			return;

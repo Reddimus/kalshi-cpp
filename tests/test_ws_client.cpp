@@ -1674,63 +1674,112 @@ TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconne
 	}
 }
 
-TEST_F(WsClient, FailedReplacementAfterWorkerlessCancellationPreservesQueuedSubscriptions) {
-	WsTestServer sa;
-	WsTestServer sb;
-	WsTestServer sc;
-	ASSERT_TRUE(sa.running());
-	ASSERT_TRUE(sb.running());
-	ASSERT_TRUE(sc.running());
+TEST_F(WsClient, DisconnectInsideGaveUpDisconnectedCallbackStopsTrailingError) {
+	kalshi::WsConfig config = local(server);
+	config.max_reconnect_attempts = 1;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+	std::promise<void> disconnected;
+	std::future<void> disconnected_future = disconnected.get_future();
+	std::atomic<bool> once{false};
+	std::atomic<bool> saw_gave_up{false};
+	ws.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected && !once.exchange(true)) {
+			ws.disconnect();
+			disconnected.set_value();
+		}
+	});
+	ws.on_error([&](const kalshi::WsError& error) {
+		if (has(error.message, "Gave up")) {
+			saw_gave_up.store(true);
+		}
+	});
+	ASSERT_TRUE(ws.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	ASSERT_TRUE(ws.subscribe(kalshi::ws::Channel::Ticker, {.market_ticker = "KXA"}).has_value());
+	ASSERT_TRUE(server.next_command().has_value());
 
-	std::promise<void> hook_hit;
-	std::future<void> hook_hit_future = hook_hit.get_future();
-	std::promise<void> hook_release;
-	PreWorkerGate::entered = &hook_hit;
-	PreWorkerGate::release = hook_release.get_future().share();
-	const HookGuard guard(&PreWorkerGate::pause);
+	server.drop_on_connect(true);
+	server.drop();
+	ASSERT_EQ(disconnected_future.wait_for(5s), std::future_status::ready);
+	// Calling disconnect() synchronously guarantees the worker has returned and
+	// would have emitted any trailing "Gave up" error if stopping remained false.
+	ws.disconnect();
+	EXPECT_TRUE(ws.subscriptions().empty());
+	EXPECT_FALSE(saw_gave_up.load());
+}
 
-	std::promise<bool> first_connect;
-	std::future<bool> first_connect_future = first_connect.get_future();
-	std::atomic<int> disconnects{0};
-	std::atomic<bool> a_once{false};
-	std::atomic<bool> c_once{false};
-	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(sa));
-	kalshi::WebSocketClient b(kalshi::test::make_signer(), local(sb));
-	kalshi::WebSocketClient c(kalshi::test::make_signer(), local(sc));
-	b.on_state_change([&](kalshi::WsState state) {
-		if (state == kalshi::WsState::Disconnected && disconnects.fetch_add(1) == 0) {
+TEST_F(WsClient, OldWorkerThreadLocalDestructorRepeatDisconnectPreservesQueuedSubscriptions) {
+	struct TlsState {
+		kalshi::WebSocketClient* client{nullptr};
+		std::atomic<bool> canceled{false};
+		std::atomic<bool> signaled{false};
+		std::promise<void> release;
+		std::shared_future<void> release_future{release.get_future().share()};
+		std::promise<void> dtor_done;
+	};
+	struct TlsGuard {
+		std::shared_ptr<TlsState> state;
+		~TlsGuard() {
+			if (state) {
+				if (state->release_future.wait_for(5s) == std::future_status::ready &&
+					!state->canceled.load(std::memory_order_acquire)) {
+					state->client->disconnect();
+				}
+				state->dtor_done.set_value();
+			}
+		}
+		static void install(std::shared_ptr<TlsState> s) {
+			thread_local TlsGuard guard;
+			guard.state = std::move(s);
+		}
+	};
+
+	kalshi::WsConfig b_config = local(server);
+	b_config.auto_reconnect = false;
+	const std::shared_ptr<TlsState> state = std::make_shared<TlsState>();
+	std::future<void> dtor_future = state->dtor_done.get_future();
+
+	std::promise<void> b_disconnected;
+	std::future<void> b_disconnected_future = b_disconnected.get_future();
+	std::atomic<bool> b_once{false};
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), b_config);
+	struct Cleanup {
+		std::shared_ptr<TlsState> state;
+		std::future<void>* dtor_future;
+		bool installed{false};
+		~Cleanup() {
+			state->canceled.store(true, std::memory_order_release);
+			if (!state->signaled.exchange(true)) {
+				state->release.set_value();
+			}
+			if (installed) {
+				(void)dtor_future->wait_for(5s);
+			}
+		}
+	} cleanup{state, &dtor_future};
+	state->client = &b;
+	b.on_state_change([&](kalshi::WsState st) {
+		if (st == kalshi::WsState::Disconnected && !b_once.exchange(true)) {
+			TlsGuard::install(state);
 			b.disconnect();
+			b_disconnected.set_value();
 		}
 	});
-	a.on_error([&](const kalshi::WsError&) {
-		if (!a_once.exchange(true)) {
-			first_connect.set_value(b.connect().has_value());
-		}
-	});
-	c.on_error([&](const kalshi::WsError&) {
-		if (!c_once.exchange(true)) {
-			b.disconnect();
-			hook_release.set_value();
-		}
-	});
-	ASSERT_TRUE(a.connect().has_value());
-	ASSERT_TRUE(c.connect().has_value());
-	ASSERT_TRUE(sa.wait_for_connections(1));
-	ASSERT_TRUE(sc.wait_for_connections(1));
+	ASSERT_TRUE(b.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Ticker, {.market_ticker = "OLD"}).has_value());
+	ASSERT_TRUE(server.next_command().has_value());
+	server.drop();
+	ASSERT_EQ(b_disconnected_future.wait_for(5s), std::future_status::ready);
+	cleanup.installed = true;
+	EXPECT_TRUE(b.subscriptions().empty());
 
-	PreWorkerGate::armed.store(true);
-	sa.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"start"}})");
-	ASSERT_EQ(hook_hit_future.wait_for(5s), std::future_status::ready);
-	// Hold b's Disconnected report until a replacement with a new subscription fails.
-	sb.reject(true);
-	sc.send(R"({"type":"error","id":2,"msg":{"code":1,"msg":"cancel"}})");
-	ASSERT_EQ(first_connect_future.wait_for(5s), std::future_status::ready);
-	EXPECT_FALSE(first_connect_future.get());
-	// Queue a subscription after workerless cancellation and fail the replacement handshake.
+	// Queue a new subscription before the retiring worker's TLS destructor repeats disconnect().
 	ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Trade).has_value());
-	EXPECT_FALSE(b.connect().has_value());
+	if (!state->signaled.exchange(true)) {
+		state->release.set_value();
+	}
+	ASSERT_EQ(dtor_future.wait_for(5s), std::future_status::ready);
 	EXPECT_EQ(b.subscriptions().size(), 1U);
-	a.disconnect();
 	b.disconnect();
-	c.disconnect();
 }

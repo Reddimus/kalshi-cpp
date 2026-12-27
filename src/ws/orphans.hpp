@@ -276,14 +276,12 @@ private:
 	static void* start_routine(void* arg) noexcept {
 		std::unique_ptr<StartData> data(static_cast<StartData*>(arg));
 		std::shared_ptr<std::atomic<bool>> exited = std::move(data->exited);
-		bool key_registered = false;
 		const ExitKey key = exit_key();
 		if (key.valid && exited) {
 			std::unique_ptr<ExitSlot> slot(new (std::nothrow) ExitSlot{exited, kExtraExitPasses});
 			if (slot && pthread_setspecific(key.key, slot.get()) == 0) {
 				const ExitSlot* const transferred = slot.release();
 				(void)transferred;
-				key_registered = true;
 			}
 		}
 		std::function<void()> fn = std::move(data->fn);
@@ -292,9 +290,6 @@ private:
 			fn();
 		} catch (...) {
 			std::terminate();
-		}
-		if (!key_registered && exited) {
-			exited->store(true, std::memory_order_release);
 		}
 		return nullptr;
 	}

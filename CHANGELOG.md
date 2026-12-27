@@ -25,23 +25,19 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `connect()` cannot release `Impl` while the connecting thread is still using it.
 - Let clients disconnect or destroy each other from network callbacks without
   deadlocking. The stopped client finishes its callback before reporting
-  `Disconnected`. Disconnecting or destroying a client during a reconnect
-  prevents a replacement connection from starting. A callback can
-  connect an idle backup without joining any worker, and still reports
-  `Disconnected` if another callback cancels the attempt before a worker
-  launches. Adopted workers from destroyed clients are reaped
-  non-blockingly using OS-level exit checks without a background thread,
-  and each client retains its orphan pool so shutdown cannot hit a
-  destroyed pool. A backup callback can retry `connect()` once the prior
-  worker finishes. Repeated disconnects inside nested `Disconnected`
-  notifications (including workerless cancellations and non-reconnecting
-  sessions) preserve the next connection and its subscriptions. A first
-  disconnect during reconnection still cancels it. A thread-local destructor can close a
-  client without joining its own worker. Teardown publishes the closed
-  state and prevents callback registration during capture release.
-  Move assignment acquires the incoming client before releasing
-  callbacks that may own it. Destroying a client no longer waits for unrelated
-  clients whose callbacks are still running.
+  `Disconnected`, disconnecting or destroying during a reconnect prevents a
+  replacement from starting, and callbacks can connect an idle backup (still
+  reporting `Disconnected` on workerless cancellation) and retry once the prior
+  worker finishes.
+- Keep replacement connections and their subscriptions isolated from repeated or
+  nested `Disconnected` callbacks (including workerless cancellations and
+  non-reconnecting sessions) and from unwinding thread-local destructors, while
+  still letting a first disconnect during reconnection cancel it.
+- Close all callback slots before releasing captures during teardown, retain
+  incoming clients before releasing move-assignment captures, keep per-client
+  retired workers joined during ordinary destruction without blocking unrelated
+  clients, and reap orphaned workers non-blockingly using OS-level exit checks
+  with a retained pool handle for shutdown safety.
 
 ### Documentation
 
