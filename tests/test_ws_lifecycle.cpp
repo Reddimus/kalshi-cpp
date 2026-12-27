@@ -519,7 +519,7 @@ TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
 
 	kalshi::detail::WorkerThread first = finish_at_once();
 	orphans.adopt(std::move(first));
-	if constexpr (kalshi::detail::WorkerThread::kNonBlockingTryJoin) {
+	{
 		const std::chrono::steady_clock::time_point deadline =
 			std::chrono::steady_clock::now() + std::chrono::seconds{5};
 		while (orphans.size() != 0U && std::chrono::steady_clock::now() < deadline) {
@@ -531,13 +531,27 @@ TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
 
 	std::promise<void> release;
 	std::shared_future<void> released = release.get_future().share();
-	kalshi::detail::WorkerThread running([released] { released.wait(); });
+	std::shared_ptr<std::atomic<bool>> exited = std::make_shared<std::atomic<bool>>(false);
+	kalshi::detail::WorkerThread running([released, exited] {
+		released.wait();
+		exited->store(true, std::memory_order_release);
+	});
 	orphans.adopt(std::move(running));
-	EXPECT_GE(orphans.size(), 1U);
+	EXPECT_EQ(orphans.size(), 1U);
 
+	// Releasing the queued worker and adopting an already-exited incoming worker
+	// must still sweep and empty the orphan queue.
 	release.set_value();
-	(void)orphans.reap();
-	EXPECT_EQ(orphans.size(), 0U);
+	wait_for_exit(exited);
+	{
+		const std::chrono::steady_clock::time_point deadline =
+			std::chrono::steady_clock::now() + std::chrono::seconds{5};
+		while (orphans.size() != 0U && std::chrono::steady_clock::now() < deadline) {
+			orphans.adopt(finish_at_once());
+			std::this_thread::yield();
+		}
+		EXPECT_EQ(orphans.size(), 0U);
+	}
 }
 
 TEST(WsOrphans, AdoptingNeverBlocksOnStuckOrphanAndStillReapsLaterExits) {
@@ -559,7 +573,7 @@ TEST(WsOrphans, AdoptingNeverBlocksOnStuckOrphanAndStillReapsLaterExits) {
 		std::async(std::launch::async, [&] { orphans.adopt(std::move(later)); });
 	EXPECT_EQ(adopted.wait_for(std::chrono::seconds{1}), std::future_status::ready);
 
-	if constexpr (kalshi::detail::WorkerThread::kNonBlockingTryJoin) {
+	{
 		const std::chrono::steady_clock::time_point deadline =
 			std::chrono::steady_clock::now() + std::chrono::seconds{5};
 		while (orphans.size() > 1U && std::chrono::steady_clock::now() < deadline) {

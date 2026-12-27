@@ -566,6 +566,21 @@ void SubscriptionRegistry::clear() {
 	commands_.clear();
 }
 
+void SubscriptionRegistry::clear_through(std::int64_t max_id) {
+	if (max_id <= 0) {
+		return;
+	}
+	std::erase_if(entries_, [max_id](const std::pair<const std::int64_t, Entry>& item) {
+		return item.first <= max_id;
+	});
+	std::erase_if(by_sid_, [max_id](const std::pair<const std::int64_t, std::int64_t>& item) {
+		return item.second <= max_id;
+	});
+	std::erase_if(commands_, [max_id](const std::pair<const std::int64_t, InFlight>& item) {
+		return item.second.subscription > 0 && item.second.subscription <= max_id;
+	});
+}
+
 Reaction SubscriptionRegistry::on_subscribed(const SubscribedFrame& frame) {
 	Reaction reaction;
 	std::optional<InFlight> command = take(frame.id, Kind::Subscribe);

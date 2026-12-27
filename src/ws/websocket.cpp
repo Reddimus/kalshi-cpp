@@ -12,6 +12,7 @@
 #include <libwebsockets.h>
 #include <limits>
 #include <mutex>
+#include <openssl/crypto.h>
 #include <openssl/opensslv.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
@@ -157,6 +158,8 @@ std::atomic<std::uint64_t> next_client_serial{1};
 /// on this thread outside (or after) their service loop.
 struct ReportingFrame {
 	std::uint64_t client;
+	std::uint64_t session;
+	std::int64_t watermark;
 	const ReportingFrame* previous;
 };
 thread_local const ReportingFrame* reporting_stack = nullptr;
@@ -165,11 +168,15 @@ thread_local const ReportingFrame* reporting_stack = nullptr;
 thread_local std::uint64_t attempting_client = 0;
 /// The client whose network service thread this is; 0 on caller threads.
 thread_local std::uint64_t service_client = 0;
+/// Session number and completion flag for this service thread.
+thread_local std::uint64_t service_session = 0;
+thread_local bool service_run_finished = false;
 
 /// Pushes a client serial onto this thread's active Disconnected callback stack.
 class ReportingMark {
 public:
-	explicit ReportingMark(std::uint64_t client) noexcept : frame_{client, reporting_stack} {
+	ReportingMark(std::uint64_t client, std::uint64_t session, std::int64_t watermark) noexcept
+		: frame_{client, session, watermark, reporting_stack} {
 		reporting_stack = &frame_;
 	}
 	~ReportingMark() noexcept { reporting_stack = frame_.previous; }
@@ -180,13 +187,17 @@ private:
 	ReportingFrame frame_;
 };
 
-[[nodiscard]] bool is_reporting(std::uint64_t client) noexcept {
+[[nodiscard]] const ReportingFrame* find_reporting(std::uint64_t client) noexcept {
 	for (const ReportingFrame* frame = reporting_stack; frame != nullptr; frame = frame->previous) {
 		if (frame->client == client) {
-			return true;
+			return frame;
 		}
 	}
-	return false;
+	return nullptr;
+}
+
+[[nodiscard]] bool is_reporting(std::uint64_t client) noexcept {
+	return find_reporting(client) != nullptr;
 }
 
 /// Sets a thread-local client mark for a scope.
@@ -263,6 +274,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	/// A network callback stopped this session. Its own thread
 	/// delivers Disconnected after the callback in progress returns.
 	std::uint64_t deferred_end{0};
+	bool connect_active{false};
+	std::int64_t session_end_watermark{0};
 	bool destroyed{false}; // teardown is permanent, even across a pending connect()
 	std::atomic<bool> stopping{false};
 	bool disconnect_requested{false};	// only an explicit disconnect cancels a replacement
@@ -306,15 +319,21 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 	}
 
-	/// Claims the Disconnected owed for a live session no newer than `ended`. A
-	/// newer live session, which another caller started, reports its own end.
-	[[nodiscard]] bool claim_end(std::uint64_t ended) const {
+	struct ClaimedEnd {
+		std::uint64_t session{0};
+		std::int64_t watermark{0};
+	};
+
+	/// Claims the Disconnected owed for a live session no newer than `max_session`
+	/// (or the current session when nullopt).
+	[[nodiscard]] ClaimedEnd claim_end(std::optional<std::uint64_t> max_session) const {
 		const std::lock_guard lock(mutex);
+		const std::uint64_t ended = max_session.value_or(sessions);
 		if (destroyed || live_session == 0 || live_session > ended) {
-			return false;
+			return {};
 		}
 		live_session = 0;
-		return true;
+		return ClaimedEnd{ended, session_end_watermark};
 	}
 
 	/// The number of the session running now, or that ended last.
@@ -331,10 +350,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			return;
 		}
 		if (next == WsState::Disconnected) {
-			if (!claim_end(current_session())) {
+			const ClaimedEnd claimed = claim_end(std::nullopt);
+			if (claimed.session == 0) {
 				return;
 			}
-			const ReportingMark mark(serial);
+			const ReportingMark mark(serial, claimed.session, claimed.watermark);
 			state_callback.invoke(next);
 			return;
 		}
@@ -353,10 +373,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	/// service thread. Touches no member after the callback, which may destroy
 	/// the client.
 	void report_ended(std::uint64_t ended) const {
-		if (!claim_end(ended)) {
+		const ClaimedEnd claimed = claim_end(ended);
+		if (claimed.session == 0) {
 			return;
 		}
-		const ReportingMark mark(serial);
+		const ReportingMark mark(serial, claimed.session, claimed.watermark);
 		state_callback.invoke(WsState::Disconnected);
 	}
 
@@ -385,6 +406,16 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			} else {
 				lifecycle_lock.lock();
 			}
+			struct ConnectScope {
+				Impl* owner;
+				bool active{false};
+				~ConnectScope() {
+					if (active) {
+						const std::lock_guard lock(owner->mutex);
+						owner->connect_active = false;
+					}
+				}
+			} connect_scope{this};
 			detail::WorkerThread retiring_worker;
 			std::shared_ptr<detail::Orphans> retiring_orphans;
 			{
@@ -407,8 +438,10 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				// A disconnect during reap() must cancel this attempt, even when
 				// called from another network thread that cannot take lifecycle.
 				disconnect_requested = false;
+				connect_active = true;
+				connect_scope.active = true;
 			}
-			if (retiring_worker.joinable() && !retiring_worker.try_join()) {
+			if (retiring_worker.joinable() && !retiring_worker.try_reap()) {
 				if (retiring_orphans) {
 					retiring_orphans->adopt(std::move(retiring_worker));
 				} else {
@@ -464,6 +497,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		// Needed for client TLS; keep_openssl_initialized() stops its cleanup.
 		keep_openssl_initialized();
 		const std::shared_ptr<detail::Orphans> shared_orphans = detail::Orphans::shared();
+		if (shared_orphans) {
+			shared_orphans->try_reap();
+		}
 		info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
 		const std::chrono::milliseconds connect_timeout =
 			bounded_connect_timeout(config.connect_timeout);
@@ -510,6 +546,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			context = created;
 			++sessions;
 			deferred_end = 0;
+			session_end_watermark = 0;
 			stopping = false;
 			state = WsState::Connecting;
 			established = false;
@@ -542,12 +579,17 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			const std::shared_ptr<std::atomic<bool>> run_done =
 				std::make_shared<std::atomic<bool>>(false);
 			thread_run_done = run_done;
-			thread = detail::WorkerThread([self = shared_from_this(), done = run_done]() mutable {
-				service_client = self->serial;
-				self->run();
-				self.reset();
-				done->store(true, std::memory_order_release);
-			});
+			const std::uint64_t started_session = sessions;
+			thread = detail::WorkerThread(
+				[self = shared_from_this(), done = run_done, started_session]() mutable {
+					service_client = self->serial;
+					service_session = started_session;
+					service_run_finished = false;
+					self->run();
+					service_run_finished = true;
+					self.reset();
+					done->store(true, std::memory_order_release);
+				});
 			worker_started = true;
 			(void)created_guard.release();
 		}
@@ -606,8 +648,12 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			state = WsState::Disconnected;
 			if (reason != StopReason::PreserveSubscriptions) {
 				registry.clear();
+				session_end_watermark = 0;
 			} else {
 				(void)registry.on_disconnected(); // stop() calls no user code
+				if (was_up) {
+					session_end_watermark = registry.watermark();
+				}
 			}
 			outbox.clear();
 			if (context != nullptr) {
@@ -657,9 +703,27 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	void disconnect() {
-		// This thread is already reporting this client's disconnect.
-		// A repeat must not cancel the next connect or erase its subscriptions.
-		if (is_reporting(serial)) {
+		if (const ReportingFrame* frame = find_reporting(serial); frame != nullptr) {
+			// Clear subscriptions from the ended session if no replacement connect()
+			// started or is in progress; never cancel a replacement or erase newer subscriptions.
+			if (frame->watermark > 0) {
+				const std::lock_guard lock(mutex);
+				if (!destroyed && sessions == frame->session && !connect_active) {
+					registry.clear_through(frame->watermark);
+					session_end_watermark = 0;
+				}
+			}
+			return;
+		}
+		if (service_client == serial && service_run_finished) {
+			// An old worker whose run() already finished (e.g. in a thread_local or
+			// pthread_key_t destructor) must never cancel or clear a replacement session.
+			const std::lock_guard lock(mutex);
+			if (!destroyed && sessions == service_session && !connect_active &&
+				session_end_watermark > 0) {
+				registry.clear_through(session_end_watermark);
+				session_end_watermark = 0;
+			}
 			return;
 		}
 		stop(StopReason::Disconnect); // also interrupts a connect() in progress
@@ -764,6 +828,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		if (ended != 0) {
 			report_ended(ended);
 		}
+#if KALSHI_LWS_TLS_IS_OPENSSL
+		OPENSSL_thread_stop();
+#endif
 	}
 
 	// ----- connection attempts (service thread, or before it starts) ---------
@@ -826,6 +893,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					return;
 				}
 				state = WsState::Disconnected;
+				session_end_watermark = registry.watermark();
 			}
 			changed.notify_all();
 			report(WsState::Disconnected);
@@ -1046,6 +1114,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			}
 			next = reconnect ? WsState::Reconnecting : WsState::Disconnected;
 			state = next;
+			if (next == WsState::Disconnected) {
+				session_end_watermark = registry.watermark();
+			}
 		}
 		changed.notify_all();
 		report(next);
