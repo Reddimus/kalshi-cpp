@@ -522,27 +522,34 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		return std::unexpected(std::move(error));
 	}
 
+	enum class StopReason { PreserveSubscriptions, Failure, Disconnect, Destroy };
+
 	/// Ends the session without waiting for the service thread, and returns
-	/// whether one was running. Subscriptions stay registered for the next
-	/// connect() unless `forget` is set. An explicit disconnect also cancels a
+	/// whether one was running. An explicit disconnect also cancels a
 	/// pending connect() and owes observers a Disconnected even if they heard
 	/// nothing of the session yet. Calls no user code, so it is safe under `lifecycle`.
-	bool stop(bool forget = false, bool explicit_disconnect = false) {
+	bool stop(StopReason reason = StopReason::PreserveSubscriptions) {
 		bool was_up = false;
 		{
 			const std::lock_guard lock(mutex);
 			was_up = state != WsState::Disconnected;
-			if (was_up && explicit_disconnect) {
+			if (reason == StopReason::Destroy) {
+				destroyed = true;
+			}
+			if (was_up && reason == StopReason::Disconnect) {
 				live_session = sessions;
 				if (on_any_service_thread()) {
 					deferred_end = sessions;
 				}
 			}
 			stopping = true;
-			// A retiring worker's internal failure must not cancel the next session.
-			disconnect_requested = disconnect_requested || explicit_disconnect;
+			// A retiring worker may repeat disconnect() in its Disconnected
+			// callback. Only another caller can cancel the replacement then.
+			if (reason == StopReason::Disconnect && (was_up || service_client != serial)) {
+				disconnect_requested = true;
+			}
 			state = WsState::Disconnected;
-			if (forget) {
+			if (reason != StopReason::PreserveSubscriptions) {
 				registry.clear();
 			} else {
 				(void)registry.on_disconnected(); // stop() calls no user code
@@ -575,7 +582,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	// than replaying pending updates, which can allocate during normal stop().
 	void fail_session() noexcept {
 		try {
-			stop(true);
+			stop(StopReason::Failure);
 			report(WsState::Disconnected); // unless another path already did
 		} catch (...) { // NOLINT(bugprone-empty-catch): never unwind through a C callback
 		}
@@ -594,7 +601,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	void disconnect() {
-		stop(true, true); // also interrupts a connect() in progress
+		stop(StopReason::Disconnect); // also interrupts a connect() in progress
 		if (on_any_service_thread() || attempting_client == serial) {
 			// Let run() finish the callback before reporting the end, even
 			// if the callback itself calls disconnect() again.
@@ -604,7 +611,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		{
 			const std::lock_guard lifecycle_lock(lifecycle);
 			// A connect() may have started a new session before we got the lock.
-			stop(true, true);
+			stop(StopReason::Disconnect);
 			reap();
 			ended = current_session();
 		}
@@ -621,15 +628,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	void teardown() {
-		{
-			const std::lock_guard lock(mutex);
-			destroyed = true;
-			stopping = true;
-		}
+		// Publish the closed state before a released capture can call back in.
+		stop(StopReason::Destroy);
 		state_callback.close();
 		message_callback.close();
 		error_callback.close();
-		stop(true);
 		if (on_any_service_thread() || attempting_client == serial) {
 			// A network thread cannot join itself or another client's network thread.
 			// The thread holds its own reference and finishes once stopped.
@@ -646,9 +649,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			return;
 		}
 		const std::lock_guard lifecycle_lock(lifecycle);
-		stop(true); // in case a connect() started a session before we got the lock
+		// Join only this client. An unrelated orphan may be waiting for this caller.
 		reap();
-		detail::Orphans::instance().reap();
 	}
 
 	void run() {

@@ -10,10 +10,10 @@
 
 namespace kalshi::detail {
 
-/// Network threads of clients destroyed inside their own callbacks. Such a
-/// thread cannot join itself, so it finishes on its own. Each orphan comes with
-/// a flag its thread sets as its last step; adopting another orphan joins the
-/// ones already finished, so an app that keeps replacing its client from a
+/// Network threads of clients destroyed from a network callback. Joining
+/// between callbacks could deadlock, so each thread finishes on its own.
+/// The worker sets a flag as its last step. Adopting another orphan joins
+/// those already finished, so an app that keeps replacing its client from a
 /// callback does not pile up unjoined threads. Joining the rest at the latest
 /// from this object's destructor at exit keeps them from racing process
 /// teardown. The destructor runs before OpenSSL's exit handler, which was
