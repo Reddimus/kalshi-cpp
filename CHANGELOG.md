@@ -27,8 +27,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deadlocking. The stopped client finishes its callback before reporting
   `Disconnected`. Disconnecting or destroying a client during a reconnect
   prevents a replacement connection from starting. A callback can still
-  connect an idle backup. A failure or redundant disconnect in the retiring
-  worker no longer cancels a new connection. Teardown publishes the closed
+  connect an idle backup without joining its worker on handshake failure.
+  A repeated disconnect in the old worker's final notification preserves
+  the next connection and its subscriptions. A first disconnect during
+  reconnection still cancels it. A thread-local destructor can close a
+  client without joining its own worker. Teardown publishes the closed
   state and prevents callback registration during capture release.
   Move assignment acquires the incoming client before releasing
   callbacks that may own it. Destroying a client no longer waits for unrelated

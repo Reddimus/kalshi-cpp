@@ -130,7 +130,8 @@ public:
 	[[nodiscard]] Result<void> connect();
 
 	/// Closes the connection and forgets every subscription. `connect()` can
-	/// open a new session afterwards.
+	/// open a new session afterwards. Repeating this call in the worker's
+	/// deferred Disconnected notification leaves the next session alone.
 	void disconnect();
 
 	[[nodiscard]] WsState state() const noexcept;

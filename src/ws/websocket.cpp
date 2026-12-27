@@ -52,6 +52,15 @@ WsError gave_up_error(std::uint32_t attempts) {
 	return WsError{0, "Gave up reconnecting after " + std::to_string(attempts) + " attempts"};
 }
 
+struct ThreadExitSignal {
+	detail::Orphans::Finished finished;
+	~ThreadExitSignal() noexcept {
+		if (finished) {
+			finished->store(true, std::memory_order_release);
+		}
+	}
+};
+
 // A connection that drops sooner than this counts as a failed attempt, so a
 // server that accepts and then closes at once still backs off and gives up.
 constexpr std::chrono::seconds kStableConnection{10};
@@ -245,7 +254,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	detail::SubscriptionRegistry registry;
 	lws_context* context{nullptr};
 	std::thread thread;
-	detail::Orphans::Finished thread_finished; // set once `thread` has dropped its reference
+	detail::Orphans::Finished thread_finished;
 
 	// Service thread only.
 	lws* wsi{nullptr};
@@ -362,7 +371,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					live_session = sessions;
 					return {};
 				}
-				if (on_any_service_thread() && thread.joinable() &&
+				if (on_any_service_thread() && thread.joinable() && thread_finished &&
 					!thread_finished->load(std::memory_order_acquire)) {
 					return std::unexpected(Error::network("WebSocket worker is still active"));
 				}
@@ -377,10 +386,10 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				live_session = sessions; // the caller now knows it is up
 			}
 		}
-		// A session this replaced, or one a racing disconnect() ended, may still
-		// owe observers its Disconnected. The service threads are joined, so none
-		// reports later.
-		if (!result) {
+		// A normal caller joined the worker and can report its end. When a
+		// network callback starts a backup, leave any pending notification
+		// to the backup worker or the caller that disconnected it.
+		if (!result && !on_any_service_thread()) {
 			report_ended(ended);
 		}
 		return result;
@@ -485,15 +494,16 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			if (destroyed || stopping) {
 				return std::unexpected(Error::network("Disconnected while connecting"));
 			}
-			std::shared_ptr<std::atomic<bool>> finished =
-				std::make_shared<std::atomic<bool>>(false);
-			thread = std::thread([self = shared_from_this(), finished]() mutable {
+			const detail::Orphans::Finished finished = std::make_shared<std::atomic<bool>>(false);
+			thread_finished = finished;
+			thread = std::thread([self = shared_from_this(), thread_exit = finished]() mutable {
+				// Thread-local destructors can also destroy or disconnect clients.
+				service_client = self->serial;
+				thread_local ThreadExitSignal exit_signal;
+				exit_signal.finished = std::move(thread_exit);
 				self->run();
-				// Drop the client first, so joining after the flag never waits on its teardown.
 				self.reset();
-				finished->store(true, std::memory_order_release);
 			});
-			thread_finished = std::move(finished);
 			(void)created_guard.release();
 		}
 
@@ -518,7 +528,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 		lock.unlock();
 		stop();
-		reap();
+		if (!on_any_service_thread()) {
+			reap();
+		}
 		return std::unexpected(std::move(error));
 	}
 
@@ -543,9 +555,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				}
 			}
 			stopping = true;
-			// A retiring worker may repeat disconnect() in its Disconnected
-			// callback. Only another caller can cancel the replacement then.
-			if (reason == StopReason::Disconnect && (was_up || service_client != serial)) {
+			if (reason == StopReason::Disconnect) {
 				disconnect_requested = true;
 			}
 			state = WsState::Disconnected;
@@ -601,6 +611,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	void disconnect() {
+		// This worker is reporting the disconnect it already processed.
+		// A repeat must not cancel the next connect or erase its subscriptions.
+		if (service_client == serial && reporting_client == serial) {
+			return;
+		}
 		stop(StopReason::Disconnect); // also interrupts a connect() in progress
 		if (on_any_service_thread() || attempting_client == serial) {
 			// Let run() finish the callback before reporting the end, even
@@ -654,7 +669,6 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	void run() {
-		const ClientMark running_mark(service_client, serial);
 #ifndef _WIN32
 		// OpenSSL sends with write(), which raises SIGPIPE once the peer has reset the
 		// connection. libwebsockets ignores SIGPIPE process-wide, but the app may restore

@@ -12,15 +12,15 @@ namespace kalshi::detail {
 
 /// Network threads of clients destroyed from a network callback. Joining
 /// between callbacks could deadlock, so each thread finishes on its own.
-/// The worker sets a flag as its last step. Adopting another orphan joins
-/// those already finished, so an app that keeps replacing its client from a
+/// Adopting another orphan joins only workers that have finished thread-local
+/// destruction, so an app that keeps replacing its client from a
 /// callback does not pile up unjoined threads. Joining the rest at the latest
 /// from this object's destructor at exit keeps them from racing process
 /// teardown. The destructor runs before OpenSSL's exit handler, which was
 /// registered earlier.
 class Orphans {
 public:
-	using Finished = std::shared_ptr<const std::atomic<bool>>;
+	using Finished = std::shared_ptr<std::atomic<bool>>;
 
 	static Orphans& instance() {
 		static Orphans orphans;
@@ -48,8 +48,8 @@ public:
 			std::vector<Orphan> running;
 			running.reserve(orphans_.size() + 1);
 			for (Orphan& orphan : orphans_) {
-				if (orphan.finished && orphan.finished->load(std::memory_order_acquire) &&
-					orphan.thread.get_id() != std::this_thread::get_id()) {
+				if (orphan.thread.get_id() != std::this_thread::get_id() &&
+					(!orphan.finished || orphan.finished->load(std::memory_order_acquire))) {
 					done.push_back(std::move(orphan));
 				} else {
 					running.push_back(std::move(orphan));

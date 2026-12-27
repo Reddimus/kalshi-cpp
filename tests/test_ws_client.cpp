@@ -711,12 +711,14 @@ TEST_F(WsClient, DisconnectInsideACallbackThenReconnect) {
 	ASSERT_TRUE(ws.connect().has_value());
 	ws.on_state_change([&](kalshi::WsState state) {
 		if (state == kalshi::WsState::Disconnected) {
+			ws.disconnect(); // Repeating the old disconnect must preserve the new subscription.
 			disconnected.set_value(disconnect_returned.load());
 		}
 	});
 	ws.on_message([&](const kalshi::WsMessage&) {
 		ws.disconnect();
 		EXPECT_FALSE(ws.connect().has_value()); // not from the network thread
+		EXPECT_TRUE(ws.subscribe(kalshi::ws::Channel::Trade).has_value());
 		disconnect_returned = true;
 	});
 	const kalshi::Result<kalshi::ws::Subscription> trades =
@@ -731,6 +733,7 @@ TEST_F(WsClient, DisconnectInsideACallbackThenReconnect) {
 	ws.on_message(nullptr);
 	EXPECT_TRUE(ws.connect().has_value());
 	EXPECT_TRUE(server.wait_for_connections(2));
+	EXPECT_TRUE(server.next_command().has_value());
 }
 
 TEST_F(WsClient, ThrowingUserCallbacksAreContainedWithoutInterruptingTheSession) {
