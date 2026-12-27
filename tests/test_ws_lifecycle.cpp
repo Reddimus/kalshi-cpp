@@ -634,3 +634,44 @@ TEST(WsOrphans, ReapExitingDetachesCurrentThreadAndLaterAdoptDetachesCleanly) {
 	state->late_release.set_value();
 	ASSERT_EQ(late_done_future.wait_for(std::chrono::seconds{5}), std::future_status::ready);
 }
+
+TEST(WsRetiredJoiner, JoinsEnqueuedWorkersAndWaitsUntilIdle) {
+	const std::shared_ptr<std::atomic<int>> completed = std::make_shared<std::atomic<int>>(0);
+	std::shared_ptr<kalshi::detail::RetiredJoiner> joiner =
+		std::make_shared<kalshi::detail::RetiredJoiner>();
+	for (int i = 0; i < 16; ++i) {
+		kalshi::detail::WorkerThread worker(
+			[completed] { completed->fetch_add(1, std::memory_order_release); });
+		ASSERT_TRUE(joiner->enqueue(worker));
+		EXPECT_FALSE(worker.joinable());
+	}
+	joiner->wait_idle();
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 16);
+	EXPECT_EQ(joiner->pending(), 0U);
+
+	kalshi::detail::WorkerThread extra(
+		[completed] { completed->fetch_add(1, std::memory_order_release); });
+	ASSERT_TRUE(joiner->enqueue(extra));
+	kalshi::detail::WorkerThread joiner_thread = joiner->request_stop_and_take_thread();
+	ASSERT_TRUE(joiner_thread.joinable());
+	kalshi::detail::Orphans orphans;
+	orphans.adopt(std::move(joiner_thread));
+	(void)orphans.reap(true);
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 17);
+	EXPECT_EQ(orphans.size(), 0U);
+
+	std::shared_ptr<kalshi::detail::RetiredJoiner> stopped_joiner =
+		std::make_shared<kalshi::detail::RetiredJoiner>();
+	kalshi::detail::WorkerThread first(
+		[completed] { completed->fetch_add(1, std::memory_order_release); });
+	ASSERT_TRUE(stopped_joiner->enqueue(first));
+	stopped_joiner->shutdown_and_join();
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 18);
+
+	kalshi::detail::WorkerThread rejected(
+		[completed] { completed->fetch_add(1, std::memory_order_release); });
+	EXPECT_FALSE(stopped_joiner->enqueue(rejected));
+	ASSERT_TRUE(rejected.joinable());
+	rejected.join();
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 19);
+}

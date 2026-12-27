@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <climits>
+#include <condition_variable>
 #include <cstddef>
 #include <exception>
 #include <functional>
@@ -140,23 +141,17 @@ public:
 		}
 		return false;
 #elif defined(_WIN32)
-		if constexpr (std::is_convertible_v<std::thread::native_handle_type, HANDLE>) {
-			const DWORD wait_rc =
-				WaitForSingleObject(static_cast<HANDLE>(thread_.native_handle()), 0);
-			if (wait_rc != WAIT_OBJECT_0) {
-				return false;
-			}
-			try {
-				thread_.join();
-				return true;
-			} catch (...) { // NOLINT(bugprone-empty-catch): treat failed join as not yet reaped
-				return false;
-			}
-		} else {
-			return false;
-		}
+		return try_join_win32(thread_);
 #else
 		return false;
+#endif
+	}
+
+	[[nodiscard]] bool has_exited() const noexcept {
+#if KALSHI_USE_PTHREAD_EXIT_KEY
+		return !joinable() || (exited_ && exited_->load(std::memory_order_acquire));
+#else
+		return !joinable();
 #endif
 	}
 
@@ -331,8 +326,149 @@ private:
 #else
 	void move_from(WorkerThread&& other) noexcept { thread_ = std::move(other.thread_); }
 
+#if defined(_WIN32)
+	template <typename Thread>
+	[[nodiscard]] static bool try_join_win32(Thread& thread) noexcept {
+		if constexpr (std::is_convertible_v<typename Thread::native_handle_type, HANDLE>) {
+			const DWORD wait_rc =
+				WaitForSingleObject(static_cast<HANDLE>(thread.native_handle()), 0);
+			if (wait_rc != WAIT_OBJECT_0) {
+				return false;
+			}
+			try {
+				thread.join();
+				return true;
+			} catch (...) { // NOLINT(bugprone-empty-catch): treat failed join as not yet reaped
+				return false;
+			}
+		} else {
+			return false;
+		}
+	}
+#endif
+
 	std::thread thread_;
 #endif
+};
+
+/// Lazily joins exited workers on pthread exit-key targets so repeated
+/// callback-driven replacements stay bounded while preserving exact joins.
+class RetiredJoiner : public std::enable_shared_from_this<RetiredJoiner> {
+public:
+	RetiredJoiner() = default;
+	RetiredJoiner(const RetiredJoiner&) = delete;
+	RetiredJoiner& operator=(const RetiredJoiner&) = delete;
+
+	~RetiredJoiner() noexcept { shutdown_and_join(); }
+
+	[[nodiscard]] bool enqueue(WorkerThread& worker) noexcept {
+		if (!worker.joinable()) {
+			return true;
+		}
+		try {
+			const std::lock_guard lock(mutex_);
+			if (stop_) {
+				return false;
+			}
+			// Reserve before starting the joiner thread so OOM leaves worker untouched.
+			queue_.reserve(queue_.size() + 1);
+			if (!thread_.joinable()) {
+				thread_ = WorkerThread([self = shared_from_this()]() mutable { self->run(); });
+			}
+			queue_.push_back(std::move(worker));
+		} catch (...) { // NOLINT(bugprone-empty-catch): caller retains worker on failure
+			return false;
+		}
+		cv_.notify_one();
+		return true;
+	}
+
+	void wait_idle() {
+		std::unique_lock lock(mutex_);
+		idle_cv_.wait(lock, [this] { return queue_.empty() && !joining_; });
+	}
+
+	void shutdown_and_join() noexcept {
+		WorkerThread worker;
+		{
+			const std::lock_guard lock(mutex_);
+			stop_ = true;
+			worker = std::move(thread_);
+		}
+		cv_.notify_all();
+		if (!worker.joinable()) {
+			return;
+		}
+		if (worker.is_current_thread()) {
+			worker.detach();
+			return;
+		}
+		try {
+			worker.join();
+		} catch (...) { // NOLINT(bugprone-empty-catch): best-effort teardown join
+			worker.detach();
+		}
+	}
+
+	[[nodiscard]] WorkerThread request_stop_and_take_thread() noexcept {
+		WorkerThread worker;
+		{
+			const std::lock_guard lock(mutex_);
+			stop_ = true;
+			worker = std::move(thread_);
+		}
+		cv_.notify_all();
+		return worker;
+	}
+
+	[[nodiscard]] std::size_t pending() const {
+		const std::lock_guard lock(mutex_);
+		return queue_.size() + (joining_ ? 1U : 0U);
+	}
+
+private:
+	void run() noexcept {
+		for (;;) {
+			WorkerThread next;
+			{
+				std::unique_lock lock(mutex_);
+				cv_.wait(lock, [this] { return stop_ || !queue_.empty(); });
+				if (queue_.empty()) {
+					idle_cv_.notify_all();
+					return;
+				}
+				next = std::move(queue_.back());
+				queue_.pop_back();
+				joining_ = true;
+			}
+			if (next.joinable()) {
+				if (next.is_current_thread()) {
+					next.detach();
+				} else {
+					try {
+						next.join();
+					} catch (...) { // NOLINT(bugprone-empty-catch): detach failing retired join
+						next.detach();
+					}
+				}
+			}
+			{
+				const std::lock_guard lock(mutex_);
+				joining_ = false;
+				if (queue_.empty()) {
+					idle_cv_.notify_all();
+				}
+			}
+		}
+	}
+
+	mutable std::mutex mutex_;
+	std::condition_variable cv_;
+	std::condition_variable idle_cv_;
+	std::vector<WorkerThread> queue_;
+	WorkerThread thread_;
+	bool stop_{false};
+	bool joining_{false};
 };
 
 /// Network threads of clients destroyed from a network callback. Joining
@@ -350,8 +486,9 @@ public:
 			bool exiting{false};
 		};
 		static State* const state = []() {
-			State* const created = new State{};
+			std::unique_ptr<State> created = std::make_unique<State>();
 			created->pool = std::make_shared<Orphans>();
+			State* const raw = created.release();
 			static struct ExitGuard {
 				State* target;
 				~ExitGuard() noexcept {
@@ -368,9 +505,9 @@ public:
 					} catch (...) { // NOLINT(bugprone-empty-catch): process exit has no caller
 					}
 				}
-			} exit_guard{created};
+			} exit_guard{raw};
 			(void)exit_guard;
-			return created;
+			return raw;
 		}();
 		const std::lock_guard lock(state->mutex);
 		return state->exiting ? std::shared_ptr<Orphans>{} : state->pool;

@@ -122,7 +122,9 @@ The generator fails fast on unmapped spec features such as `oneOf`, `PATCH`, or 
 
 1. Set `VERSION` in `CMakeLists.txt`, move `[Unreleased]` entries to `[X.Y.Z]` with updated compare links in `CHANGELOG.md` (using absolute URLs), and update `GIT_TAG` in `README.md`.
 2. Merge that release PR to `main`.
-3. Tag and push `git tag vX.Y.Z && git push origin vX.Y.Z`. `release.yml` publishes the GitHub release once CI passes, and `docs.yml` deploys the API reference.
+3. Tag and push `git tag -a vX.Y.Z -m "Release X.Y.Z" && git push origin vX.Y.Z` (or `-s` to
+   sign). `release.yml` publishes the GitHub release once CI passes, and `docs.yml` deploys the
+   API reference.
 4. Compute the release archive hashes (`curl -sL https://github.com/Reddimus/kalshi-cpp/archive/refs/tags/vX.Y.Z.tar.gz | shasum -a 512`, or `-a 256` for Conan) and update both downstream registries from your forks:
    - **vcpkg:** update `version` in `ports/kalshi-cpp/vcpkg.json` and `SHA512` in `portfile.cmake`, run `./vcpkg x-add-version kalshi-cpp`, commit, and open a PR against `microsoft/vcpkg`.
    - **ConanCenter** (once [kalshi-cpp#31050](https://github.com/conan-io/conan-center-index/pull/31050) merges): update `recipes/kalshi-cpp/config.yml` and `recipes/kalshi-cpp/all/conandata.yml`, and open a PR against `conan-io/conan-center-index`.

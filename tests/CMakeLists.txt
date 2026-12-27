@@ -55,6 +55,7 @@ if(TARGET kalshi_allocation_counter)
         ${PROJECT_SOURCE_DIR}/src/ws)
     if(WIN32)
         target_compile_definitions(kalshi_allocation_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(kalshi_allocation_tests PRIVATE ws2_32)
     endif()
     kalshi_configure_target(kalshi_allocation_tests)
     gtest_discover_tests(kalshi_allocation_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30

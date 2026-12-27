@@ -12,6 +12,7 @@
 
 #include "orphans.hpp"
 #include "support/allocation_counter.hpp"
+#include "support/loopback_server.hpp"
 #include "support/ws_frames.hpp"
 #include "support/ws_test_server.hpp"
 #include "test_signer_fixture.hpp"
@@ -195,6 +196,131 @@ TEST(WsAllocationFailure, WorkerStartAllocationFailureReturnsErrorAndDeliversDis
 		a.disconnect();
 		b.disconnect();
 	}
+}
+
+struct BeforeConnectStopFailGate {
+	inline static std::atomic<bool> armed{false};
+
+	static void trigger() {
+		if (armed.exchange(false, std::memory_order_acq_rel)) {
+			kalshi::test::set_allocation_failure(true);
+		}
+	}
+};
+
+struct BeforeConnectStopHookGuard {
+	explicit BeforeConnectStopHookGuard(void (*hook)()) {
+		kalshi::detail::set_before_connect_stop_hook(hook);
+	}
+	~BeforeConnectStopHookGuard() {
+		BeforeConnectStopFailGate::armed.store(false, std::memory_order_release);
+		kalshi::test::set_allocation_failure(false);
+		kalshi::detail::set_before_connect_stop_hook(nullptr);
+	}
+};
+
+TEST(WsAllocationFailure, PreLaunchAllocationFailureReturnsErrorAndDeliversDisconnected) {
+	// Where every std::string allocates, even the last-resort Error does, so
+	// connect() can throw std::bad_alloc once memory runs out.
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+	GTEST_SKIP() << "MSVC debug iterators allocate for every string, so no Error can be built";
+#elif defined(_GLIBCXX_USE_CXX11_ABI) && _GLIBCXX_USE_CXX11_ABI == 0
+	GTEST_SKIP() << "copy-on-write strings allocate for any text, so no Error can be built";
+#endif
+	kalshi::test::WsTestServer server;
+	ASSERT_TRUE(server.running());
+	std::promise<void> reconnecting;
+	std::future<void> reconnecting_future = reconnecting.get_future();
+	std::atomic<bool> saw_reconnecting{false};
+	std::atomic<int> disconnected_count{0};
+
+	kalshi::WsConfig config;
+	config.url = server.url();
+	config.connect_timeout = 5s;
+	config.reconnect_delay = 5s;
+	config.max_reconnect_delay = 5s;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+	ws.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Reconnecting && !saw_reconnecting.exchange(true)) {
+			reconnecting.set_value();
+		} else if (state == kalshi::WsState::Disconnected) {
+			disconnected_count.fetch_add(1, std::memory_order_release);
+		}
+	});
+	ASSERT_TRUE(ws.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	server.drop();
+	ASSERT_EQ(reconnecting_future.wait_for(5s), std::future_status::ready);
+
+	const std::uint64_t failures_before = kalshi::test::allocation_failures();
+	kalshi::test::set_allocation_failure(true);
+	const kalshi::Result<void> replacement = ws.connect();
+	kalshi::test::set_allocation_failure(false);
+
+	ASSERT_FALSE(replacement.has_value());
+	EXPECT_EQ(replacement.error().code, kalshi::ErrorCode::NetworkError);
+	EXPECT_GT(kalshi::test::allocation_failures(), failures_before);
+	EXPECT_EQ(disconnected_count.load(std::memory_order_acquire), 1);
+	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
+
+	const kalshi::Result<void> recovered = ws.connect();
+	ASSERT_TRUE(recovered.has_value()) << recovered.error().message;
+	EXPECT_TRUE(ws.is_connected());
+	ws.disconnect();
+}
+
+TEST(WsAllocationFailure, HandshakeTimeoutAllocationFailureStopsWorkerCleanly) {
+	// Where every std::string allocates, even the last-resort Error does, so
+	// connect() can throw std::bad_alloc once memory runs out.
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL != 0
+	GTEST_SKIP() << "MSVC debug iterators allocate for every string, so no Error can be built";
+#elif defined(_GLIBCXX_USE_CXX11_ABI) && _GLIBCXX_USE_CXX11_ABI == 0
+	GTEST_SKIP() << "copy-on-write strings allocate for any text, so no Error can be built";
+#endif
+	const kalshi::test::LoopbackServer silent("");
+	kalshi::test::WsTestServer helper_server;
+	ASSERT_TRUE(helper_server.running());
+	const BeforeConnectStopHookGuard hook_guard(&BeforeConnectStopFailGate::trigger);
+	std::promise<kalshi::Result<void>> cb_result;
+	std::future<kalshi::Result<void>> cb_future = cb_result.get_future();
+	std::atomic<bool> a_once{false};
+
+	kalshi::WsConfig config;
+	config.url = "ws://127.0.0.1:" + std::to_string(silent.port()) + "/ws";
+	config.connect_timeout = 150ms;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+
+	kalshi::WsConfig helper_config;
+	helper_config.url = helper_server.url();
+	helper_config.connect_timeout = 5s;
+	kalshi::WebSocketClient helper(kalshi::test::make_signer(), helper_config);
+	helper.on_error([&](const kalshi::WsError&) {
+		if (!a_once.exchange(true)) {
+			cb_result.set_value(ws.connect());
+		}
+	});
+
+	const std::uint64_t failures_before = kalshi::test::allocation_failures();
+	BeforeConnectStopFailGate::armed.store(true, std::memory_order_release);
+	const kalshi::Result<void> timed_out = ws.connect();
+	kalshi::test::set_allocation_failure(false);
+
+	ASSERT_FALSE(timed_out.has_value());
+	EXPECT_EQ(timed_out.error().code, kalshi::ErrorCode::NetworkError);
+	EXPECT_GT(kalshi::test::allocation_failures(), failures_before);
+	EXPECT_EQ(ws.state(), kalshi::WsState::Disconnected);
+
+	// Confirm the timed-out worker was stopped and joined rather than left active.
+	ASSERT_TRUE(helper.connect().has_value());
+	ASSERT_TRUE(helper_server.wait_for_connections(1));
+	helper_server.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"check-stopped"}})");
+	ASSERT_EQ(cb_future.wait_for(5s), std::future_status::ready);
+	const kalshi::Result<void> res = cb_future.get();
+	ASSERT_FALSE(res.has_value());
+	EXPECT_EQ(res.error().message.find("still active"), std::string::npos) << res.error().message;
+
+	helper.disconnect();
+	ws.disconnect();
 }
 
 } // namespace
