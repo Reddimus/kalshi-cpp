@@ -60,7 +60,8 @@ struct WsConfig {
 	/// and `SSL_CERT_DIR` override, or on Windows in the system's root store.
 	/// REST calls trust what libcurl trusts, which can differ.
 	std::string url{websocket_url(Environment::Production)};
-	/// How long `connect()` waits for the handshake.
+	/// How long `connect()` waits for the handshake. Must be positive; durations
+	/// above 2^31 - 1 milliseconds (about 24.8 days) are capped there.
 	std::chrono::milliseconds connect_timeout{std::chrono::seconds{10}};
 	/// Reconnect and resubscribe after the connection drops.
 	bool auto_reconnect{true};
@@ -100,11 +101,19 @@ struct WsConfig {
 /// Updates still unanswered or unsent when the connection dropped follow it,
 /// each on its own once the new subscription is confirmed, so a rejected one
 /// is reported in `on_error` and the subscription stays. Snapshot and list
-/// requests are not sent again. Callbacks run on the client's network thread, which blocks
-/// SIGPIPE on POSIX systems, except the Disconnected state change from
-/// `disconnect()` or a failed `connect()`, which runs on the caller's.
-/// They may call any method but `connect()`, which fails there, and may destroy
-/// the client, but should return quickly. Every method is thread-safe.
+/// requests are not sent again. Callbacks run on the client's network thread,
+/// which blocks SIGPIPE on POSIX systems. A failed `connect()` or a regular
+/// caller's `disconnect()` can report Disconnected on the caller's thread.
+/// A network callback can disconnect this or another client without waiting.
+/// The stopped thread reports Disconnected after its current callback returns.
+/// Destruction unregisters pending callbacks. An ordinary caller waits for the
+/// worker to finish. From a network callback, destruction cannot wait for this
+/// or another client's worker. A callback already in flight must keep its own
+/// captures alive until it returns and must not access a destroyed wrapper.
+/// Callbacks may destroy their client or call its methods, except `connect()` on
+/// the same client. They can connect an idle backup client, but cannot wait for
+/// another active worker to finish. Keep callbacks short. Methods are thread-safe. Coordinate
+/// moves and destruction with users of the client object and its references.
 class WebSocketClient {
 public:
 	/// Creates a client that authenticates with a copy of `signer`.
@@ -121,7 +130,8 @@ public:
 	[[nodiscard]] Result<void> connect();
 
 	/// Closes the connection and forgets every subscription. `connect()` can
-	/// open a new session afterwards.
+	/// open a new session afterwards. Repeating this call in the worker's
+	/// Disconnected notification leaves the next session alone.
 	void disconnect();
 
 	[[nodiscard]] WsState state() const noexcept;

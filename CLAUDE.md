@@ -17,7 +17,8 @@ by injecting an `HttpTransport` or using the local servers in `tests/`.
   `kalshi` interface target. WebSocket and API both build on models.
 - `WebSocketClient` callbacks run on its network thread and may call client
   methods such as `subscribe`, `unsubscribe`, `disconnect`, and the destructor
-  (`connect()` rejects calls from inside callbacks). Keep that working when
+  (calling `connect()` on the same client from its own callback is rejected,
+  while a network callback may connect another idle client). Keep that working when
   changing `src/ws/websocket.cpp`; `tests/test_ws_client.cpp` covers it.
 - libwebsockets 4.4+ calls `OPENSSL_cleanup()` when its last TLS context is
   destroyed, which breaks all later TLS in the process. The context that

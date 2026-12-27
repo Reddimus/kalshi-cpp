@@ -74,6 +74,9 @@ public:
 	/// Returns the subscriptions being unsubscribed, which end with the connection.
 	std::vector<ws::Subscription> on_disconnected();
 	void clear();
+	/// Removes subscriptions with handle id <= max_id while leaving any newer ones intact.
+	void clear_through(std::int64_t max_id);
+	[[nodiscard]] std::int64_t watermark() const noexcept { return next_id_ - 1; }
 
 	/// Activates the subscription the confirmation answers: by `id`, or without
 	/// one, the subscribe pending on its channel. A confirmation of another

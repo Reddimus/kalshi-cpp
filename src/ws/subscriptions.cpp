@@ -566,6 +566,21 @@ void SubscriptionRegistry::clear() {
 	commands_.clear();
 }
 
+void SubscriptionRegistry::clear_through(std::int64_t max_id) {
+	if (max_id <= 0) {
+		return;
+	}
+	std::erase_if(entries_, [max_id](const std::pair<const std::int64_t, Entry>& item) {
+		return item.first <= max_id;
+	});
+	std::erase_if(by_sid_, [max_id](const std::pair<const std::int64_t, std::int64_t>& item) {
+		return item.second <= max_id;
+	});
+	std::erase_if(commands_, [max_id](const std::pair<const std::int64_t, InFlight>& item) {
+		return item.second.subscription > 0 && item.second.subscription <= max_id;
+	});
+}
+
 Reaction SubscriptionRegistry::on_subscribed(const SubscribedFrame& frame) {
 	Reaction reaction;
 	std::optional<InFlight> command = take(frame.id, Kind::Subscribe);
@@ -734,15 +749,17 @@ Reaction SubscriptionRegistry::on_ok(const OkFrame& frame, bool resync) {
 		// them (even when empty, e.g. after server-pruned determined markets);
 		// fall back to local merge only when omitted (e.g. skip_ticker_ack).
 		const ws::UpdateSubscriptionParams& upd = *command.update;
-		if (entry->selector == MarketSelector::Tickers && parsed.has_market_tickers) {
-			entry->params.market_ticker.reset();
-			entry->params.market_tickers = updated.market_tickers;
-		} else if (entry->selector == MarketSelector::Ids && parsed.has_market_ids) {
-			entry->params.market_id.reset();
-			entry->params.market_ids = updated.market_ids;
-		} else if (upd.action == ws::UpdateAction::AddMarkets ||
-				   upd.action == ws::UpdateAction::DeleteMarkets) {
-			apply(entry->params, upd);
+		if (upd.action == ws::UpdateAction::AddMarkets ||
+			upd.action == ws::UpdateAction::DeleteMarkets) {
+			if (entry->selector == MarketSelector::Tickers && parsed.has_market_tickers) {
+				entry->params.market_ticker.reset();
+				entry->params.market_tickers = updated.market_tickers;
+			} else if (entry->selector == MarketSelector::Ids && parsed.has_market_ids) {
+				entry->params.market_id.reset();
+				entry->params.market_ids = updated.market_ids;
+			} else {
+				apply(entry->params, upd);
+			}
 		}
 		if (upd.action == ws::UpdateAction::SubscribeIndices ||
 			upd.action == ws::UpdateAction::UnsubscribeIndices) {

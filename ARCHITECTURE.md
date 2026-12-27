@@ -95,7 +95,9 @@ sequenceDiagram
   signature goes in `KALSHI-ACCESS-SIGNATURE` next to `KALSHI-ACCESS-KEY` and
   `KALSHI-ACCESS-TIMESTAMP`, as Kalshi's
   [API keys guide](https://docs.kalshi.com/getting_started/api_keys) describes.
-- **Retries.** Writes repeat after a network error, 408, or 5xx only when
+- **Retries.** Reads can reuse connections. Writes start on a fresh connection
+  so libcurl cannot replay a write after a stale connection closes without a
+  response. Writes repeat after a network error, 408, or 5xx only when
   `RetryPolicy::retry_writes` is set, because the first attempt may already
   have placed or canceled an order.
 - **Rate limits.** Each operation is charged to the bucket Kalshi assigns it,
@@ -122,7 +124,8 @@ stateDiagram-v2
 
 - **Callbacks.** `on_message`, `on_error`, and `on_state_change` run on the
   network thread, except the `Disconnected` change from `disconnect()` or a
-  failed `connect()`, and may call any method but `connect()`.
+  failed `connect()`. They can connect an idle backup client, but cannot
+  call `connect()` on their own client.
 - **Subscriptions.** `SubscriptionRegistry` gives each subscription a stable
   `ws::Subscription` handle while the server's `sid` changes across
   reconnects. Commands sent before the server confirms a subscription wait for

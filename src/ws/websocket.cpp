@@ -12,12 +12,15 @@
 #include <libwebsockets.h>
 #include <limits>
 #include <mutex>
+#include <new>
+#include <openssl/crypto.h>
 #include <openssl/opensslv.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509_vfy.h>
 #include <random>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -56,6 +59,12 @@ WsError gave_up_error(std::uint32_t attempts) {
 // server that accepts and then closes at once still backs off and gives up.
 constexpr std::chrono::seconds kStableConnection{10};
 
+constexpr std::chrono::milliseconds kMaxConnectTimeout{0x7fffffff};
+
+std::chrono::milliseconds bounded_connect_timeout(std::chrono::milliseconds timeout) noexcept {
+	return std::min(timeout, kMaxConnectTimeout);
+}
+
 std::uint16_t seconds_field(std::chrono::seconds value) {
 	return static_cast<std::uint16_t>(std::clamp<std::int64_t>(value.count(), 1, 65535));
 }
@@ -87,13 +96,15 @@ int reject_every_certificate(X509_STORE_CTX* /*chain*/, void* /*unused*/) noexce
 /// among them yet.
 void trust_default_verify_paths_only(SSL_CTX* tls) noexcept {
 	X509_STORE* trusted = X509_STORE_new();
-	bool complete = trusted != nullptr && X509_STORE_set_default_paths(trusted) == 1;
+	X509_STORE* existing = SSL_CTX_get_cert_store(tls);
+	bool complete =
+		trusted != nullptr && existing != nullptr && X509_STORE_set_default_paths(trusted) == 1;
 	if (complete) {
 #if OPENSSL_VERSION_NUMBER >= 0x30300000L
-		STACK_OF(X509_OBJECT)* loaded = X509_STORE_get1_objects(SSL_CTX_get_cert_store(tls));
+		STACK_OF(X509_OBJECT)* loaded = X509_STORE_get1_objects(existing);
 		complete = loaded != nullptr;
 #else
-		STACK_OF(X509_OBJECT)* loaded = X509_STORE_get0_objects(SSL_CTX_get_cert_store(tls));
+		STACK_OF(X509_OBJECT)* loaded = X509_STORE_get0_objects(existing);
 #endif
 		for (int index = 0; complete && index < sk_X509_OBJECT_num(loaded); ++index) {
 			const X509_OBJECT* object = sk_X509_OBJECT_value(loaded, index);
@@ -145,12 +156,51 @@ void keep_openssl_initialized() {
 // Clients are told apart on a thread by serial, not pointer, so a callback that
 // destroys its client leaves nothing dangling.
 std::atomic<std::uint64_t> next_client_serial{1};
-/// The client whose state callback this thread runs outside its service thread,
-/// from disconnect() or a failed connect(); 0 for none.
-thread_local std::uint64_t reporting_client = 0;
+/// Intrusive stack of clients whose Disconnected callback is currently running
+/// on this thread outside (or after) their service loop.
+struct ReportingFrame {
+	std::uint64_t client;
+	std::uint64_t session;
+	std::int64_t watermark;
+	const ReportingFrame* previous;
+};
+thread_local const ReportingFrame* reporting_stack = nullptr;
 /// The client whose connect() this thread is in, making its first attempt, during
 /// which libwebsockets can run the client's callbacks on this thread; 0 for none.
 thread_local std::uint64_t attempting_client = 0;
+/// The client whose network service thread this is; 0 on caller threads.
+thread_local std::uint64_t service_client = 0;
+/// Session number and completion flag for this service thread.
+thread_local std::uint64_t service_session = 0;
+thread_local bool service_run_finished = false;
+
+/// Pushes a client serial onto this thread's active Disconnected callback stack.
+class ReportingMark {
+public:
+	ReportingMark(std::uint64_t client, std::uint64_t session, std::int64_t watermark) noexcept
+		: frame_{client, session, watermark, reporting_stack} {
+		reporting_stack = &frame_;
+	}
+	~ReportingMark() noexcept { reporting_stack = frame_.previous; }
+	ReportingMark(const ReportingMark&) = delete;
+	ReportingMark& operator=(const ReportingMark&) = delete;
+
+private:
+	ReportingFrame frame_;
+};
+
+[[nodiscard]] const ReportingFrame* find_reporting(std::uint64_t client) noexcept {
+	for (const ReportingFrame* frame = reporting_stack; frame != nullptr; frame = frame->previous) {
+		if (frame->client == client) {
+			return frame;
+		}
+	}
+	return nullptr;
+}
+
+[[nodiscard]] bool is_reporting(std::uint64_t client) noexcept {
+	return find_reporting(client) != nullptr;
+}
 
 /// Sets a thread-local client mark for a scope.
 class ClientMark {
@@ -223,16 +273,24 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	/// disconnect() stopped it; 0 for none. Its end owes them one Disconnected,
 	/// whichever path claims it.
 	mutable std::uint64_t live_session{0};
+	/// A network callback stopped this session. Its own thread
+	/// delivers Disconnected after the callback in progress returns.
+	std::uint64_t deferred_end{0};
+	bool connect_starting{false};
+	mutable std::int64_t session_end_watermark{0};
+	bool destroyed{false}; // teardown is permanent, even across a pending connect()
 	std::atomic<bool> stopping{false};
-	bool aborted{false};				// caller or fatal session failure ended this session
+	bool disconnect_requested{false};	// only an explicit disconnect cancels a replacement
 	std::optional<Error> connect_error; // why the first attempt failed
 	bool established{false};			// this session connected at least once
 	std::deque<std::string> outbox;
 	detail::SubscriptionRegistry registry;
 	lws_context* context{nullptr};
-	std::thread thread;
-	detail::Orphans::Finished thread_finished; // set once `thread` has dropped its reference
-	std::thread::id service_id;
+	detail::WorkerThread thread;
+	std::vector<detail::WorkerThread> retired_workers;
+	std::shared_ptr<detail::RetiredJoiner> retired_joiner;
+	std::shared_ptr<std::atomic<bool>> thread_run_done;
+	std::shared_ptr<detail::Orphans> orphans;
 
 	// Service thread only.
 	lws* wsi{nullptr};
@@ -249,9 +307,88 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	lws_retry_bo_t retry{};
 	std::array<lws_protocols, 2> protocols{};
 
-	[[nodiscard]] bool on_service_thread() const {
-		const std::lock_guard lock(mutex);
-		return service_id == std::this_thread::get_id();
+	[[nodiscard]] static bool on_any_service_thread() noexcept { return service_client != 0; }
+
+#if KALSHI_USE_PTHREAD_EXIT_KEY
+	[[nodiscard]] bool enqueue_exited_worker_locked(detail::WorkerThread& worker) noexcept {
+		if (!worker.has_exited()) {
+			return false;
+		}
+		if (!retired_joiner) {
+			try {
+				retired_joiner = std::make_shared<detail::RetiredJoiner>();
+			} catch (...) { // NOLINT(bugprone-empty-catch): caller retains worker on OOM
+				return false;
+			}
+		}
+		return retired_joiner->enqueue(worker);
+	}
+#endif
+
+	void sweep_retired_workers_locked() noexcept {
+		if (retired_workers.empty()) {
+			return;
+		}
+		std::size_t kept = 0;
+		for (std::size_t i = 0; i < retired_workers.size(); ++i) {
+			bool reclaimed = retired_workers[i].try_join();
+#if KALSHI_USE_PTHREAD_EXIT_KEY
+			if (!reclaimed) {
+				reclaimed = enqueue_exited_worker_locked(retired_workers[i]);
+			}
+#endif
+			if (!reclaimed) {
+				if (kept != i) {
+					retired_workers[kept] = std::move(retired_workers[i]);
+				}
+				++kept;
+			}
+		}
+		while (retired_workers.size() > kept) {
+			retired_workers.pop_back();
+		}
+	}
+
+	enum class RetireStatus { Ok, NoMemory, CapacityExhausted };
+
+	[[nodiscard]] static Result<void> network_error_or_oom(std::string_view message) {
+		try {
+			return std::unexpected(Error::network(std::string(message)));
+		} catch (const std::bad_alloc&) {
+			// <= 10 chars so it fits small-string storage even on 32-bit libc++.
+			return std::unexpected(Error::network("No memory"));
+		}
+	}
+
+	[[nodiscard]] RetireStatus retire_worker_locked(detail::WorkerThread& incoming) noexcept {
+		try {
+			sweep_retired_workers_locked();
+			bool reclaimed = incoming.try_join();
+			std::size_t joiner_pending = retired_joiner ? retired_joiner->pending() : 0U;
+			if (!reclaimed) {
+				if (retired_workers.size() + joiner_pending >= detail::kMaxRetiredWorkers) {
+					detail::last_retired_worker_count.store(retired_workers.size(),
+															std::memory_order_release);
+					detail::last_retired_joiner_pending.store(joiner_pending,
+															  std::memory_order_release);
+					return RetireStatus::CapacityExhausted;
+				}
+#if KALSHI_USE_PTHREAD_EXIT_KEY
+				reclaimed = enqueue_exited_worker_locked(incoming);
+#endif
+				if (!reclaimed) {
+					retired_workers.reserve(retired_workers.size() + 1);
+					retired_workers.push_back(std::move(incoming));
+				}
+			}
+			joiner_pending = retired_joiner ? retired_joiner->pending() : 0U;
+			detail::last_retired_worker_count.store(retired_workers.size(),
+													std::memory_order_release);
+			detail::last_retired_joiner_pending.store(joiner_pending, std::memory_order_release);
+			return RetireStatus::Ok;
+		} catch (...) { // NOLINT(bugprone-empty-catch): caller retains incoming worker on OOM
+			return RetireStatus::NoMemory;
+		}
 	}
 
 	// ----- callbacks to the user --------------------------------------------
@@ -268,15 +405,21 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 	}
 
-	/// Claims the Disconnected owed for a live session no newer than `ended`. A
-	/// newer live session, which another caller started, reports its own end.
-	[[nodiscard]] bool claim_end(std::uint64_t ended) const {
+	struct ClaimedEnd {
+		std::uint64_t session{0};
+		std::int64_t watermark{0};
+	};
+
+	/// Claims the Disconnected owed for a live session no newer than `max_session`
+	/// (or the current session when nullopt).
+	[[nodiscard]] ClaimedEnd claim_end(std::optional<std::uint64_t> max_session) const {
 		const std::lock_guard lock(mutex);
-		if (live_session == 0 || live_session > ended) {
-			return false;
+		const std::uint64_t ended = max_session.value_or(sessions);
+		if (destroyed || live_session == 0 || live_session > ended) {
+			return {};
 		}
 		live_session = 0;
-		return true;
+		return ClaimedEnd{ended, session_end_watermark};
 	}
 
 	/// The number of the session running now, or that ended last.
@@ -293,72 +436,144 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			return;
 		}
 		if (next == WsState::Disconnected) {
-			if (!claim_end(current_session())) {
+			const ClaimedEnd claimed = claim_end(std::nullopt);
+			if (claimed.session == 0) {
 				return;
 			}
-		} else {
+			const ReportingMark mark(serial, claimed.session, claimed.watermark);
+			state_callback.invoke(next);
+			return;
+		}
+		{
 			const std::lock_guard lock(mutex);
 			if (stopping) {
 				return;
 			}
 			live_session = sessions;
+			session_end_watermark = 0;
 		}
 		state_callback.invoke(next);
 	}
 
-	/// Reports, on a caller's thread, the Disconnected owed for a live session no
+	/// Reports the Disconnected owed for a live session no
 	/// newer than `ended`. connect() fails inside the callback, as it does on the
 	/// service thread. Touches no member after the callback, which may destroy
 	/// the client.
 	void report_ended(std::uint64_t ended) const {
-		if (!claim_end(ended)) {
+		const ClaimedEnd claimed = claim_end(ended);
+		if (claimed.session == 0) {
 			return;
 		}
-		const ClientMark mark(reporting_client, serial);
+		const ReportingMark mark(serial, claimed.session, claimed.watermark);
 		state_callback.invoke(WsState::Disconnected);
 	}
 
 	[[nodiscard]] bool in_callback() const {
-		return reporting_client == serial || attempting_client == serial || on_service_thread();
+		return is_reporting(serial) || attempting_client == serial || service_client == serial;
 	}
 
 	// ----- lifecycle ---------------------------------------------------------
 
 	Result<void> connect() {
 		if (in_callback()) {
-			return std::unexpected(
-				Error::network("connect() cannot run inside a WebSocket callback"));
+			return network_error_or_oom("connect() cannot run inside a WebSocket callback");
 		}
 		Result<void> result;
 		std::uint64_t ended = 0;
+		bool worker_started = false;
 		{
-			const std::lock_guard lifecycle_lock(lifecycle);
-			result = connect_session();
+			std::unique_lock lifecycle_lock(lifecycle, std::defer_lock);
+			if (on_any_service_thread()) {
+				// A callback can start an idle backup, but must never wait for a
+				// worker or lifecycle operation that could be waiting for it.
+				if (!lifecycle_lock.try_lock()) {
+					return network_error_or_oom("WebSocket client is busy");
+				}
+			} else {
+				lifecycle_lock.lock();
+			}
+			struct ConnectScope {
+				Impl* owner;
+				bool active{false};
+				~ConnectScope() {
+					if (active) {
+						const std::lock_guard lock(owner->mutex);
+						owner->connect_starting = false;
+					}
+				}
+			} connect_scope{this};
+			{
+				const std::lock_guard lock(mutex);
+				if (destroyed) {
+					return network_error_or_oom("WebSocket client is shutting down");
+				}
+				if (state == WsState::Connected) {
+					live_session = sessions;
+					session_end_watermark = 0;
+					return {};
+				}
+				if (on_any_service_thread() && thread.joinable()) {
+					if (!thread_run_done || !thread_run_done->load(std::memory_order_acquire)) {
+						return network_error_or_oom("WebSocket worker is still active");
+					}
+					const RetireStatus retired = retire_worker_locked(thread);
+					if (retired != RetireStatus::Ok) {
+						// <= 10 chars so it fits small-string storage even on 32-bit libc++.
+						return std::unexpected(Error::network(
+							retired == RetireStatus::CapacityExhausted ? "Too busy" : "No memory"));
+					}
+					thread_run_done.reset();
+				}
+				// A disconnect during reap() must cancel this attempt, even when
+				// called from another network thread that cannot take lifecycle.
+				disconnect_requested = false;
+				connect_starting = true;
+				connect_scope.active = true;
+			}
+			try {
+				result = connect_session(worker_started);
+			} catch (const std::bad_alloc&) {
+				// Stop any running worker without allocating or erasing subscriptions
+				// that stop() already preserved (if registry.on_disconnected() threw,
+				// stop() already cleared them).
+				halt_service();
+				if (!on_any_service_thread()) {
+					reap();
+				}
+				// <= 10 chars so it fits small-string storage even on 32-bit libc++.
+				result = std::unexpected(Error::network("No memory"));
+			} catch (...) {
+				halt_service();
+				if (!on_any_service_thread()) {
+					reap();
+				}
+				result = std::unexpected(Error::network("WS failed"));
+			}
 			const std::lock_guard lock(mutex);
 			ended = sessions;
+			if (!result && !worker_started) {
+				deferred_end = 0;
+			}
 			if (result && state != WsState::Disconnected) {
 				live_session = sessions; // the caller now knows it is up
+				session_end_watermark = 0;
 			}
 		}
-		// A session this replaced, or one a racing disconnect() ended, may still
-		// owe observers its Disconnected. The service threads are joined, so none
-		// reports later.
-		if (!result) {
+		// A normal caller joined the worker and can report its end. When a
+		// network callback starts a backup that launches a worker, leave any
+		// pending notification to that worker; if no worker started, report here.
+		if (!result && (!on_any_service_thread() || !worker_started)) {
 			report_ended(ended);
 		}
 		return result;
 	}
 
 	/// connect() without the final report. Runs under `lifecycle`.
-	Result<void> connect_session() {
-		{
-			const std::lock_guard lock(mutex);
-			if (state == WsState::Connected) {
-				return {};
-			}
-		}
+	Result<void> connect_session(bool& worker_started) {
 		stop();
-		reap(); // a session that dropped or gave up
+		if (!on_any_service_thread()) {
+			reap(); // a session that dropped or gave up
+		}
 
 		Result<detail::WsEndpoint> parsed = detail::parse_ws_endpoint(config.url);
 		if (!parsed) {
@@ -378,20 +593,25 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					  0,
 					  {}});
 		}
-		endpoint = std::move(*parsed);
-
 		lws_context_creation_info info{};
 		info.port = CONTEXT_PORT_NO_LISTEN;
 		info.protocols = protocols.data();
 		info.user = this;
 		// Needed for client TLS; keep_openssl_initialized() stops its cleanup.
 		keep_openssl_initialized();
+		const std::shared_ptr<detail::Orphans> shared_orphans = detail::Orphans::shared();
+		if (shared_orphans) {
+			shared_orphans->try_reap();
+		}
 		info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+		const std::chrono::milliseconds connect_timeout =
+			bounded_connect_timeout(config.connect_timeout);
 		// Bounds each reconnect's handshake the way connect_timeout bounds the first.
 		const std::int64_t timeout_secs = std::max<std::int64_t>(
-			1, std::chrono::ceil<std::chrono::seconds>(config.connect_timeout).count());
-		info.timeout_secs = static_cast<unsigned int>(std::min<std::int64_t>(
-			timeout_secs, static_cast<std::int64_t>((std::numeric_limits<unsigned int>::max)())));
+			1, std::chrono::ceil<std::chrono::seconds>(connect_timeout).count());
+		info.timeout_secs = static_cast<unsigned int>(timeout_secs);
+		// Keep cleanup callbacks under the same mark as the first attempt.
+		const ClientMark attempting(attempting_client, serial);
 		lws_context* created = lws_create_context(&info);
 		if (created == nullptr) {
 			return std::unexpected(Error::network("Failed to create the WebSocket context"));
@@ -422,10 +642,18 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		ContextGuard created_guard{this, created};
 		{
 			const std::lock_guard lock(mutex);
+			if (destroyed || disconnect_requested) {
+				return std::unexpected(Error::network("Disconnected while connecting"));
+			}
+			endpoint = std::move(*parsed);
 			context = created;
 			++sessions;
+			connect_starting = false;
+			deferred_end = 0;
+			if (live_session == 0) {
+				session_end_watermark = 0;
+			}
 			stopping = false;
-			aborted = false;
 			state = WsState::Connecting;
 			established = false;
 			connect_error.reset();
@@ -435,35 +663,62 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		wsi = nullptr; // no service thread runs yet
 		open = false;
 
-		std::optional<ClientMark> attempting{std::in_place, attempting_client, serial};
 		if (Result<void> started = attempt(); !started) {
-			attempting.reset();
-			std::optional<Error> reason;
+			stop();
 			{
 				const std::lock_guard lock(mutex);
-				reason = connect_error; // libwebsockets may have reported why
+				if (connect_error) {
+					// Copy directly into the return slot to avoid noexcept string move on
+					// MSVC debug iterators.
+					return Result<void>(std::unexpect, *connect_error);
+				}
 			}
-			stop();
-			return std::unexpected(reason ? std::move(*reason) : std::move(started.error()));
+			return std::unexpected(std::move(started.error()));
 		}
-		attempting.reset();
+		if (void (*const hook)() = detail::before_worker_start_hook.load(std::memory_order_acquire);
+			hook != nullptr) {
+			hook();
+		}
 		{
 			const std::lock_guard lock(mutex);
-			std::shared_ptr<std::atomic<bool>> finished =
-				std::make_shared<std::atomic<bool>>(false);
-			thread = std::thread([self = shared_from_this(), finished]() mutable {
-				self->run();
-				// Drop the client first, so joining after the flag never waits on its teardown.
-				self.reset();
-				finished->store(true, std::memory_order_release);
-			});
-			thread_finished = std::move(finished);
-			service_id = thread.get_id();
+			if (destroyed || stopping) {
+				return std::unexpected(Error::network("Disconnected while connecting"));
+			}
+			orphans = shared_orphans;
+			const std::uint64_t started_session = sessions;
+			try {
+				std::shared_ptr<std::atomic<bool>> run_done =
+					std::make_shared<std::atomic<bool>>(false);
+				detail::WorkerThread launched(
+					[self = shared_from_this(), done = run_done, started_session]() mutable {
+						service_client = self->serial;
+						service_session = started_session;
+						service_run_finished = false;
+						self->run();
+						service_run_finished = true;
+						self.reset();
+						done->store(true, std::memory_order_release);
+						if (void (*const hook)() =
+								detail::after_worker_done_hook.load(std::memory_order_acquire);
+							hook != nullptr) {
+							hook();
+						}
+					});
+				thread_run_done = std::move(run_done);
+				thread = std::move(launched);
+			} catch (const std::bad_alloc&) {
+				// <= 10 chars so it fits small-string storage (including 32-bit libc++),
+				// with the same debug/COW ABI trade-off as Signer::from_pem_file.
+				return std::unexpected(Error::network("No memory"));
+			} catch (...) {
+				return std::unexpected(Error::network("No worker"));
+			}
+			worker_started = true;
 			(void)created_guard.release();
 		}
 
 		std::unique_lock lock(mutex);
-		const bool settled = changed.wait_for(lock, config.connect_timeout, [&] {
+		const bool settled = changed.wait_for(lock, connect_timeout, [&] {
 			return state == WsState::Connected || connect_error.has_value() || stopping ||
 				   established;
 		});
@@ -472,46 +727,90 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			(established && state == WsState::Reconnecting && !stopping && config.auto_reconnect)) {
 			return {};
 		}
-		Error error =
-			Error::network("Timed out after " + std::to_string(config.connect_timeout.count()) +
-						   " ms waiting for the WebSocket handshake");
-		if (connect_error) {
-			error = *connect_error;
-		} else if (established && !aborted) {
-			error = Error::network("The WebSocket connection closed right after it opened");
-		} else if (settled) {
-			error = Error::network("Disconnected while connecting");
-		}
+		const bool closed_after_open = established && !disconnect_requested;
 		lock.unlock();
+		if (void (*const hook)() = detail::before_connect_stop_hook.load(std::memory_order_acquire);
+			hook != nullptr) {
+			hook();
+		}
 		stop();
-		reap();
-		return std::unexpected(std::move(error));
+		if (!on_any_service_thread()) {
+			reap();
+		}
+		try {
+			{
+				const std::lock_guard err_lock(mutex);
+				if (connect_error) {
+					return Result<void>(std::unexpect, *connect_error);
+				}
+			}
+			if (closed_after_open) {
+				return std::unexpected(
+					Error::network("The WebSocket connection closed right after it opened"));
+			}
+			if (settled) {
+				return std::unexpected(Error::network("Disconnected while connecting"));
+			}
+			return std::unexpected(Error::network("Timed out after " +
+												  std::to_string(connect_timeout.count()) +
+												  " ms waiting for the WebSocket handshake"));
+		} catch (const std::bad_alloc&) {
+			// <= 10 chars so it fits small-string storage even on 32-bit libc++.
+			return std::unexpected(Error::network("No memory"));
+		}
 	}
 
+	enum class StopReason { PreserveSubscriptions, Failure, Disconnect, Destroy };
+
 	/// Ends the session without waiting for the service thread, and returns
-	/// whether one was running. Subscriptions stay registered for the next
-	/// connect() unless `forget` is set. With `owe_end`, as disconnect() asks, a
-	/// session it ends owes observers a Disconnected even if they heard nothing
-	/// of it yet. Calls no user code, so it is safe under `lifecycle`.
-	bool stop(bool forget = false, bool owe_end = false) {
+	/// whether one was running. An explicit disconnect also cancels a
+	/// pending connect() and owes observers a Disconnected even if they heard
+	/// nothing of the session yet. Calls no user code, so it is safe under `lifecycle`.
+	bool stop(StopReason reason = StopReason::PreserveSubscriptions) {
 		bool was_up = false;
 		{
 			const std::lock_guard lock(mutex);
 			was_up = state != WsState::Disconnected;
-			if (was_up && owe_end) {
+			if (reason == StopReason::Destroy) {
+				destroyed = true;
+			}
+			if (was_up && reason == StopReason::Disconnect) {
 				live_session = sessions;
+				if (on_any_service_thread()) {
+					deferred_end = sessions;
+				}
+			} else if (was_up && reason == StopReason::PreserveSubscriptions &&
+					   on_any_service_thread() && service_client != serial && thread.joinable()) {
+				// Another client's service thread cannot reap() this worker after a
+				// failed connect(); let run() deliver any owed Disconnected on exit.
+				deferred_end = sessions;
 			}
 			stopping = true;
-			aborted = aborted || forget;
-			state = WsState::Disconnected;
-			if (forget) {
-				registry.clear();
-			} else {
-				(void)registry.on_disconnected(); // stop() calls no user code
+			if (reason == StopReason::Disconnect) {
+				disconnect_requested = true;
 			}
+			state = WsState::Disconnected;
+			// Clear queued frames and cancel libwebsockets before any allocating
+			// subscription update merge so OOM cannot leave the worker running.
 			outbox.clear();
 			if (context != nullptr) {
 				lws_cancel_service(context);
+			}
+			if (reason != StopReason::PreserveSubscriptions) {
+				registry.clear();
+				session_end_watermark = 0;
+			} else {
+				try {
+					(void)registry.on_disconnected(); // stop() calls no user code
+					if (was_up && live_session == sessions) {
+						session_end_watermark = registry.watermark();
+					}
+				} catch (...) {
+					registry.clear();
+					session_end_watermark = 0;
+					changed.notify_all();
+					throw;
+				}
 			}
 		}
 		changed.notify_all();
@@ -537,38 +836,88 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	// than replaying pending updates, which can allocate during normal stop().
 	void fail_session() noexcept {
 		try {
-			stop(true);
+			stop(StopReason::Failure);
 			report(WsState::Disconnected); // unless another path already did
 		} catch (...) { // NOLINT(bugprone-empty-catch): never unwind through a C callback
 		}
 	}
 
-	/// Joins a stopped service thread. Never called on that thread.
-	void reap() {
-		std::thread worker;
+	/// Joins a stopped service thread, sweeping callback-retired workers
+	/// non-blockingly unless `join_retired` is requested during teardown.
+	/// Never called on those threads.
+	void reap(bool join_retired = false) {
+		detail::WorkerThread worker;
+		std::vector<detail::WorkerThread> retired;
+		std::shared_ptr<detail::RetiredJoiner> joiner;
 		{
 			const std::lock_guard lock(mutex);
 			worker = std::move(thread);
+			if (join_retired) {
+				retired.swap(retired_workers);
+				joiner = std::move(retired_joiner);
+			} else {
+				sweep_retired_workers_locked();
+			}
+			thread_run_done.reset();
 		}
 		if (worker.joinable()) {
 			worker.join();
 		}
-		const std::lock_guard lock(mutex);
-		service_id = {};
+		for (detail::WorkerThread& previous : retired) {
+			if (!previous.joinable()) {
+				continue;
+			}
+			try {
+				previous.join();
+			} catch (...) { // NOLINT(bugprone-empty-catch): avoid terminating on join failure
+				previous.detach();
+			}
+		}
+		if (joiner) {
+			joiner->shutdown_and_join();
+		}
 	}
 
 	void disconnect() {
-		stop(true, true); // also interrupts a connect() in progress
-		if (on_service_thread()) {
-			// The thread exits once this callback returns; connect() or ~Impl reaps it.
-			report(WsState::Disconnected);
+		if (const ReportingFrame* frame = find_reporting(serial); frame != nullptr) {
+			const std::lock_guard lock(mutex);
+			if (!destroyed && sessions == frame->session && !connect_starting) {
+				stopping = true;
+				disconnect_requested = true;
+				if (frame->watermark > 0) {
+					registry.clear_through(frame->watermark);
+					session_end_watermark = 0;
+				}
+			}
+			return;
+		}
+		if (service_client == serial && service_run_finished) {
+			const std::lock_guard lock(mutex);
+			if (!destroyed && !disconnect_requested && sessions == service_session &&
+				!connect_starting) {
+				registry.clear();
+				session_end_watermark = 0;
+				disconnect_requested = true;
+			}
+			return;
+		}
+		{
+			const std::lock_guard lock(mutex);
+			if (destroyed) {
+				return;
+			}
+		}
+		stop(StopReason::Disconnect); // also interrupts a connect() in progress
+		if (on_any_service_thread() || attempting_client == serial) {
+			// Let run() finish the callback before reporting the end, even
+			// if the callback itself calls disconnect() again.
 			return;
 		}
 		std::uint64_t ended = 0;
 		{
 			const std::lock_guard lifecycle_lock(lifecycle);
 			// A connect() may have started a new session before we got the lock.
-			stop(true, true);
+			stop(StopReason::Disconnect);
 			reap();
 			ended = current_session();
 		}
@@ -585,28 +934,66 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	}
 
 	void teardown() {
-		message_callback.set(nullptr);
-		error_callback.set(nullptr);
-		state_callback.set(nullptr);
-		stop(true);
-		if (on_service_thread()) {
-			// The thread holds its own reference and finishes after this callback.
-			std::thread self;
-			detail::Orphans::Finished finished;
+		// Publish the closed state before a released capture can call back in.
+		stop(StopReason::Destroy);
+		{
+			const std::shared_ptr<const std::function<void(WsState)>> old_state =
+				state_callback.close_and_take();
+			const std::shared_ptr<const std::function<void(const WsMessage&)>> old_message =
+				message_callback.close_and_take();
+			const std::shared_ptr<const std::function<void(const WsError&)>> old_error =
+				error_callback.close_and_take();
+			(void)old_state;
+			(void)old_message;
+			(void)old_error;
+		}
+		if (on_any_service_thread() || attempting_client == serial) {
+			// A network thread cannot join itself or another client's network thread.
+			// The thread holds its own reference and finishes once stopped.
+			detail::WorkerThread self;
+			std::vector<detail::WorkerThread> retired;
+			std::shared_ptr<detail::RetiredJoiner> joiner;
+			std::shared_ptr<detail::Orphans> orphan_pool;
 			{
 				const std::lock_guard lock(mutex);
 				self = std::move(thread);
-				finished = std::move(thread_finished);
+				retired.swap(retired_workers);
+				joiner = std::move(retired_joiner);
+				thread_run_done.reset();
+				orphan_pool = orphans;
 			}
 			if (self.joinable()) {
-				detail::Orphans::instance().adopt(std::move(self), std::move(finished));
+				if (orphan_pool) {
+					orphan_pool->adopt(std::move(self));
+				} else {
+					self.detach();
+				}
+			}
+			for (detail::WorkerThread& previous : retired) {
+				if (!previous.joinable()) {
+					continue;
+				}
+				if (orphan_pool) {
+					orphan_pool->adopt(std::move(previous));
+				} else {
+					previous.detach();
+				}
+			}
+			if (joiner) {
+				if (orphan_pool) {
+					orphan_pool->adopt_joiner(std::move(joiner));
+				} else {
+					detail::WorkerThread joiner_thread = joiner->request_stop_and_take_thread();
+					if (joiner_thread.joinable()) {
+						joiner_thread.detach();
+					}
+				}
 			}
 			return;
 		}
 		const std::lock_guard lifecycle_lock(lifecycle);
-		stop(true); // in case a connect() started a session before we got the lock
-		reap();
-		detail::Orphans::instance().reap();
+		// Join only this client. An unrelated orphan may be waiting for this caller.
+		reap(true);
 	}
 
 	void run() {
@@ -646,6 +1033,17 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		timer.sul = lws_sorted_usec_list_t{};
 		wsi = nullptr;
 		open = false;
+		std::uint64_t ended = 0;
+		{
+			const std::lock_guard lock(mutex);
+			ended = std::exchange(deferred_end, 0);
+		}
+		if (ended != 0) {
+			report_ended(ended);
+		}
+#if KALSHI_LWS_TLS_IS_OPENSSL
+		OPENSSL_thread_stop();
+#endif
 	}
 
 	// ----- connection attempts (service thread, or before it starts) ---------
@@ -708,6 +1106,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					return;
 				}
 				state = WsState::Disconnected;
+				if (live_session == sessions) {
+					session_end_watermark = registry.watermark();
+				}
 			}
 			changed.notify_all();
 			report(WsState::Disconnected);
@@ -801,7 +1202,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					deliver(WsError{0, "WebSocket message exceeds max_message_bytes"});
 					return -1;
 				}
-				rx.append(static_cast<const char*>(in), len);
+				if (in != nullptr && len > 0) {
+					rx.append(static_cast<const char*>(in), len);
+				}
 				if (lws_is_final_fragment(connection) != 0 &&
 					lws_remaining_packet_payload(connection) == 0) {
 					on_frame(connection);
@@ -926,6 +1329,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			}
 			next = reconnect ? WsState::Reconnecting : WsState::Disconnected;
 			state = next;
+			if (next == WsState::Disconnected && live_session == sessions) {
+				session_end_watermark = registry.watermark();
+			}
 		}
 		changed.notify_all();
 		report(next);
@@ -1040,8 +1446,9 @@ WebSocketClient::WebSocketClient(Signer signer, WsConfig config)
 	: impl_(std::make_shared<Impl>(std::move(signer), std::move(config))) {}
 
 WebSocketClient::~WebSocketClient() {
-	if (impl_) {
-		impl_->destroy();
+	const std::shared_ptr<Impl> impl = impl_;
+	if (impl) {
+		impl->destroy();
 	}
 }
 
@@ -1049,30 +1456,37 @@ WebSocketClient::WebSocketClient(WebSocketClient&& other) noexcept = default;
 
 WebSocketClient& WebSocketClient::operator=(WebSocketClient&& other) noexcept {
 	if (this != &other) {
-		if (impl_) {
-			impl_->destroy();
+		// A released callback can own the last reference to other or reenter
+		// disconnect(). Take the replacement first and install it last.
+		std::shared_ptr<Impl> incoming = std::move(other.impl_);
+		const std::shared_ptr<Impl> old = impl_;
+		if (old) {
+			old->destroy();
 		}
-		impl_ = std::move(other.impl_);
+		impl_ = std::move(incoming);
 	}
 	return *this;
 }
 
 Result<void> WebSocketClient::connect() {
-	return impl_ ? impl_->connect() : std::unexpected(moved_from());
+	const std::shared_ptr<Impl> impl = impl_;
+	return impl ? impl->connect() : std::unexpected(moved_from());
 }
 
 void WebSocketClient::disconnect() {
-	if (impl_) {
-		impl_->disconnect();
+	const std::shared_ptr<Impl> impl = impl_;
+	if (impl) {
+		impl->disconnect();
 	}
 }
 
 WsState WebSocketClient::state() const noexcept {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return WsState::Disconnected;
 	}
-	const std::lock_guard lock(impl_->mutex);
-	return impl_->state;
+	const std::lock_guard lock(impl->mutex);
+	return impl->state;
 }
 
 bool WebSocketClient::is_connected() const noexcept {
@@ -1081,38 +1495,41 @@ bool WebSocketClient::is_connected() const noexcept {
 
 Result<ws::Subscription> WebSocketClient::subscribe(ws::Channel channel,
 													ws::SubscribeParams params) {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return std::unexpected(moved_from());
 	}
 	std::vector<std::string> frames;
-	const std::lock_guard lock(impl_->mutex);
-	Result<ws::Subscription> subscription = impl_->registry.subscribe(
-		channel, std::move(params), impl_->state == WsState::Connected, frames);
-	impl_->queue(frames);
+	const std::lock_guard lock(impl->mutex);
+	Result<ws::Subscription> subscription = impl->registry.subscribe(
+		channel, std::move(params), impl->state == WsState::Connected, frames);
+	impl->queue(frames);
 	return subscription;
 }
 
 Result<void> WebSocketClient::unsubscribe(ws::Subscription subscription) {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return std::unexpected(moved_from());
 	}
 	std::vector<std::string> frames;
-	const std::lock_guard lock(impl_->mutex);
-	Result<void> result = impl_->registry.unsubscribe(subscription, frames);
-	impl_->queue(frames);
+	const std::lock_guard lock(impl->mutex);
+	Result<void> result = impl->registry.unsubscribe(subscription, frames);
+	impl->queue(frames);
 	return result;
 }
 
 Result<void> WebSocketClient::update_subscription(ws::Subscription subscription,
 												  const ws::UpdateSubscriptionParams& params) {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return std::unexpected(moved_from());
 	}
 	std::vector<std::string> frames;
-	const std::lock_guard lock(impl_->mutex);
+	const std::lock_guard lock(impl->mutex);
 	Result<void> result =
-		impl_->registry.update(subscription, params, impl_->state == WsState::Connected, frames);
-	impl_->queue(frames);
+		impl->registry.update(subscription, params, impl->state == WsState::Connected, frames);
+	impl->queue(frames);
 	return result;
 }
 
@@ -1135,42 +1552,47 @@ Result<void> WebSocketClient::request_snapshot(ws::Subscription subscription,
 }
 
 Result<std::int64_t> WebSocketClient::list_subscriptions() {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return std::unexpected(moved_from());
 	}
 	std::vector<std::string> frames;
-	const std::lock_guard lock(impl_->mutex);
-	if (impl_->state != WsState::Connected) {
+	const std::lock_guard lock(impl->mutex);
+	if (impl->state != WsState::Connected) {
 		return std::unexpected(Error::network("Not connected"));
 	}
-	const std::int64_t id = impl_->registry.list_subscriptions(frames);
-	impl_->queue(frames);
+	const std::int64_t id = impl->registry.list_subscriptions(frames);
+	impl->queue(frames);
 	return id;
 }
 
 std::vector<ws::Subscription> WebSocketClient::subscriptions() const {
-	if (!impl_) {
+	const std::shared_ptr<Impl> impl = impl_;
+	if (!impl) {
 		return {};
 	}
-	const std::lock_guard lock(impl_->mutex);
-	return impl_->registry.subscriptions();
+	const std::lock_guard lock(impl->mutex);
+	return impl->registry.subscriptions();
 }
 
 void WebSocketClient::on_message(std::function<void(const WsMessage&)> callback) {
-	if (impl_) {
-		impl_->message_callback.set(std::move(callback));
+	const std::shared_ptr<Impl> impl = impl_;
+	if (impl) {
+		impl->message_callback.set(std::move(callback));
 	}
 }
 
 void WebSocketClient::on_error(std::function<void(const WsError&)> callback) {
-	if (impl_) {
-		impl_->error_callback.set(std::move(callback));
+	const std::shared_ptr<Impl> impl = impl_;
+	if (impl) {
+		impl->error_callback.set(std::move(callback));
 	}
 }
 
 void WebSocketClient::on_state_change(std::function<void(WsState)> callback) {
-	if (impl_) {
-		impl_->state_callback.set(std::move(callback));
+	const std::shared_ptr<Impl> impl = impl_;
+	if (impl) {
+		impl->state_callback.set(std::move(callback));
 	}
 }
 

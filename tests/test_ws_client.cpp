@@ -22,6 +22,7 @@
 #include <thread>
 #include <vector>
 
+#include "orphans.hpp"
 #include "support/loopback_server.hpp"
 #include "support/ws_frames.hpp"
 #include "support/ws_recorder.hpp"
@@ -704,14 +705,22 @@ TEST_F(WsClient, DestroyingTheClientInsideItsCallbackIsSafe) {
 }
 
 TEST_F(WsClient, DisconnectInsideACallbackThenReconnect) {
-	std::promise<void> disconnected;
-	std::future<void> disconnected_future = disconnected.get_future();
+	std::atomic<bool> disconnect_returned{false};
+	std::promise<bool> disconnected;
+	std::future<bool> disconnected_future = disconnected.get_future();
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), local(server));
 	ASSERT_TRUE(ws.connect().has_value());
+	ws.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			ws.disconnect(); // Repeating the old disconnect must preserve the new subscription.
+			disconnected.set_value(disconnect_returned.load());
+		}
+	});
 	ws.on_message([&](const kalshi::WsMessage&) {
 		ws.disconnect();
 		EXPECT_FALSE(ws.connect().has_value()); // not from the network thread
-		disconnected.set_value();
+		EXPECT_TRUE(ws.subscribe(kalshi::ws::Channel::Trade).has_value());
+		disconnect_returned = true;
 	});
 	const kalshi::Result<kalshi::ws::Subscription> trades =
 		ws.subscribe(kalshi::ws::Channel::Trade);
@@ -720,10 +729,12 @@ TEST_F(WsClient, DisconnectInsideACallbackThenReconnect) {
 	ASSERT_TRUE(command.has_value());
 	server.send(subscribed(id_of(*command), "trade", 5));
 	ASSERT_EQ(disconnected_future.wait_for(5s), std::future_status::ready);
+	EXPECT_TRUE(disconnected_future.get());
 
 	ws.on_message(nullptr);
 	EXPECT_TRUE(ws.connect().has_value());
 	EXPECT_TRUE(server.wait_for_connections(2));
+	EXPECT_TRUE(server.next_command().has_value());
 }
 
 TEST_F(WsClient, ThrowingUserCallbacksAreContainedWithoutInterruptingTheSession) {
@@ -1087,4 +1098,1163 @@ TEST_F(WsClient, MaxMessageBytesBoundsReassembledMessages) {
 		EXPECT_TRUE(has(error->message, "max_message_bytes")) << error->message;
 		EXPECT_TRUE(recorder.reached(kalshi::WsState::Disconnected));
 	}
+}
+
+TEST_F(WsClient, ExtremeConnectTimeoutDoesNotOverflowOrHang) {
+	kalshi::WsConfig config = local(server);
+	config.connect_timeout = std::chrono::milliseconds::max();
+	config.auto_reconnect = false;
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+
+	const kalshi::Result<void> connected = ws.connect();
+	ASSERT_TRUE(connected.has_value()) << connected.error().message;
+	EXPECT_TRUE(ws.is_connected());
+	ws.disconnect();
+
+	server.reject(true);
+	const kalshi::Result<void> refused = ws.connect();
+	ASSERT_FALSE(refused.has_value());
+	EXPECT_EQ(refused.error().code, kalshi::ErrorCode::NetworkError);
+	EXPECT_FALSE(ws.is_connected());
+}
+
+// Destroying a WebSocketClient from its Connected callback while connect() is
+// still returning must keep Impl alive until connect() finishes.
+TEST_F(WsClient, DestroyingClientInConnectedCallbackDuringConnectIsSafe) {
+	for (int attempt = 0; attempt < 5; ++attempt) {
+		SCOPED_TRACE(attempt);
+		std::shared_ptr<std::unique_ptr<kalshi::WebSocketClient>> holder =
+			std::make_shared<std::unique_ptr<kalshi::WebSocketClient>>();
+		std::shared_ptr<std::promise<void>> destroyed = std::make_shared<std::promise<void>>();
+		std::future<void> destroyed_future = destroyed->get_future();
+		kalshi::WsConfig config = local(server);
+		config.auto_reconnect = false;
+		*holder = std::make_unique<kalshi::WebSocketClient>(kalshi::test::make_signer(), config);
+		kalshi::WebSocketClient* raw = holder->get();
+		raw->on_state_change([weak = std::weak_ptr{holder}, destroyed](kalshi::WsState state) {
+			if (state == kalshi::WsState::Connected) {
+				if (const std::shared_ptr owner = weak.lock()) {
+					owner->reset();
+					destroyed->set_value();
+				}
+			}
+		});
+		const kalshi::Result<void> result = raw->connect();
+		ASSERT_EQ(destroyed_future.wait_for(5s), std::future_status::ready);
+		(void)result;
+	}
+}
+
+TEST_F(WsClient, DestructionDuringReconnectPreventsAReplacementWorker) {
+	std::promise<void> reconnecting;
+	std::future<void> ready = reconnecting.get_future();
+	std::atomic<bool> replacing{false};
+	std::unique_ptr<kalshi::WebSocketClient> client =
+		std::make_unique<kalshi::WebSocketClient>(kalshi::test::make_signer(), local(server));
+	kalshi::WebSocketClient* raw = client.get();
+	raw->on_state_change([&](kalshi::WsState state) {
+		if (state != kalshi::WsState::Reconnecting) {
+			return;
+		}
+		reconnecting.set_value();
+		// The second connect() stops this session before joining this callback.
+		const std::chrono::steady_clock::time_point deadline =
+			std::chrono::steady_clock::now() + 5s;
+		while (!replacing || raw->state() != kalshi::WsState::Disconnected) {
+			if (std::chrono::steady_clock::now() >= deadline) {
+				FAIL() << "connect() did not stop the previous session";
+			}
+			std::this_thread::yield();
+		}
+		client.reset();
+	});
+	ASSERT_TRUE(raw->connect());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	server.drop();
+	ASSERT_EQ(ready.wait_for(5s), std::future_status::ready);
+	replacing = true;
+	EXPECT_FALSE(raw->connect());
+	EXPECT_EQ(client, nullptr);
+	EXPECT_EQ(server.connections(), 1);
+}
+
+// Two clients simultaneously disconnecting each other from their own network
+// threads must not deadlock joining each other's service threads.
+TEST_F(WsClient, ReciprocalNetworkThreadDisconnectsDoNotDeadlock) {
+	WsTestServer other_server;
+	ASSERT_TRUE(other_server.running());
+	std::mutex rendezvous_mutex;
+	std::condition_variable rendezvous_cv;
+	int arrived = 0;
+	const auto wait_both = [&] {
+		std::unique_lock lock(rendezvous_mutex);
+		++arrived;
+		rendezvous_cv.notify_all();
+		return rendezvous_cv.wait_for(lock, 5s, [&] { return arrived == 2; });
+	};
+	std::promise<void> a_done;
+	std::promise<void> b_done;
+	std::future<void> a_done_future = a_done.get_future();
+	std::future<void> b_done_future = b_done.get_future();
+	std::atomic<bool> a_once{false};
+	std::atomic<bool> b_once{false};
+	std::thread::id a_thread;
+	std::thread::id b_thread;
+	std::promise<std::thread::id> a_ended;
+	std::promise<std::thread::id> b_ended;
+	std::future<std::thread::id> a_end = a_ended.get_future();
+	std::future<std::thread::id> b_end = b_ended.get_future();
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(server));
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), local(other_server));
+	a.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			a_ended.set_value(std::this_thread::get_id());
+		}
+	});
+	b.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			b_ended.set_value(std::this_thread::get_id());
+		}
+	});
+	a.on_error([&](const kalshi::WsError&) {
+		if (a_once.exchange(true)) {
+			return;
+		}
+		a_thread = std::this_thread::get_id();
+		if (wait_both()) {
+			b.disconnect();
+		}
+		a_done.set_value();
+	});
+	b.on_error([&](const kalshi::WsError&) {
+		if (b_once.exchange(true)) {
+			return;
+		}
+		b_thread = std::this_thread::get_id();
+		if (wait_both()) {
+			a.disconnect();
+		}
+		b_done.set_value();
+	});
+	ASSERT_TRUE(a.connect().has_value());
+	ASSERT_TRUE(b.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	ASSERT_TRUE(other_server.wait_for_connections(1));
+
+	server.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"hold-a"}})");
+	other_server.send(R"({"type":"error","id":2,"msg":{"code":1,"msg":"hold-b"}})");
+
+	if (a_done_future.wait_for(5s) != std::future_status::ready ||
+		b_done_future.wait_for(5s) != std::future_status::ready) {
+		ADD_FAILURE() << "Reciprocal network-thread disconnect() deadlocked";
+		std::_Exit(1); // the deadlocked threads would hang the test binary
+	}
+	EXPECT_EQ(a.state(), kalshi::WsState::Disconnected);
+	EXPECT_EQ(b.state(), kalshi::WsState::Disconnected);
+	ASSERT_EQ(a_end.wait_for(5s), std::future_status::ready);
+	ASSERT_EQ(b_end.wait_for(5s), std::future_status::ready);
+	EXPECT_EQ(a_end.get(), a_thread);
+	EXPECT_EQ(b_end.get(), b_thread);
+}
+
+TEST_F(WsClient, RepeatedDisconnectFromNonReconnectingDisconnectedCallbackPreservesReplacement) {
+	kalshi::WsConfig config = local(server);
+	config.auto_reconnect = false;
+	std::promise<void> entered;
+	std::future<void> entered_future = entered.get_future();
+	std::promise<void> go;
+	std::shared_future<void> go_future = go.get_future().share();
+	std::atomic<bool> once{false};
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+	ws.on_state_change([&](kalshi::WsState state) {
+		if (state != kalshi::WsState::Disconnected || once.exchange(true)) {
+			return;
+		}
+		entered.set_value();
+		if (go_future.wait_for(5s) == std::future_status::ready) {
+			ws.disconnect();
+		}
+	});
+	ASSERT_TRUE(ws.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	server.drop();
+	ASSERT_EQ(entered_future.wait_for(5s), std::future_status::ready);
+	ASSERT_TRUE(ws.subscribe(kalshi::ws::Channel::Trade).has_value());
+
+	std::future<kalshi::Result<void>> reconnecting =
+		std::async(std::launch::async, [&] { return ws.connect(); });
+	std::this_thread::sleep_for(50ms);
+	go.set_value();
+
+	const kalshi::Result<void> result = reconnecting.get();
+	ASSERT_TRUE(result.has_value()) << result.error().message;
+	EXPECT_TRUE(ws.is_connected());
+	EXPECT_EQ(ws.subscriptions().size(), 1U);
+	const std::optional<std::string> command = server.next_command();
+	ASSERT_TRUE(command.has_value());
+	EXPECT_TRUE(has(*command, R"("cmd":"subscribe")")) << *command;
+	ws.disconnect();
+}
+
+TEST_F(WsClient, NetworkCallbackConnectRejectsActiveWorkerAndRetriesExitedWorker) {
+	WsTestServer other_server;
+	ASSERT_TRUE(other_server.running());
+	kalshi::WsConfig b_config = local(server);
+	b_config.auto_reconnect = false;
+
+	// Case 1: while B's worker is still active in a Disconnected callback, A's callback is
+	// rejected.
+	std::promise<void> b_in_cb;
+	std::future<void> b_in_cb_future = b_in_cb.get_future();
+	std::promise<void> b_release;
+	std::shared_future<void> b_release_future = b_release.get_future().share();
+	std::atomic<bool> b_once{false};
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), b_config);
+	b.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected && !b_once.exchange(true)) {
+			b_in_cb.set_value();
+			(void)b_release_future.wait_for(5s);
+		}
+	});
+	ASSERT_TRUE(b.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	server.drop();
+	ASSERT_EQ(b_in_cb_future.wait_for(5s), std::future_status::ready);
+
+	std::mutex res_mutex;
+	std::condition_variable res_cv;
+	std::vector<kalshi::Result<void>> results;
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(other_server));
+	a.on_error([&](const kalshi::WsError&) {
+		kalshi::Result<void> res = b.connect();
+		const std::lock_guard lock(res_mutex);
+		results.push_back(std::move(res));
+		res_cv.notify_all();
+	});
+	ASSERT_TRUE(a.connect().has_value());
+	ASSERT_TRUE(other_server.wait_for_connections(1));
+	other_server.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"while-active"}})");
+	{
+		std::unique_lock lock(res_mutex);
+		ASSERT_TRUE(res_cv.wait_for(lock, 5s, [&] { return results.size() == 1U; }));
+		ASSERT_FALSE(results[0].has_value());
+		EXPECT_TRUE(has(results[0].error().message, "worker is still active"))
+			<< results[0].error().message;
+	}
+
+	// Case 2: once B's worker finishes run(), A's callback can retry B.connect() cleanly.
+	b_release.set_value();
+	const std::chrono::steady_clock::time_point retry_deadline =
+		std::chrono::steady_clock::now() + 5s;
+	bool connected = false;
+	for (std::size_t attempt = 2; !connected && std::chrono::steady_clock::now() < retry_deadline;
+		 ++attempt) {
+		other_server.send(R"({"type":"error","id":)" + std::to_string(attempt) +
+						  R"(,"msg":{"code":1,"msg":"after-exit"}})");
+		std::unique_lock lock(res_mutex);
+		ASSERT_TRUE(res_cv.wait_for(lock, 5s, [&] { return results.size() == attempt; }));
+		if (results.back().has_value()) {
+			connected = true;
+		} else {
+			EXPECT_TRUE(has(results.back().error().message, "worker is still active"))
+				<< results.back().error().message;
+			lock.unlock();
+			std::this_thread::sleep_for(10ms);
+		}
+	}
+	ASSERT_TRUE(connected);
+	EXPECT_TRUE(b.is_connected());
+	a.disconnect();
+	b.disconnect();
+}
+
+TEST_F(WsClient, DisconnectInsideUnsolicitedDisconnectedCallbackClearsSubscriptions) {
+	kalshi::WsConfig config = local(server);
+	config.auto_reconnect = false;
+	std::promise<void> disconnected;
+	std::future<void> disconnected_future = disconnected.get_future();
+	std::atomic<bool> once{false};
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+	ws.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected && !once.exchange(true)) {
+			ws.disconnect();
+			disconnected.set_value();
+		}
+	});
+	ASSERT_TRUE(ws.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	ASSERT_TRUE(ws.subscribe(kalshi::ws::Channel::Ticker, {.market_ticker = "KXA"}).has_value());
+	ASSERT_TRUE(server.next_command().has_value());
+
+	server.drop();
+	ASSERT_EQ(disconnected_future.wait_for(5s), std::future_status::ready);
+	EXPECT_TRUE(ws.subscriptions().empty());
+
+	ASSERT_TRUE(ws.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(2));
+	expect_no_command(ws, server);
+	ws.disconnect();
+}
+
+#ifndef _WIN32
+// Windows runs dynamic thread_local destructors under LdrpLoaderLock, which
+// blocks a replacement worker thread from starting while ~TlsGuard() waits.
+TEST_F(WsClient, OldWorkerThreadLocalDestructorDisconnectPreservesCallbackReplacement) {
+	struct TlsState {
+		kalshi::WebSocketClient* client{nullptr};
+		std::atomic<bool> canceled{false};
+		std::atomic<bool> signaled{false};
+		std::atomic<bool> disconnected{false};
+		std::promise<void> replacement_ready;
+		std::shared_future<void> replacement_future{replacement_ready.get_future().share()};
+		std::promise<void> dtor_done;
+	};
+	struct TlsGuard {
+		std::shared_ptr<TlsState> state;
+		~TlsGuard() {
+			if (state) {
+				if (state->replacement_future.wait_for(5s) == std::future_status::ready &&
+					!state->canceled.load(std::memory_order_acquire)) {
+					state->client->disconnect();
+					state->disconnected.store(true, std::memory_order_release);
+				}
+				state->dtor_done.set_value();
+			}
+		}
+		static void install(std::shared_ptr<TlsState> s) {
+			thread_local TlsGuard guard;
+			guard.state = std::move(s);
+		}
+	};
+
+	WsTestServer other_server;
+	ASSERT_TRUE(other_server.running());
+	kalshi::WsConfig b_config = local(server);
+	b_config.auto_reconnect = false;
+	const std::shared_ptr<TlsState> state = std::make_shared<TlsState>();
+	std::future<void> dtor_future = state->dtor_done.get_future();
+
+	std::promise<void> b_disconnected;
+	std::future<void> b_disconnected_future = b_disconnected.get_future();
+	std::atomic<bool> b_once{false};
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), b_config);
+	struct Cleanup {
+		std::shared_ptr<TlsState> state;
+		std::future<void>* dtor_future;
+		bool installed{false};
+		~Cleanup() {
+			state->canceled.store(true, std::memory_order_release);
+			if (!state->signaled.exchange(true)) {
+				state->replacement_ready.set_value();
+			}
+			if (installed) {
+				(void)dtor_future->wait_for(5s);
+			}
+		}
+	} cleanup{state, &dtor_future};
+	state->client = &b;
+	b.on_state_change([&](kalshi::WsState st) {
+		if (st == kalshi::WsState::Disconnected && !b_once.exchange(true)) {
+			TlsGuard::install(state);
+			b_disconnected.set_value();
+		}
+	});
+	ASSERT_TRUE(b.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	server.drop();
+	ASSERT_EQ(b_disconnected_future.wait_for(5s), std::future_status::ready);
+	cleanup.installed = true;
+
+	std::mutex res_mutex;
+	std::condition_variable res_cv;
+	std::vector<kalshi::Result<void>> results;
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(other_server));
+	a.on_error([&](const kalshi::WsError&) {
+		kalshi::Result<void> res = b.connect();
+		const std::lock_guard lock(res_mutex);
+		results.push_back(std::move(res));
+		res_cv.notify_all();
+	});
+	ASSERT_TRUE(a.connect().has_value());
+	ASSERT_TRUE(other_server.wait_for_connections(1));
+
+	const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 5s;
+	bool replaced = false;
+	for (std::size_t attempt = 1; !replaced && std::chrono::steady_clock::now() < deadline;
+		 ++attempt) {
+		other_server.send(R"({"type":"error","id":)" + std::to_string(attempt) +
+						  R"(,"msg":{"code":1,"msg":"replace"}})");
+		std::unique_lock lock(res_mutex);
+		ASSERT_TRUE(res_cv.wait_for(lock, 5s, [&] { return results.size() == attempt; }));
+		if (results.back().has_value()) {
+			replaced = true;
+		} else {
+			lock.unlock();
+			std::this_thread::sleep_for(10ms);
+		}
+	}
+	ASSERT_TRUE(replaced);
+	ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Trade).has_value());
+	if (!state->signaled.exchange(true)) {
+		state->replacement_ready.set_value();
+	}
+	ASSERT_EQ(dtor_future.wait_for(5s), std::future_status::ready);
+	EXPECT_TRUE(state->disconnected.load(std::memory_order_acquire));
+	EXPECT_TRUE(b.is_connected());
+	EXPECT_EQ(b.subscriptions().size(), 1U);
+	a.disconnect();
+	b.disconnect();
+}
+#endif
+
+namespace {
+struct HookGuard {
+	explicit HookGuard(void (*hook)()) { kalshi::detail::set_before_worker_start_hook(hook); }
+	~HookGuard() { kalshi::detail::set_before_worker_start_hook(nullptr); }
+};
+
+struct PreWorkerGate {
+	inline static std::atomic<bool> armed{false};
+	inline static std::promise<void>* entered{nullptr};
+	inline static std::shared_future<void> release{};
+
+	static void pause() {
+		if (!armed.exchange(false)) {
+			return;
+		}
+		if (entered != nullptr) {
+			entered->set_value();
+		}
+		if (release.valid()) {
+			(void)release.wait_for(std::chrono::seconds{5});
+		}
+	}
+};
+
+struct ConnectStopGate {
+	inline static std::atomic<bool> armed{false};
+	inline static WsTestServer* server{nullptr};
+	inline static std::future<void>* connected{nullptr};
+	inline static std::atomic<bool> hook_saw_connected{false};
+
+	static void pause() {
+		if (!armed.exchange(false, std::memory_order_acq_rel)) {
+			return;
+		}
+		if (server != nullptr) {
+			server->hold_handshakes(false);
+		}
+		if (connected != nullptr && connected->wait_for(3s) == std::future_status::ready) {
+			hook_saw_connected.store(true, std::memory_order_release);
+		}
+	}
+};
+
+struct StopHookGuard {
+	explicit StopHookGuard(void (*hook)()) { kalshi::detail::set_before_connect_stop_hook(hook); }
+	~StopHookGuard() {
+		ConnectStopGate::armed.store(false, std::memory_order_release);
+		ConnectStopGate::server = nullptr;
+		ConnectStopGate::connected = nullptr;
+		kalshi::detail::set_before_connect_stop_hook(nullptr);
+	}
+};
+} // namespace
+
+TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconnectedAndIsolates) {
+	// Subcase 1: workerless cancellation delivers Disconnected once and B repeating disconnect
+	// preserves a concurrent replacement B.connect() and its subscriptions.
+	{
+		WsTestServer sa;
+		WsTestServer sb;
+		WsTestServer sc;
+		ASSERT_TRUE(sa.running());
+		ASSERT_TRUE(sb.running());
+		ASSERT_TRUE(sc.running());
+
+		std::promise<void> hook_hit;
+		std::future<void> hook_hit_future = hook_hit.get_future();
+		std::promise<void> hook_release;
+		PreWorkerGate::entered = &hook_hit;
+		PreWorkerGate::release = hook_release.get_future().share();
+		const HookGuard guard(&PreWorkerGate::pause);
+
+		std::promise<bool> connect_finished;
+		std::future<bool> connect_future = connect_finished.get_future();
+		std::promise<void> b_in_disconnected;
+		std::future<void> b_in_disconnected_future = b_in_disconnected.get_future();
+		std::promise<void> b_release_disconnected;
+		std::shared_future<void> b_release_disconnected_future =
+			b_release_disconnected.get_future().share();
+		std::atomic<bool> hook_released{false};
+		std::atomic<bool> b_released{false};
+		std::atomic<int> disconnects{0};
+		std::atomic<bool> a_once{false};
+		std::atomic<bool> c_once{false};
+		kalshi::WebSocketClient b(kalshi::test::make_signer(), local(sb));
+		kalshi::WebSocketClient a(kalshi::test::make_signer(), local(sa));
+		kalshi::WebSocketClient c(kalshi::test::make_signer(), local(sc));
+		struct CleanupGuard {
+			std::promise<void>* hook_release;
+			std::atomic<bool>* hook_released;
+			std::promise<void>* b_release;
+			std::atomic<bool>* b_released;
+			kalshi::WebSocketClient* c;
+			kalshi::WebSocketClient* a;
+			kalshi::WebSocketClient* b;
+			~CleanupGuard() {
+				if (!hook_released->exchange(true)) {
+					hook_release->set_value();
+				}
+				if (!b_released->exchange(true)) {
+					b_release->set_value();
+				}
+				c->disconnect();
+				a->disconnect();
+				b->disconnect();
+			}
+		} cleanup{&hook_release, &hook_released, &b_release_disconnected, &b_released, &c, &a, &b};
+		b.on_state_change([&](kalshi::WsState state) {
+			if (state == kalshi::WsState::Disconnected && disconnects.fetch_add(1) == 0) {
+				b_in_disconnected.set_value();
+				(void)b_release_disconnected_future.wait_for(5s);
+				b.disconnect(); // Must not cancel replacement B.connect() or erase subscriptions.
+			}
+		});
+		a.on_error([&](const kalshi::WsError&) {
+			if (!a_once.exchange(true)) {
+				connect_finished.set_value(b.connect().has_value());
+			}
+		});
+		c.on_error([&](const kalshi::WsError&) {
+			if (!c_once.exchange(true)) {
+				b.disconnect();
+				if (!hook_released.exchange(true)) {
+					hook_release.set_value();
+				}
+			}
+		});
+		ASSERT_TRUE(a.connect().has_value());
+		ASSERT_TRUE(c.connect().has_value());
+		ASSERT_TRUE(sa.wait_for_connections(1));
+		ASSERT_TRUE(sc.wait_for_connections(1));
+
+		PreWorkerGate::armed.store(true);
+		sa.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"start"}})");
+		ASSERT_EQ(hook_hit_future.wait_for(5s), std::future_status::ready);
+		sc.send(R"({"type":"error","id":2,"msg":{"code":1,"msg":"cancel"}})");
+		ASSERT_EQ(b_in_disconnected_future.wait_for(5s), std::future_status::ready);
+		ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Trade).has_value());
+
+		std::future<kalshi::Result<void>> replacement =
+			std::async(std::launch::async, [&] { return b.connect(); });
+		std::this_thread::sleep_for(50ms);
+		if (!b_released.exchange(true)) {
+			b_release_disconnected.set_value();
+		}
+
+		ASSERT_EQ(connect_future.wait_for(5s), std::future_status::ready);
+		EXPECT_FALSE(connect_future.get());
+		const kalshi::Result<void> replacement_res = replacement.get();
+		ASSERT_TRUE(replacement_res.has_value()) << replacement_res.error().message;
+		EXPECT_EQ(disconnects.load(), 1);
+		EXPECT_EQ(b.subscriptions().size(), 1U);
+		a.disconnect();
+		b.disconnect();
+		c.disconnect();
+	}
+
+	// Subcase 2: nested Disconnected stack (A reports Disconnected -> calls B.connect(), cancelled
+	// before B's worker starts -> B's Disconnected calls A.disconnect()) preserves A's replacement.
+	{
+		WsTestServer sa;
+		WsTestServer sb;
+		WsTestServer sc;
+		ASSERT_TRUE(sa.running());
+		ASSERT_TRUE(sb.running());
+		ASSERT_TRUE(sc.running());
+		kalshi::WsConfig a_cfg = local(sa);
+		a_cfg.auto_reconnect = false;
+
+		std::promise<void> hook_hit;
+		std::future<void> hook_hit_future = hook_hit.get_future();
+		std::promise<void> hook_release;
+		PreWorkerGate::entered = &hook_hit;
+		PreWorkerGate::release = hook_release.get_future().share();
+		const HookGuard guard(&PreWorkerGate::pause);
+
+		std::promise<void> a_entered;
+		std::future<void> a_entered_future = a_entered.get_future();
+		std::promise<void> a_go;
+		std::shared_future<void> a_go_future = a_go.get_future().share();
+		std::atomic<bool> hook_released{false};
+		std::atomic<bool> a_go_sent{false};
+		std::atomic<bool> a_once{false};
+		std::atomic<bool> b_once{false};
+		std::atomic<bool> c_once{false};
+		kalshi::WebSocketClient b(kalshi::test::make_signer(), local(sb));
+		kalshi::WebSocketClient a(kalshi::test::make_signer(), a_cfg);
+		kalshi::WebSocketClient c(kalshi::test::make_signer(), local(sc));
+		struct CleanupGuard {
+			std::promise<void>* hook_release;
+			std::atomic<bool>* hook_released;
+			std::promise<void>* a_go;
+			std::atomic<bool>* a_go_sent;
+			kalshi::WebSocketClient* c;
+			kalshi::WebSocketClient* a;
+			kalshi::WebSocketClient* b;
+			~CleanupGuard() {
+				if (!hook_released->exchange(true)) {
+					hook_release->set_value();
+				}
+				if (!a_go_sent->exchange(true)) {
+					a_go->set_value();
+				}
+				c->disconnect();
+				a->disconnect();
+				b->disconnect();
+			}
+		} cleanup{&hook_release, &hook_released, &a_go, &a_go_sent, &c, &a, &b};
+		b.on_state_change([&](kalshi::WsState state) {
+			if (state == kalshi::WsState::Disconnected && !b_once.exchange(true)) {
+				a.disconnect(); // Nested inside A's Disconnected report: must be ignored for A.
+			}
+		});
+		a.on_state_change([&](kalshi::WsState state) {
+			if (state == kalshi::WsState::Disconnected && !a_once.exchange(true)) {
+				a_entered.set_value();
+				(void)a_go_future.wait_for(5s);
+				EXPECT_FALSE(b.connect().has_value());
+			}
+		});
+		c.on_error([&](const kalshi::WsError&) {
+			if (!c_once.exchange(true)) {
+				b.disconnect();
+				if (!hook_released.exchange(true)) {
+					hook_release.set_value();
+				}
+			}
+		});
+		ASSERT_TRUE(a.connect().has_value());
+		ASSERT_TRUE(c.connect().has_value());
+		ASSERT_TRUE(sa.wait_for_connections(1));
+		ASSERT_TRUE(sc.wait_for_connections(1));
+
+		sa.drop();
+		ASSERT_EQ(a_entered_future.wait_for(5s), std::future_status::ready);
+		ASSERT_TRUE(a.subscribe(kalshi::ws::Channel::Trade).has_value());
+		std::future<kalshi::Result<void>> a_replacement =
+			std::async(std::launch::async, [&] { return a.connect(); });
+		std::this_thread::sleep_for(50ms);
+		PreWorkerGate::armed.store(true);
+		if (!a_go_sent.exchange(true)) {
+			a_go.set_value();
+		}
+		ASSERT_EQ(hook_hit_future.wait_for(5s), std::future_status::ready);
+		sc.send(R"({"type":"error","id":3,"msg":{"code":1,"msg":"cancel-b"}})");
+
+		const kalshi::Result<void> a_res = a_replacement.get();
+		ASSERT_TRUE(a_res.has_value()) << a_res.error().message;
+		EXPECT_EQ(a.subscriptions().size(), 1U);
+		a.disconnect();
+		b.disconnect();
+		c.disconnect();
+	}
+}
+
+TEST_F(WsClient, NetworkCallbackConnectTimeoutAfterWorkerConnectedReportsDisconnected) {
+	WsTestServer sa;
+	WsTestServer sb;
+	ASSERT_TRUE(sa.running());
+	ASSERT_TRUE(sb.running());
+
+	sb.hold_handshakes(true);
+	struct HoldGuard {
+		WsTestServer* srv;
+		~HoldGuard() { srv->hold_handshakes(false); }
+	} hold_guard{&sb};
+
+	kalshi::WsConfig b_cfg = local(sb);
+	b_cfg.connect_timeout = 250ms;
+	b_cfg.auto_reconnect = false;
+
+	std::mutex states_mutex;
+	std::vector<kalshi::WsState> states;
+	std::promise<void> b_connected;
+	std::future<void> b_connected_future = b_connected.get_future();
+	std::promise<void> b_disconnected;
+	std::future<void> b_disconnected_future = b_disconnected.get_future();
+	std::atomic<bool> saw_connected{false};
+	std::atomic<bool> saw_disconnected{false};
+	std::promise<kalshi::Result<void>> connect_result;
+	std::future<kalshi::Result<void>> connect_result_future = connect_result.get_future();
+	std::atomic<bool> a_once{false};
+
+	ConnectStopGate::server = &sb;
+	ConnectStopGate::connected = &b_connected_future;
+	ConnectStopGate::hook_saw_connected.store(false, std::memory_order_release);
+	const StopHookGuard guard(&ConnectStopGate::pause);
+
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), b_cfg);
+	b.on_state_change([&](kalshi::WsState state) {
+		{
+			const std::lock_guard lock(states_mutex);
+			states.push_back(state);
+		}
+		if (state == kalshi::WsState::Connected && !saw_connected.exchange(true)) {
+			b_connected.set_value();
+		} else if (state == kalshi::WsState::Disconnected && !saw_disconnected.exchange(true)) {
+			b_disconnected.set_value();
+		}
+	});
+
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(sa));
+	a.on_error([&](const kalshi::WsError&) {
+		if (!a_once.exchange(true)) {
+			connect_result.set_value(b.connect());
+		}
+	});
+
+	ASSERT_TRUE(a.connect().has_value());
+	ASSERT_TRUE(sa.wait_for_connections(1));
+
+	ConnectStopGate::armed.store(true, std::memory_order_release);
+	sa.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"timeout-race"}})");
+
+	ASSERT_EQ(connect_result_future.wait_for(10s), std::future_status::ready);
+	const kalshi::Result<void> res = connect_result_future.get();
+	ASSERT_FALSE(res.has_value());
+	EXPECT_TRUE(has(res.error().message, "Timed out")) << res.error().message;
+	EXPECT_TRUE(ConnectStopGate::hook_saw_connected.load(std::memory_order_acquire));
+
+	ASSERT_EQ(b_disconnected_future.wait_for(5s), std::future_status::ready);
+	{
+		const std::lock_guard lock(states_mutex);
+		EXPECT_EQ(states, (std::vector<kalshi::WsState>{kalshi::WsState::Connected,
+														kalshi::WsState::Disconnected}));
+	}
+	EXPECT_EQ(b.state(), kalshi::WsState::Disconnected);
+
+	ASSERT_TRUE(b.connect().has_value());
+	EXPECT_TRUE(b.is_connected());
+
+	a.disconnect();
+	b.disconnect();
+}
+
+TEST_F(WsClient, DisconnectInsideGaveUpDisconnectedCallbackStopsTrailingError) {
+	struct WorkerExitGuard {
+		std::shared_ptr<std::promise<void>> done;
+		~WorkerExitGuard() {
+			if (done) {
+				done->set_value();
+			}
+		}
+		static void install(std::shared_ptr<std::promise<void>> signal) {
+			thread_local WorkerExitGuard guard;
+			guard.done = std::move(signal);
+		}
+	};
+
+	kalshi::WsConfig config = local(server);
+	config.max_reconnect_attempts = 1;
+	const std::shared_ptr<std::promise<void>> worker_done = std::make_shared<std::promise<void>>();
+	std::future<void> worker_done_future = worker_done->get_future();
+	std::atomic<bool> once{false};
+	std::atomic<bool> saw_gave_up{false};
+	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+	ws.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected && !once.exchange(true)) {
+			WorkerExitGuard::install(worker_done);
+			ws.disconnect();
+		}
+	});
+	ws.on_error([&](const kalshi::WsError& error) {
+		if (has(error.message, "Gave up")) {
+			saw_gave_up.store(true);
+		}
+	});
+	ASSERT_TRUE(ws.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	ASSERT_TRUE(ws.subscribe(kalshi::ws::Channel::Ticker, {.market_ticker = "KXA"}).has_value());
+	ASSERT_TRUE(server.next_command().has_value());
+
+	server.drop_on_connect(true);
+	server.drop();
+	// Wait for the worker thread itself to exit run() so any trailing error or
+	// stale subscription state would already be observable before external disconnect.
+	ASSERT_EQ(worker_done_future.wait_for(5s), std::future_status::ready);
+	EXPECT_TRUE(ws.subscriptions().empty());
+	EXPECT_FALSE(saw_gave_up.load());
+	ws.disconnect();
+}
+
+TEST_F(WsClient, OldWorkerThreadLocalDestructorRepeatDisconnectPreservesQueuedSubscriptions) {
+	struct TlsState {
+		kalshi::WebSocketClient* client{nullptr};
+		std::atomic<bool> canceled{false};
+		std::atomic<bool> signaled{false};
+		std::atomic<bool> disconnected{false};
+		std::promise<void> release;
+		std::shared_future<void> release_future{release.get_future().share()};
+		std::promise<void> dtor_done;
+	};
+	struct TlsGuard {
+		std::shared_ptr<TlsState> state;
+		~TlsGuard() {
+			if (state) {
+				if (state->release_future.wait_for(5s) == std::future_status::ready &&
+					!state->canceled.load(std::memory_order_acquire)) {
+					state->client->disconnect();
+					state->disconnected.store(true, std::memory_order_release);
+				}
+				state->dtor_done.set_value();
+			}
+		}
+		static void install(std::shared_ptr<TlsState> s) {
+			thread_local TlsGuard guard;
+			guard.state = std::move(s);
+		}
+	};
+
+	kalshi::WsConfig b_config = local(server);
+	b_config.auto_reconnect = false;
+	const std::shared_ptr<TlsState> state = std::make_shared<TlsState>();
+	std::future<void> dtor_future = state->dtor_done.get_future();
+
+	std::promise<void> b_disconnected;
+	std::future<void> b_disconnected_future = b_disconnected.get_future();
+	std::atomic<bool> b_once{false};
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), b_config);
+	struct Cleanup {
+		std::shared_ptr<TlsState> state;
+		std::future<void>* dtor_future;
+		bool installed{false};
+		~Cleanup() {
+			state->canceled.store(true, std::memory_order_release);
+			if (!state->signaled.exchange(true)) {
+				state->release.set_value();
+			}
+			if (installed) {
+				(void)dtor_future->wait_for(5s);
+			}
+		}
+	} cleanup{state, &dtor_future};
+	state->client = &b;
+	b.on_state_change([&](kalshi::WsState st) {
+		if (st == kalshi::WsState::Disconnected && !b_once.exchange(true)) {
+			TlsGuard::install(state);
+			b.disconnect();
+			b_disconnected.set_value();
+		}
+	});
+	ASSERT_TRUE(b.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+	ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Ticker, {.market_ticker = "OLD"}).has_value());
+	ASSERT_TRUE(server.next_command().has_value());
+	server.drop();
+	ASSERT_EQ(b_disconnected_future.wait_for(5s), std::future_status::ready);
+	cleanup.installed = true;
+	EXPECT_TRUE(b.subscriptions().empty());
+
+	// Queue a new subscription before the retiring worker's TLS destructor repeats disconnect().
+	ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Trade).has_value());
+	if (!state->signaled.exchange(true)) {
+		state->release.set_value();
+	}
+	ASSERT_EQ(dtor_future.wait_for(5s), std::future_status::ready);
+	EXPECT_TRUE(state->disconnected.load(std::memory_order_acquire));
+	EXPECT_EQ(b.subscriptions().size(), 1U);
+	b.disconnect();
+}
+
+TEST_F(WsClient, DisconnectInsideImmediateCloseDisconnectedCallbackClearsSubscriptions) {
+	kalshi::WsConfig config = local(server);
+	config.auto_reconnect = false;
+	for (int iter = 0; iter < 10; ++iter) {
+		std::promise<void> disconnected;
+		std::future<void> disconnected_future = disconnected.get_future();
+		std::atomic<bool> once{false};
+		kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+		ws.on_state_change([&](kalshi::WsState state) {
+			if (state == kalshi::WsState::Disconnected && !once.exchange(true)) {
+				ws.disconnect();
+				disconnected.set_value();
+			}
+		});
+		ASSERT_TRUE(
+			ws.subscribe(kalshi::ws::Channel::Ticker, {.market_ticker = "KXA"}).has_value());
+		server.drop_on_connect(true);
+		const kalshi::Result<void> first = ws.connect();
+		(void)first;
+		ASSERT_EQ(disconnected_future.wait_for(5s), std::future_status::ready) << "iter=" << iter;
+		EXPECT_TRUE(ws.subscriptions().empty()) << "iter=" << iter;
+
+		server.drop_on_connect(false);
+		ASSERT_TRUE(ws.connect().has_value()) << "iter=" << iter;
+		expect_no_command(ws, server);
+		ws.disconnect();
+	}
+}
+
+TEST_F(WsClient, RepeatedCallbackReplacementsKeepRetiredWorkersBounded) {
+	WsTestServer other_server;
+	ASSERT_TRUE(other_server.running());
+	std::mutex state_mutex;
+	std::condition_variable state_cv;
+	int b_disconnected = 0;
+	std::mutex res_mutex;
+	std::condition_variable res_cv;
+	std::vector<kalshi::Result<void>> results;
+
+	kalshi::WsConfig b_config = local(server);
+	b_config.auto_reconnect = false;
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), b_config);
+	b.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			const std::lock_guard lock(state_mutex);
+			++b_disconnected;
+			state_cv.notify_all();
+		}
+	});
+
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(other_server));
+	a.on_error([&](const kalshi::WsError&) {
+		kalshi::Result<void> res = b.connect();
+		const std::lock_guard lock(res_mutex);
+		results.push_back(std::move(res));
+		res_cv.notify_all();
+	});
+
+	ASSERT_TRUE(a.connect().has_value());
+	ASSERT_TRUE(other_server.wait_for_connections(1));
+	ASSERT_TRUE(b.connect().has_value());
+	ASSERT_TRUE(server.wait_for_connections(1));
+
+	std::size_t attempt = 0;
+	std::chrono::steady_clock::time_point settle_deadline{};
+	for (int iter = 1;
+		 iter <= 12 ||
+		 ((kalshi::detail::last_retired_worker_count.load(std::memory_order_acquire) > 2U ||
+		   kalshi::detail::last_retired_joiner_pending.load(std::memory_order_acquire) > 2U) &&
+		  std::chrono::steady_clock::now() < settle_deadline);
+		 ++iter) {
+		if (iter > 12) {
+			std::this_thread::sleep_for(20ms);
+		}
+		server.drop();
+		{
+			std::unique_lock lock(state_mutex);
+			ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return b_disconnected >= iter; }))
+				<< "iter=" << iter;
+		}
+		const std::chrono::steady_clock::time_point deadline =
+			std::chrono::steady_clock::now() + 5s;
+		bool replaced = false;
+		while (!replaced && std::chrono::steady_clock::now() < deadline) {
+			++attempt;
+			other_server.send(R"({"type":"error","id":)" + std::to_string(attempt) +
+							  R"(,"msg":{"code":1,"msg":"replace"}})");
+			std::unique_lock lock(res_mutex);
+			ASSERT_TRUE(res_cv.wait_for(lock, 5s, [&] { return results.size() == attempt; }))
+				<< "iter=" << iter;
+			if (results.back().has_value()) {
+				replaced = true;
+			} else {
+				EXPECT_NE(results.back().error().message.find("still active"), std::string::npos)
+					<< "iter=" << iter << " err=" << results.back().error().message;
+				lock.unlock();
+				std::this_thread::sleep_for(10ms);
+			}
+		}
+		ASSERT_TRUE(replaced) << "iter=" << iter;
+		EXPECT_TRUE(b.is_connected()) << "iter=" << iter;
+		ASSERT_TRUE(server.wait_for_connections(iter + 1)) << "iter=" << iter;
+		if (iter == 12) {
+			settle_deadline = std::chrono::steady_clock::now() + 5s;
+		}
+	}
+
+	ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Trade).has_value());
+	EXPECT_EQ(b.subscriptions().size(), 1U);
+	EXPECT_LE(kalshi::detail::last_retired_worker_count.load(std::memory_order_acquire), 2U);
+	EXPECT_LE(kalshi::detail::last_retired_joiner_pending.load(std::memory_order_acquire), 2U);
+	a.disconnect();
+	b.disconnect();
+}
+
+namespace {
+
+struct AfterWorkerDoneGate {
+	static inline std::mutex mutex;
+	static inline std::condition_variable cv;
+	static inline bool armed{false};
+	static inline bool released{false};
+	static inline std::size_t blocked{0};
+
+	static void arm() {
+		const std::lock_guard lock(mutex);
+		armed = true;
+		released = false;
+		blocked = 0;
+	}
+
+	static void release() {
+		{
+			const std::lock_guard lock(mutex);
+			armed = false;
+			released = true;
+		}
+		cv.notify_all();
+	}
+
+	static void hook() {
+		std::unique_lock lock(mutex);
+		if (!armed || released) {
+			return;
+		}
+		++blocked;
+		cv.notify_all();
+		cv.wait(lock, [] { return released; });
+	}
+
+	[[nodiscard]] static bool wait_for_blocked(std::size_t target,
+											   std::chrono::milliseconds timeout) {
+		std::unique_lock lock(mutex);
+		return cv.wait_for(lock, timeout, [target] { return blocked >= target; });
+	}
+};
+
+struct AfterWorkerDoneGateGuard {
+	~AfterWorkerDoneGateGuard() {
+		kalshi::detail::set_after_worker_done_hook(nullptr);
+		AfterWorkerDoneGate::release();
+	}
+};
+
+} // namespace
+
+TEST_F(WsClient, CallbackReplacementRejectsWhenRetiredWorkerCapacityExhausted) {
+	WsTestServer trigger_server;
+	ASSERT_TRUE(trigger_server.running());
+	WsTestServer target_server;
+	ASSERT_TRUE(target_server.running());
+	std::mutex state_mutex;
+	std::condition_variable state_cv;
+	std::vector<kalshi::Result<void>> results;
+	bool b_disconnected = false;
+
+	kalshi::WsConfig config_a = local(trigger_server);
+	config_a.auto_reconnect = true;
+	kalshi::WsConfig config_b = local(target_server);
+	config_b.auto_reconnect = false;
+	config_b.connect_timeout = 5s;
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), config_a);
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), config_b);
+	const AfterWorkerDoneGateGuard gate_guard;
+
+	b.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			const std::lock_guard lock(state_mutex);
+			b_disconnected = true;
+			state_cv.notify_all();
+		}
+	});
+	a.on_error([&](const kalshi::WsError&) {
+		kalshi::Result<void> res = b.connect();
+		const std::lock_guard lock(state_mutex);
+		results.push_back(std::move(res));
+		state_cv.notify_all();
+	});
+
+	ASSERT_TRUE(a.connect().has_value());
+	ASSERT_TRUE(trigger_server.wait_for_connections(1));
+	ASSERT_TRUE(b.connect().has_value());
+	ASSERT_TRUE(target_server.wait_for_connections(1));
+
+	AfterWorkerDoneGate::arm();
+	kalshi::detail::set_after_worker_done_hook(&AfterWorkerDoneGate::hook);
+
+	for (std::size_t iter = 1; iter <= kalshi::detail::kMaxRetiredWorkers; ++iter) {
+		{
+			const std::lock_guard lock(state_mutex);
+			b_disconnected = false;
+		}
+		target_server.drop();
+		{
+			std::unique_lock lock(state_mutex);
+			ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return b_disconnected; }))
+				<< "iter=" << iter;
+		}
+		ASSERT_TRUE(AfterWorkerDoneGate::wait_for_blocked(iter, 5000ms)) << "iter=" << iter;
+		trigger_server.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"replace"}})");
+		{
+			std::unique_lock lock(state_mutex);
+			ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return results.size() >= iter; }))
+				<< "iter=" << iter;
+			ASSERT_TRUE(results.back().has_value())
+				<< "iter=" << iter << " err=" << results.back().error().message;
+		}
+		EXPECT_TRUE(b.is_connected()) << "iter=" << iter;
+		ASSERT_TRUE(target_server.wait_for_connections(static_cast<int>(iter + 1)))
+			<< "iter=" << iter;
+		EXPECT_EQ(kalshi::detail::last_retired_worker_count.load(std::memory_order_acquire) +
+					  kalshi::detail::last_retired_joiner_pending.load(std::memory_order_acquire),
+				  iter);
+	}
+
+	const std::size_t overflow_iter = kalshi::detail::kMaxRetiredWorkers + 1;
+	{
+		const std::lock_guard lock(state_mutex);
+		b_disconnected = false;
+	}
+	target_server.drop();
+	{
+		std::unique_lock lock(state_mutex);
+		ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return b_disconnected; }));
+	}
+	ASSERT_TRUE(AfterWorkerDoneGate::wait_for_blocked(overflow_iter, 5000ms));
+	trigger_server.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"overflow"}})");
+	{
+		std::unique_lock lock(state_mutex);
+		ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return results.size() >= overflow_iter; }));
+		ASSERT_FALSE(results.back().has_value());
+		EXPECT_EQ(results.back().error().code, kalshi::ErrorCode::NetworkError);
+		EXPECT_EQ(results.back().error().message, "Too busy");
+	}
+	EXPECT_EQ(kalshi::detail::last_retired_worker_count.load(std::memory_order_acquire) +
+				  kalshi::detail::last_retired_joiner_pending.load(std::memory_order_acquire),
+			  kalshi::detail::kMaxRetiredWorkers);
+	EXPECT_EQ(b.state(), kalshi::WsState::Disconnected);
+
+	kalshi::detail::set_after_worker_done_hook(nullptr);
+	AfterWorkerDoneGate::release();
+
+	bool recovered = false;
+	const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 5s;
+	while (!recovered && std::chrono::steady_clock::now() < deadline) {
+		std::size_t before = 0;
+		{
+			const std::lock_guard lock(state_mutex);
+			before = results.size();
+		}
+		trigger_server.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"recover"}})");
+		std::unique_lock lock(state_mutex);
+		ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return results.size() > before; }));
+		if (results.back().has_value()) {
+			recovered = true;
+		} else {
+			EXPECT_EQ(results.back().error().message, "Too busy");
+			lock.unlock();
+			std::this_thread::sleep_for(10ms);
+		}
+	}
+	ASSERT_TRUE(recovered);
+	EXPECT_TRUE(b.is_connected());
+	ASSERT_TRUE(target_server.wait_for_connections(
+		static_cast<int>(kalshi::detail::kMaxRetiredWorkers + 2)));
+	ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Trade).has_value());
+	EXPECT_EQ(b.subscriptions().size(), 1U);
+	a.disconnect();
+	b.disconnect();
 }

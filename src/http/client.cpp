@@ -327,6 +327,9 @@ Result<HttpResponse> HttpClient::request(HttpMethod method, std::string_view pat
 	if (method == HttpMethod::GET) {
 		set_option(CURLOPT_HTTPGET, 1L);
 	} else {
+		// libcurl can repeat a request on a reused socket if the response
+		// never arrives. Only the caller's retry policy may repeat a write.
+		set_option(CURLOPT_FRESH_CONNECT, 1L);
 		set_option(CURLOPT_CUSTOMREQUEST, to_string(method).data());
 	}
 	// Always pass the body explicitly, even when empty: a POST without

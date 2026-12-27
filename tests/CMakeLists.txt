@@ -51,9 +51,11 @@ if(TARGET kalshi_allocation_counter)
         test_ws_allocation_failure.cpp test_ws_signing_failure.cpp)
     target_link_libraries(kalshi_allocation_tests PRIVATE kalshi_allocation_counter kalshi::kalshi
         GTest::gtest_main OpenSSL::Crypto ${KALSHI_WEBSOCKETS_TARGET})
-    target_include_directories(kalshi_allocation_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(kalshi_allocation_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+        ${PROJECT_SOURCE_DIR}/src/ws)
     if(WIN32)
         target_compile_definitions(kalshi_allocation_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(kalshi_allocation_tests PRIVATE ws2_32)
     endif()
     kalshi_configure_target(kalshi_allocation_tests)
     gtest_discover_tests(kalshi_allocation_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30

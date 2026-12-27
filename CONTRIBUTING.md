@@ -16,7 +16,48 @@ python3 -m venv .venv && .venv/bin/pip install pyyaml && export PYTHON=.venv/bin
 make test lint
 ```
 
-Windows builds use vcpkg; see the `build-windows` job in `.github/workflows/ci.yml`.
+## Windows 11 and Ubuntu on WSL
+
+Run these commands from the repository root. Each platform needs its own build directory.
+
+### Windows 11 or later (x64)
+
+Install Visual Studio 2022 17.14+ with **Desktop development with C++**, Git, Python 3,
+Ninja and CMake 3.31+. From Start, open **x64 Native Tools Command Prompt
+for VS 2022** and run `powershell -NoProfile`. Check that `$env:VSCMD_ARG_TGT_ARCH`
+prints `x64` and `cl` reports version 19.44 or newer for x64.
+If `cmake --version` selects an older bundled copy, put the newer CMake
+`bin` directory first on `PATH` in that shell. Set `$env:VCPKG_ROOT` to a
+[bootstrapped vcpkg checkout](https://learn.microsoft.com/vcpkg/get_started/get-started).
+CMake installs dependencies from `vcpkg.json` on the first configure.
+
+```powershell
+cmake -S . -B build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+  -DVCPKG_TARGET_TRIPLET=x64-windows -DKALSHI_USE_SYSTEM_GLAZE=ON
+cmake --build build-windows --parallel 4
+ctest --test-dir build-windows --output-on-failure
+```
+
+### Ubuntu on WSL 2
+
+Use Ubuntu 24.04 or 26.04 with GCC 13+ and CMake 3.31+. Clone with Linux Git
+under `~/src` and run the commands in Ubuntu.
+Ubuntu 24.04 ships CMake 3.28, so the commands below install a newer copy with pipx.
+
+```bash
+sudo apt update
+sudo apt install build-essential git cmake ninja-build pkg-config python3 pipx \
+  libcurl4-openssl-dev libssl-dev libwebsockets-dev
+. /etc/os-release
+if [ "$VERSION_ID" = "24.04" ]; then
+  pipx install 'cmake>=3.31'
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+cmake -S . -B build-wsl -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-wsl --parallel 4
+ctest --test-dir build-wsl --output-on-failure
+```
 
 ## Everyday commands
 
@@ -81,7 +122,9 @@ The generator fails fast on unmapped spec features such as `oneOf`, `PATCH`, or 
 
 1. Set `VERSION` in `CMakeLists.txt`, move `[Unreleased]` entries to `[X.Y.Z]` with updated compare links in `CHANGELOG.md` (using absolute URLs), and update `GIT_TAG` in `README.md`.
 2. Merge that release PR to `main`.
-3. Tag and push `git tag vX.Y.Z && git push origin vX.Y.Z`. `release.yml` publishes the GitHub release once CI passes, and `docs.yml` deploys the API reference.
+3. Tag and push `git tag -a vX.Y.Z -m "Release X.Y.Z" && git push origin vX.Y.Z` (or `-s` to
+   sign). `release.yml` publishes the GitHub release once CI passes, and `docs.yml` deploys the
+   API reference.
 4. Compute the release archive hashes (`curl -sL https://github.com/Reddimus/kalshi-cpp/archive/refs/tags/vX.Y.Z.tar.gz | shasum -a 512`, or `-a 256` for Conan) and update both downstream registries from your forks:
    - **vcpkg:** update `version` in `ports/kalshi-cpp/vcpkg.json` and `SHA512` in `portfile.cmake`, run `./vcpkg x-add-version kalshi-cpp`, commit, and open a PR against `microsoft/vcpkg`.
    - **ConanCenter** (once [kalshi-cpp#31050](https://github.com/conan-io/conan-center-index/pull/31050) merges): update `recipes/kalshi-cpp/config.yml` and `recipes/kalshi-cpp/all/conandata.yml`, and open a PR against `conan-io/conan-center-index`.

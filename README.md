@@ -38,11 +38,13 @@ for layer boundaries, request sequences, WebSocket connection states, and code g
 
 ## Install
 
+[Build and test from source on Windows 11 or Ubuntu under WSL 2](https://github.com/Reddimus/kalshi-cpp/blob/main/CONTRIBUTING.md#windows-11-and-ubuntu-on-wsl).
+
 Requires a C++23 compiler, CMake 3.31+, OpenSSL 3+, libcurl 7.65+, and
 libwebsockets. When libwebsockets uses OpenSSL, `kalshi-cpp` must link against
 that same OpenSSL build; CMake warns when it can tell they differ. CI tests Ubuntu 24.04
 (GCC 13), macOS Apple silicon (Apple Clang, deployment target 13.3+), and
-Windows (MSVC with [`vcpkg.json`](https://github.com/Reddimus/kalshi-cpp/blob/main/vcpkg.json)).
+Windows (MSVC 19.44+ with [`vcpkg.json`](https://github.com/Reddimus/kalshi-cpp/blob/main/vcpkg.json)).
 
 ```bash
 # macOS: build against the OpenSSL that Homebrew's libwebsockets links
@@ -86,7 +88,7 @@ Use `FetchContent` to pin a specific version:
 include(FetchContent)
 FetchContent_Declare(kalshi
   GIT_REPOSITORY https://github.com/Reddimus/kalshi-cpp.git
-  GIT_TAG v0.14.1)
+  GIT_TAG v0.14.2)
 FetchContent_MakeAvailable(kalshi)
 target_link_libraries(myapp PRIVATE kalshi::kalshi)
 ```
@@ -223,10 +225,15 @@ sequenceDiagram
     WS->>K: reconnect, then subscribe again with the same markets
 ```
 
-- `connect()` blocks until the connection opens or fails; callbacks run on the
-  network thread until `disconnect()` or destruction (except the `Disconnected`
-  state change from `disconnect()` or a failed `connect()`, which runs on the
-  caller's thread).
+- `connect()` waits for the handshake and fails inside the same client's
+  callback. A callback can connect an idle backup client.
+  Callbacks run on the network thread. A failed connection or an explicit
+  disconnect can report `Disconnected` on the caller's thread. Disconnecting
+  another client from a network callback lets its thread finish the current
+  callback before reporting `Disconnected`. Destruction from a network
+  callback also returns without waiting for the other thread. Destruction
+  cancels pending notifications. To wait for them, call `disconnect()` from
+  a regular thread before destroying the client.
 - On dropped connections, `WebSocketClient` reconnects, resubscribes, and keeps
   existing `ws::Subscription` handles valid.
 - Sequence gaps on sequenced channels invoke `on_error` and request fresh

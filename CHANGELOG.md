@@ -6,6 +6,44 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-27
+
+### Fixed
+
+- Start HTTP writes on a fresh connection so libcurl cannot repeat them
+  when a server closes a reused connection without replying.
+- Cap `WsConfig::connect_timeout` at `2^31 - 1` milliseconds (~24.8 days), matching
+  `ClientConfig::connect_timeout`, preventing signed 64-bit nanosecond overflow and hangs in
+  `std::condition_variable::wait_for` on extreme timeouts.
+- Guard WebSocket `ok` reply market-list reconciliation in `SubscriptionRegistry::on_ok` so
+  non-mutating update actions (such as `get_snapshot`) cannot overwrite the subscription's
+  tracked markets if a reply carries `market_tickers` or `market_ids`.
+- Guard empty WebSocket receive fragments against calling `std::string::append(nullptr, 0)`
+  and check `SSL_CTX_get_cert_store()` for null before cloning OpenSSL trust-store objects.
+- Keep `WebSocketClient::Impl` pinned across public calls (`connect()`, `disconnect()`, and
+  callback/subscription methods) so destroying a client inside its `Connected` callback during
+  `connect()` cannot release `Impl` while the connecting thread is still using it.
+- Let clients disconnect or destroy each other from network callbacks without
+  deadlocking. The stopped client finishes its callback before reporting
+  `Disconnected`, disconnecting or destroying during a reconnect prevents a
+  replacement from starting, and callbacks can connect an idle backup (still
+  reporting `Disconnected` on workerless cancellation) and retry once the prior
+  worker finishes.
+- Keep replacement connections and their subscriptions isolated from repeated or
+  nested `Disconnected` callbacks (including workerless cancellations and
+  non-reconnecting sessions) and from unwinding thread-local destructors, while
+  still letting a first disconnect during reconnection cancel it.
+- Close all callback slots before releasing captures during teardown, retain
+  incoming clients before releasing move-assignment captures, keep per-client
+  retired workers joined during ordinary destruction without blocking unrelated
+  clients, and reap orphaned workers non-blockingly using OS-level exit checks
+  with a retained pool handle for shutdown safety.
+
+### Documentation
+
+- Add separate build and test instructions for native Windows 11 x64 and
+  Ubuntu 24.04 or 26.04 on WSL 2 in `CONTRIBUTING.md`.
+
 ## [0.14.1] - 2026-12-13
 
 ### Fixed
@@ -1532,7 +1570,8 @@ the 0.5 API; "Migrating from 0.5" below lists what changed.
 
 ## [0.0.2] — initial public release
 
-[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/Reddimus/kalshi-cpp/compare/v0.14.2...HEAD
+[0.14.2]: https://github.com/Reddimus/kalshi-cpp/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/Reddimus/kalshi-cpp/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Reddimus/kalshi-cpp/compare/v0.12.1...v0.13.0

@@ -155,7 +155,20 @@ TEST(WsLifecycle, MoveAssignLeavesMovedFromSafe) {
 	kalshi::WebSocketClient a(signer);
 	kalshi::WebSocketClient b(signer);
 
+	struct DisconnectOnRelease {
+		kalshi::WebSocketClient* client;
+		kalshi::WebSocketClient* source;
+		~DisconnectOnRelease() {
+			// A callback may be the last owner of the move source.
+			EXPECT_TRUE(source->subscriptions().empty());
+			client->disconnect();
+		}
+	};
+	b.on_error(
+		[release = std::make_shared<DisconnectOnRelease>(&b, &a)](const kalshi::WsError&) {});
+	ASSERT_TRUE(a.subscribe(kalshi::ws::Channel::Trade));
 	b = std::move(a);
+	EXPECT_EQ(b.subscriptions().size(), 1U);
 	EXPECT_FALSE(b.is_connected());
 	EXPECT_FALSE(a.is_connected()); // NOLINT(bugprone-use-after-move)
 }
@@ -262,6 +275,20 @@ TEST(WsLifecycle, CallbackMayReplaceItselfWithoutDeadlocking) {
 	});
 	callback.invoke(42);
 	EXPECT_EQ(observed, 42);
+}
+
+TEST(WsLifecycle, ClosingCallbackRejectsReregistrationDuringRelease) {
+	using Slot = kalshi::detail::CallbackSlot<void()>;
+	struct RegisterOnRelease {
+		Slot* slot;
+		~RegisterOnRelease() {
+			slot->set([] { FAIL() << "callback registered during teardown"; });
+		}
+	};
+	Slot callback;
+	callback.set([release = std::make_shared<RegisterOnRelease>(&callback)] {});
+	callback.close();
+	callback.invoke();
 }
 
 TEST(WsEndpoint, RejectsControlBytesAndWhitespaceAnywhereInTheUrl) {
@@ -472,45 +499,254 @@ TEST(CallbackSlot, ReplacedCapturesCanReenterRegistration) {
 }
 
 // A client destroyed in its own callback leaves its network thread behind.
-// Adopting the next one joins those that have finished, so they don't pile up.
+// Non-blocking OS-level try_join() reaps exited workers without stalling on running ones.
 TEST(WsOrphans, AdoptingJoinsFinishedOrphansAndKeepsRunningOnes) {
 	kalshi::detail::Orphans orphans;
-	const auto finish_at_once = [] {
-		std::shared_ptr<std::atomic<bool>> finished = std::make_shared<std::atomic<bool>>(false);
-		std::thread thread([finished] { finished->store(true, std::memory_order_release); });
-		while (!finished->load(std::memory_order_acquire)) {
+	const auto wait_for_exit = [](const std::shared_ptr<std::atomic<bool>>& done) {
+		while (!done->load(std::memory_order_acquire)) {
 			std::this_thread::yield();
 		}
-		return std::pair{std::move(thread), std::move(finished)};
+		// Give the OS kernel a moment to publish thread exit for non-blocking try_join().
+		std::this_thread::sleep_for(std::chrono::milliseconds{20});
+	};
+	const auto finish_at_once = [&wait_for_exit] {
+		std::shared_ptr<std::atomic<bool>> done = std::make_shared<std::atomic<bool>>(false);
+		kalshi::detail::WorkerThread thread(
+			[done] { done->store(true, std::memory_order_release); });
+		wait_for_exit(done);
+		return thread;
 	};
 
-	auto [first, first_finished] = finish_at_once();
-	orphans.adopt(std::move(first), std::move(first_finished));
-	EXPECT_EQ(orphans.size(), 1U);
+	kalshi::detail::WorkerThread first = finish_at_once();
+	orphans.adopt(std::move(first));
+	{
+		const std::chrono::steady_clock::time_point deadline =
+			std::chrono::steady_clock::now() + std::chrono::seconds{5};
+		while (orphans.size() != 0U && std::chrono::steady_clock::now() < deadline) {
+			orphans.adopt(finish_at_once());
+			std::this_thread::yield();
+		}
+		EXPECT_EQ(orphans.size(), 0U);
+	}
 
 	std::promise<void> release;
 	std::shared_future<void> released = release.get_future().share();
-	std::shared_ptr<std::atomic<bool>> running_finished =
-		std::make_shared<std::atomic<bool>>(false);
-	std::thread running([released, running_finished] {
+	std::shared_ptr<std::atomic<bool>> exited = std::make_shared<std::atomic<bool>>(false);
+	kalshi::detail::WorkerThread running([released, exited] {
 		released.wait();
-		running_finished->store(true, std::memory_order_release);
+		exited->store(true, std::memory_order_release);
 	});
-	orphans.adopt(std::move(running), running_finished);
-	EXPECT_EQ(orphans.size(), 1U); // the first was joined; the running one stays
-
-	auto [third, third_finished] = finish_at_once();
-	orphans.adopt(std::move(third), std::move(third_finished));
-	EXPECT_EQ(orphans.size(), 2U); // still running, so not joined
-
-	release.set_value();
-	while (!running_finished->load(std::memory_order_acquire)) {
-		std::this_thread::yield();
-	}
-	auto [fourth, fourth_finished] = finish_at_once();
-	orphans.adopt(std::move(fourth), std::move(fourth_finished));
+	orphans.adopt(std::move(running));
 	EXPECT_EQ(orphans.size(), 1U);
 
-	EXPECT_TRUE(orphans.reap());
+	// Releasing the queued worker and adopting an already-exited incoming worker
+	// must still sweep and empty the orphan queue.
+	release.set_value();
+	wait_for_exit(exited);
+	{
+		const std::chrono::steady_clock::time_point deadline =
+			std::chrono::steady_clock::now() + std::chrono::seconds{5};
+		while (orphans.size() != 0U && std::chrono::steady_clock::now() < deadline) {
+			orphans.adopt(finish_at_once());
+			std::this_thread::yield();
+		}
+		EXPECT_EQ(orphans.size(), 0U);
+	}
+}
+
+TEST(WsOrphans, AdoptingNeverBlocksOnStuckOrphanAndStillReapsLaterExits) {
+	kalshi::detail::Orphans orphans;
+	std::promise<void> release_stuck;
+	std::shared_future<void> released = release_stuck.get_future().share();
+	kalshi::detail::WorkerThread stuck([released] { released.wait(); });
+	orphans.adopt(std::move(stuck));
+	EXPECT_EQ(orphans.size(), 1U);
+
+	std::shared_ptr<std::atomic<bool>> later_done = std::make_shared<std::atomic<bool>>(false);
+	kalshi::detail::WorkerThread later(
+		[later_done] { later_done->store(true, std::memory_order_release); });
+	while (!later_done->load(std::memory_order_acquire)) {
+		std::this_thread::yield();
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds{20});
+	std::future<void> adopted =
+		std::async(std::launch::async, [&] { orphans.adopt(std::move(later)); });
+	EXPECT_EQ(adopted.wait_for(std::chrono::seconds{1}), std::future_status::ready);
+
+	{
+		const std::chrono::steady_clock::time_point deadline =
+			std::chrono::steady_clock::now() + std::chrono::seconds{5};
+		while (orphans.size() > 1U && std::chrono::steady_clock::now() < deadline) {
+			std::shared_ptr<std::atomic<bool>> probe_done =
+				std::make_shared<std::atomic<bool>>(false);
+			kalshi::detail::WorkerThread probe(
+				[probe_done] { probe_done->store(true, std::memory_order_release); });
+			while (!probe_done->load(std::memory_order_acquire)) {
+				std::this_thread::yield();
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds{10});
+			orphans.adopt(std::move(probe));
+		}
+		EXPECT_EQ(orphans.size(), 1U);
+	}
+
+	release_stuck.set_value();
+	(void)orphans.reap();
 	EXPECT_EQ(orphans.size(), 0U);
+}
+
+TEST(WsOrphans, ReapExitingDetachesCurrentThreadAndLaterAdoptDetachesCleanly) {
+	struct SharedState {
+		std::shared_ptr<kalshi::detail::Orphans> orphans{
+			std::make_shared<kalshi::detail::Orphans>()};
+		std::promise<void> adopted_self;
+		std::shared_future<void> adopted_future{adopted_self.get_future().share()};
+		std::promise<void> release;
+		std::shared_future<void> released{release.get_future().share()};
+		std::promise<void> self_done;
+		std::promise<void> late_release;
+		std::shared_future<void> late_released{late_release.get_future().share()};
+		std::promise<void> late_done;
+	};
+	const std::shared_ptr<SharedState> state = std::make_shared<SharedState>();
+	std::future<void> self_done_future = state->self_done.get_future();
+	std::future<void> late_done_future = state->late_done.get_future();
+
+	kalshi::detail::WorkerThread self_worker([state] {
+		state->adopted_future.wait();
+		(void)state->orphans->reap(true);
+		state->released.wait();
+		state->self_done.set_value();
+	});
+	state->orphans->adopt(std::move(self_worker));
+	state->adopted_self.set_value();
+	state->release.set_value();
+	ASSERT_EQ(self_done_future.wait_for(std::chrono::seconds{5}), std::future_status::ready);
+
+	// After reap(true) completes with an empty queue, later adopt() detaches without queuing.
+	EXPECT_EQ(state->orphans->size(), 0U);
+	kalshi::detail::WorkerThread late_worker([state] {
+		state->late_released.wait();
+		state->late_done.set_value();
+	});
+	state->orphans->adopt(std::move(late_worker));
+	EXPECT_EQ(state->orphans->size(), 0U);
+	state->late_release.set_value();
+	ASSERT_EQ(late_done_future.wait_for(std::chrono::seconds{5}), std::future_status::ready);
+}
+
+TEST(WsRetiredJoiner, JoinsEnqueuedWorkersAndWaitsUntilIdle) {
+	const std::shared_ptr<std::atomic<int>> completed = std::make_shared<std::atomic<int>>(0);
+	std::shared_ptr<kalshi::detail::RetiredJoiner> joiner =
+		std::make_shared<kalshi::detail::RetiredJoiner>(16U);
+	for (int i = 0; i < 16; ++i) {
+		kalshi::detail::WorkerThread worker(
+			[completed] { completed->fetch_add(1, std::memory_order_release); });
+		ASSERT_TRUE(joiner->enqueue(worker));
+		EXPECT_FALSE(worker.joinable());
+	}
+	joiner->wait_idle();
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 16);
+	EXPECT_EQ(joiner->pending(), 0U);
+
+	kalshi::detail::WorkerThread extra(
+		[completed] { completed->fetch_add(1, std::memory_order_release); });
+	ASSERT_TRUE(joiner->enqueue(extra));
+	kalshi::detail::Orphans orphans;
+	orphans.adopt_joiner(std::move(joiner));
+	(void)orphans.reap(true);
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 17);
+	EXPECT_EQ(orphans.size(), 0U);
+
+	// Exiting from a worker currently being joined by an adopted RetiredJoiner
+	// must detach the joiner rather than deadlocking in pthread_join().
+	struct ExitJoinState {
+		std::shared_ptr<kalshi::detail::Orphans> pool{std::make_shared<kalshi::detail::Orphans>()};
+		std::promise<void> adopted;
+		std::shared_future<void> adopted_future{adopted.get_future().share()};
+		std::promise<void> exited;
+	};
+	const std::shared_ptr<ExitJoinState> exit_state = std::make_shared<ExitJoinState>();
+	std::future<void> exited_future = exit_state->exited.get_future();
+	std::shared_ptr<kalshi::detail::RetiredJoiner> exit_joiner =
+		std::make_shared<kalshi::detail::RetiredJoiner>();
+	kalshi::detail::WorkerThread exit_worker([exit_state] {
+		exit_state->adopted_future.wait();
+		(void)exit_state->pool->reap(true);
+		exit_state->exited.set_value();
+	});
+	ASSERT_TRUE(exit_joiner->enqueue(exit_worker));
+	exit_state->pool->adopt_joiner(exit_joiner);
+	const std::chrono::steady_clock::time_point join_deadline =
+		std::chrono::steady_clock::now() + std::chrono::seconds{5};
+	while (!exit_joiner->is_joining() && std::chrono::steady_clock::now() < join_deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds{1});
+	}
+	ASSERT_TRUE(exit_joiner->is_joining());
+	exit_joiner.reset();
+	exit_state->adopted.set_value();
+	ASSERT_EQ(exited_future.wait_for(std::chrono::seconds{5}), std::future_status::ready);
+	EXPECT_EQ(exit_state->pool->size(), 0U);
+
+	std::shared_ptr<kalshi::detail::RetiredJoiner> stopped_joiner =
+		std::make_shared<kalshi::detail::RetiredJoiner>();
+	kalshi::detail::WorkerThread first(
+		[completed] { completed->fetch_add(1, std::memory_order_release); });
+	ASSERT_TRUE(stopped_joiner->enqueue(first));
+	stopped_joiner->shutdown_and_join();
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 18);
+
+	kalshi::detail::WorkerThread rejected(
+		[completed] { completed->fetch_add(1, std::memory_order_release); });
+	EXPECT_FALSE(stopped_joiner->enqueue(rejected));
+	ASSERT_TRUE(rejected.joinable());
+	rejected.join();
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 19);
+}
+
+TEST(WsRetiredJoiner, RejectsWorkersOnceCapacityIsExhaustedAndReclaimsAfterRelease) {
+	std::shared_ptr<kalshi::detail::RetiredJoiner> joiner =
+		std::make_shared<kalshi::detail::RetiredJoiner>(2U);
+	std::promise<void> release;
+	std::shared_future<void> release_future = release.get_future().share();
+	const std::shared_ptr<std::atomic<int>> completed = std::make_shared<std::atomic<int>>(0);
+
+	kalshi::detail::WorkerThread blocked([release_future, completed] {
+		release_future.wait();
+		completed->fetch_add(1, std::memory_order_release);
+	});
+	ASSERT_TRUE(joiner->enqueue(blocked));
+	const std::chrono::steady_clock::time_point join_deadline =
+		std::chrono::steady_clock::now() + std::chrono::seconds{5};
+	while (!joiner->is_joining() && std::chrono::steady_clock::now() < join_deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds{1});
+	}
+	ASSERT_TRUE(joiner->is_joining());
+
+	kalshi::detail::WorkerThread queued(
+		[completed] { completed->fetch_add(1, std::memory_order_release); });
+	ASSERT_TRUE(joiner->enqueue(queued));
+	EXPECT_EQ(joiner->pending(), 2U);
+
+	std::promise<void> overflow_release;
+	std::shared_future<void> overflow_future = overflow_release.get_future().share();
+	kalshi::detail::WorkerThread overflow([overflow_future, completed] {
+		overflow_future.wait();
+		completed->fetch_add(1, std::memory_order_release);
+	});
+	EXPECT_FALSE(joiner->enqueue(overflow));
+	ASSERT_TRUE(overflow.joinable());
+	EXPECT_EQ(joiner->pending(), 2U);
+
+	release.set_value();
+	joiner->wait_idle();
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 2);
+	EXPECT_EQ(joiner->pending(), 0U);
+
+	overflow_release.set_value();
+	ASSERT_TRUE(joiner->enqueue(overflow));
+	EXPECT_FALSE(overflow.joinable());
+	joiner->wait_idle();
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 3);
+	joiner->shutdown_and_join();
 }
