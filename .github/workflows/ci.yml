@@ -14,7 +14,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  CTEST_OUTPUT_ON_FAILURE: "1"
   ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=1:strict_string_checks=1
   UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
   TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
@@ -33,15 +32,15 @@ jobs:
             libwebsockets-dev
       - name: Lint
         run: make lint CLANG_FORMAT=clang-format-18
+      # Discard superseded objects before uploading each new cache snapshot.
       - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
+          evict-old-files: job
           key: linux-release
-      - name: Build
+      - name: Build and test
         run: >-
-          make build CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          make test CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DKALSHI_WARNINGS_AS_ERRORS=ON -DKALSHI_BUILD_BENCHMARKS=ON"
-      - name: Test
-        run: ctest --test-dir build --output-on-failure --parallel "$(getconf _NPROCESSORS_ONLN)"
       # One iteration each, so a benchmark whose setup breaks fails here.
       # Timings are never checked.
       - name: Benchmark smoke run
@@ -68,14 +67,13 @@ jobs:
           echo "CMAKE_PREFIX_PATH=$(brew --prefix "$openssl")" >> "$GITHUB_ENV"
       - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
+          evict-old-files: job
           key: macos-release
       # 13.3 is the documented minimum; std::to_chars(double) needs it.
-      - name: Build
+      - name: Build and test
         run: >-
-          make build CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          make test CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DKALSHI_WARNINGS_AS_ERRORS=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3"
-      - name: Test
-        run: ctest --test-dir build --output-on-failure --parallel "$(getconf _NPROCESSORS_ONLN)"
 
   # Builds against the Glaze release that vcpkg ships (8.4), alongside the
   # FetchContent pin the other jobs use. The 8.3 floor is not built in CI.
@@ -83,42 +81,96 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     env:
+      VCPKG_TARGET_TRIPLET: x64-windows
       VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\.vcpkg-cache,readwrite
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: vcpkg-cache
-        with:
-          path: .vcpkg-cache
-          key: vcpkg-windows-${{ hashFiles('vcpkg.json') }}
-          restore-keys: vcpkg-windows-
-      - name: Configure
+
+      - name: Initialize x64 MSVC and fingerprint the compiler
+        id: msvc
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          foreach ($name in 'PATH', 'INCLUDE', 'LIB', 'LIBPATH') {
+            "$name=$([Environment]::GetEnvironmentVariable($name))" >> $env:GITHUB_ENV
+          }
+          $cl = Get-Item (Get-Command cl.exe).Source
+          $hash = (Get-FileHash $cl.FullName -Algorithm SHA256).Hash.Substring(0, 16)
+          $compiler = "$env:VCToolsVersion-$($cl.VersionInfo.FileVersionRaw)-$hash"
+          Write-Host "MSVC $compiler"
+          "compiler=$compiler" >> $env:GITHUB_OUTPUT
+
+      - name: Bootstrap vcpkg and identify its build tools
+        id: vcpkg
+        shell: pwsh
+        run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $baseline = (Get-Content vcpkg.json | ConvertFrom-Json).'builtin-baseline'
           git -C "$env:VCPKG_INSTALLATION_ROOT" fetch --quiet --depth 1 origin $baseline
           git -C "$env:VCPKG_INSTALLATION_ROOT" checkout --quiet --detach $baseline
           & "$env:VCPKG_INSTALLATION_ROOT/bootstrap-vcpkg.bat" -disableMetrics
-          cmake -S . -B build `
-            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows `
-            -DKALSHI_USE_SYSTEM_GLAZE=ON `
-            -DKALSHI_WARNINGS_AS_ERRORS=ON
-      # Save right after vcpkg installs, so a later build or test failure
-      # does not discard the dependency binaries.
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+          # vcpkg includes the versions of its selected tools in each package ABI.
+          $vcpkg = "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe"
+          $cmake = & $vcpkg fetch cmake --x-stderr-status
+          $pwsh = & $vcpkg fetch powershell-core --x-stderr-status
+          $cmakeVersion = (& $cmake -E capabilities | ConvertFrom-Json).version.string
+          $pwshVersion = (& $pwsh --version) -replace '^PowerShell ', ''
+          "tools=cmake-$cmakeVersion-pwsh-$pwshVersion" >> $env:GITHUB_OUTPUT
+
+      - name: Restore vcpkg binaries
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .vcpkg-cache
-          key: vcpkg-windows-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-v1-${{ env.VCPKG_TARGET_TRIPLET }}-${{ steps.msvc.outputs.compiler }}-${{ steps.vcpkg.outputs.tools }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-v1-${{ env.VCPKG_TARGET_TRIPLET }}-${{ steps.msvc.outputs.compiler }}-${{ steps.vcpkg.outputs.tools }}-
+
+      - name: Install vcpkg manifest
+        shell: pwsh
+        env:
+          CACHE_HIT: ${{ steps.vcpkg-cache.outputs.cache-hit || 'false' }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
+          Write-Host "Exact vcpkg cache hit: $env:CACHE_HIT"
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install --triplet $env:VCPKG_TARGET_TRIPLET `
+            "--x-install-root=$env:GITHUB_WORKSPACE/build/vcpkg_installed"
+
+      - name: Save vcpkg binaries
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
+        with:
+          evict-old-files: job
+          key: windows-${{ steps.msvc.outputs.compiler }}
+          max-size: 1G
+
+      # Embed debug information in each object (/Z7) so ccache can store Debug builds.
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Ninja Multi-Config" `
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache `
+            '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=$<$<CONFIG:Debug>:Embedded>' `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            "-DVCPKG_TARGET_TRIPLET=$env:VCPKG_TARGET_TRIPLET" `
+            -DVCPKG_MANIFEST_INSTALL=OFF `
+            -DKALSHI_USE_SYSTEM_GLAZE=ON `
+            -DKALSHI_WARNINGS_AS_ERRORS=ON
       - name: Build SDK libraries in Debug
-        run: cmake --build build --config Debug --target kalshi_ws kalshi_api --parallel
+        run: cmake --build build --config Debug --target kalshi_ws kalshi_api --parallel 4
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel 4
       - name: Test
-        run: ctest --test-dir build -C Release --parallel 4
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error --parallel 4 -E '^kalshi_parse_benchmark$'
+      - name: Parse benchmark
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error --parallel 1 -R '^kalshi_parse_benchmark$'
 
   sanitizer:
     runs-on: ubuntu-24.04
@@ -132,6 +184,7 @@ jobs:
             pkg-config libcurl4-openssl-dev libssl-dev libwebsockets-dev
       - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
+          evict-old-files: job
           key: linux-asan
       - name: ASan and UBSan
         run: make sanitize CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
@@ -148,6 +201,7 @@ jobs:
             pkg-config libcurl4-openssl-dev libssl-dev libwebsockets-dev
       - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
+          evict-old-files: job
           key: linux-tsan
       # TSan cannot map its shadow memory with the runner kernel's default ASLR entropy.
       - name: Lower ASLR entropy
@@ -155,7 +209,11 @@ jobs:
       - name: ThreadSanitizer
         run: make tsan CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
 
-  clang-tidy:
+  tidy-worker:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -164,13 +222,32 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential ninja-build \
-            clang-18 clang-tidy-18 libc++-18-dev libc++abi-18-dev pkg-config \
+            clang-18 clang-tidy-18 libc++-18-dev libc++abi-18-dev pkg-config jq \
             libcurl4-openssl-dev libssl-dev libwebsockets-dev
-      - name: Build with clang-tidy
+      - name: Configure the library compilation database
         # libc++ provides std::expected to clang 18; libstdc++ 13 hides it.
         run: >-
-          make tidy CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER=clang++-18
+          make configure-tidy CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER=clang++-18
           -DCMAKE_CXX_FLAGS=-stdlib=libc++"
+      - name: Run clang-tidy on library translation units
+        shell: bash
+        run: |
+          # Distribute the largest files first. Use CMake's complete list, including generated operations.
+          jq --raw-output0 '.[].file' build-tidy/compile_commands.json |
+            xargs -0 -r stat --printf='%s %n\0' |
+            sort -zrn | cut -z -d ' ' -f 2- |
+            split -t '\0' -n r/${{ matrix.shard }}/${{ strategy.job-total }} > build-tidy/shard
+          test -s build-tidy/shard
+          xargs -0 -n 1 -P 4 -t clang-tidy-18 -p build-tidy --warnings-as-errors='*' < build-tidy/shard
+
+  # Keep the required check name stable and fail it if any worker fails or is skipped.
+  clang-tidy:
+    needs: tidy-worker
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.tidy-worker.result }}" = success
 
   fuzz-smoke:
     runs-on: ubuntu-24.04
@@ -182,12 +259,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential ninja-build \
             pkg-config clang-19 libclang-rt-19-dev libcurl4-openssl-dev libssl-dev libwebsockets-dev
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
+        with:
+          evict-old-files: job
+          key: linux-fuzz-clang-19
       - name: Build libFuzzer targets and replay seed corpus
         run: |
           cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_CXX_COMPILER=clang++-19 -DKALSHI_BUILD_FUZZERS=ON \
+            -DCMAKE_CXX_COMPILER=clang++-19 -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DKALSHI_BUILD_FUZZERS=ON \
             -DKALSHI_BUILD_TESTS=OFF -DKALSHI_BUILD_EXAMPLES=OFF -DKALSHI_WARNINGS_AS_ERRORS=ON
-          cmake --build build-fuzz --target fuzz_strip_nulls fuzz_rest_decode fuzz_ws_frames --parallel
+          cmake --build build-fuzz --target fuzz_strip_nulls fuzz_rest_decode fuzz_ws_frames --parallel 4
           ./build-fuzz/fuzz/fuzz_strip_nulls -runs=0 fuzz/seeds/strip_nulls/*
           ./build-fuzz/fuzz/fuzz_rest_decode -runs=0 fuzz/seeds/rest_decode/*
           ./build-fuzz/fuzz/fuzz_ws_frames -runs=0 fuzz/seeds/ws_frames/*
@@ -200,9 +281,20 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config \
             libcurl4-openssl-dev libssl-dev libwebsockets-dev
-      - run: make consumers
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
+        with:
+          evict-old-files: job
+          key: linux-consumers
+      - name: Test installed and FetchContent consumers
+        # Make paths in the script's temporary build trees relative to the workspace.
+        env:
+          TMPDIR: ${{ github.workspace }}
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CMAKE_GENERATOR: Ninja
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: make consumers
 
   markdown-lint:
     runs-on: ubuntu-24.04
