@@ -22,8 +22,20 @@ public:
 					 : nullptr;
 		{
 			const std::lock_guard lock(mutex_);
-			callback_.swap(next);
+			if (!closed_) {
+				callback_.swap(next);
+			}
 		} // Release the previous callable after unlocking; captures can reenter.
+	}
+
+	/// Teardown is permanent. A released capture may try to register another callback.
+	void close() {
+		std::shared_ptr<const std::function<Return(Args...)>> previous;
+		{
+			const std::lock_guard lock(mutex_);
+			closed_ = true;
+			callback_.swap(previous);
+		}
 	}
 
 	void invoke(Args... args) const noexcept {
@@ -43,6 +55,7 @@ public:
 
 private:
 	mutable std::mutex mutex_;
+	bool closed_{false};
 	std::shared_ptr<const std::function<Return(Args...)>> callback_;
 };
 

@@ -106,8 +106,10 @@ struct WsConfig {
 /// caller's `disconnect()` can report Disconnected on the caller's thread.
 /// A network callback can disconnect this or another client without waiting.
 /// The stopped thread reports Disconnected after its current callback returns.
-/// Destruction unregisters callbacks, including pending notifications. From a
-/// network callback it does not wait for another client's thread to finish.
+/// Destruction unregisters pending callbacks. An ordinary caller waits for the
+/// worker to finish. From a network callback, destruction cannot wait for this
+/// or another client's worker. A callback already in flight must keep its own
+/// captures alive until it returns and must not access a destroyed wrapper.
 /// Callbacks may destroy their client or call its methods except `connect()`.
 /// They can connect an idle backup client, but cannot wait for another active
 /// worker to finish. Keep callbacks short. Methods are thread-safe. Coordinate

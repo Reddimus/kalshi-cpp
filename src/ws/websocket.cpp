@@ -238,7 +238,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	std::uint64_t deferred_end{0};
 	bool destroyed{false}; // teardown is permanent, even across a pending connect()
 	std::atomic<bool> stopping{false};
-	bool aborted{false};				// caller or fatal session failure ended this session
+	bool disconnect_requested{false};	// only an explicit disconnect cancels a replacement
 	std::optional<Error> connect_error; // why the first attempt failed
 	bool established{false};			// this session connected at least once
 	std::deque<std::string> outbox;
@@ -282,7 +282,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	/// newer live session, which another caller started, reports its own end.
 	[[nodiscard]] bool claim_end(std::uint64_t ended) const {
 		const std::lock_guard lock(mutex);
-		if (live_session == 0 || live_session > ended) {
+		if (destroyed || live_session == 0 || live_session > ended) {
 			return false;
 		}
 		live_session = 0;
@@ -355,6 +355,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			}
 			{
 				const std::lock_guard lock(mutex);
+				if (destroyed) {
+					return std::unexpected(Error::network("WebSocket client is shutting down"));
+				}
 				if (state == WsState::Connected) {
 					live_session = sessions;
 					return {};
@@ -365,7 +368,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				}
 				// A disconnect during reap() must cancel this attempt, even when
 				// called from another network thread that cannot take lifecycle.
-				aborted = false;
+				disconnect_requested = false;
 			}
 			result = connect_session();
 			const std::lock_guard lock(mutex);
@@ -451,7 +454,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		ContextGuard created_guard{this, created};
 		{
 			const std::lock_guard lock(mutex);
-			if (destroyed || aborted) {
+			if (destroyed || disconnect_requested) {
 				return std::unexpected(Error::network("Disconnected while connecting"));
 			}
 			endpoint = std::move(*parsed);
@@ -508,7 +511,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 									 " ms waiting for the WebSocket handshake");
 		if (connect_error) {
 			error = *connect_error;
-		} else if (established && !aborted) {
+		} else if (established && !disconnect_requested) {
 			error = Error::network("The WebSocket connection closed right after it opened");
 		} else if (settled) {
 			error = Error::network("Disconnected while connecting");
@@ -521,22 +524,23 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 
 	/// Ends the session without waiting for the service thread, and returns
 	/// whether one was running. Subscriptions stay registered for the next
-	/// connect() unless `forget` is set. With `owe_end`, as disconnect() asks, a
-	/// session it ends owes observers a Disconnected even if they heard nothing
-	/// of it yet. Calls no user code, so it is safe under `lifecycle`.
-	bool stop(bool forget = false, bool owe_end = false) {
+	/// connect() unless `forget` is set. An explicit disconnect also cancels a
+	/// pending connect() and owes observers a Disconnected even if they heard
+	/// nothing of the session yet. Calls no user code, so it is safe under `lifecycle`.
+	bool stop(bool forget = false, bool explicit_disconnect = false) {
 		bool was_up = false;
 		{
 			const std::lock_guard lock(mutex);
 			was_up = state != WsState::Disconnected;
-			if (was_up && owe_end) {
+			if (was_up && explicit_disconnect) {
 				live_session = sessions;
 				if (on_any_service_thread()) {
 					deferred_end = sessions;
 				}
 			}
 			stopping = true;
-			aborted = aborted || forget;
+			// A retiring worker's internal failure must not cancel the next session.
+			disconnect_requested = disconnect_requested || explicit_disconnect;
 			state = WsState::Disconnected;
 			if (forget) {
 				registry.clear();
@@ -620,10 +624,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		{
 			const std::lock_guard lock(mutex);
 			destroyed = true;
+			stopping = true;
 		}
-		state_callback.set(nullptr);
-		message_callback.set(nullptr);
-		error_callback.set(nullptr);
+		state_callback.close();
+		message_callback.close();
+		error_callback.close();
 		stop(true);
 		if (on_any_service_thread() || attempting_client == serial) {
 			// A network thread cannot join itself or another client's network thread.
@@ -1098,13 +1103,14 @@ WebSocketClient::WebSocketClient(WebSocketClient&& other) noexcept = default;
 
 WebSocketClient& WebSocketClient::operator=(WebSocketClient&& other) noexcept {
 	if (this != &other) {
-		// Old callback captures can reenter disconnect() as they are
-		// released. Keep the replacement out of reach until teardown ends.
+		// A released callback can own the last reference to other or reenter
+		// disconnect(). Take the replacement first and install it last.
+		std::shared_ptr<Impl> incoming = std::move(other.impl_);
 		const std::shared_ptr<Impl> old = impl_;
 		if (old) {
 			old->destroy();
 		}
-		impl_ = std::move(other.impl_);
+		impl_ = std::move(incoming);
 	}
 	return *this;
 }

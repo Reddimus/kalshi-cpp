@@ -27,8 +27,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deadlocking. The stopped client finishes its callback before reporting
   `Disconnected`. Disconnecting or destroying a client during a reconnect
   prevents a replacement connection from starting. A callback can still
-  connect an idle backup. Move assignment releases old callback captures
-  before they can affect the incoming client.
+  connect an idle backup. A failure in the retiring worker no longer cancels
+  a new connection. Teardown prevents callback registration during capture
+  release. Move assignment acquires the incoming client before releasing
+  callbacks that may own it.
 
 ### Documentation
 

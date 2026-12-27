@@ -157,9 +157,15 @@ TEST(WsLifecycle, MoveAssignLeavesMovedFromSafe) {
 
 	struct DisconnectOnRelease {
 		kalshi::WebSocketClient* client;
-		~DisconnectOnRelease() { client->disconnect(); }
+		kalshi::WebSocketClient* source;
+		~DisconnectOnRelease() {
+			// A callback may be the last owner of the move source.
+			EXPECT_TRUE(source->subscriptions().empty());
+			client->disconnect();
+		}
 	};
-	b.on_error([release = std::make_shared<DisconnectOnRelease>(&b)](const kalshi::WsError&) {});
+	b.on_error(
+		[release = std::make_shared<DisconnectOnRelease>(&b, &a)](const kalshi::WsError&) {});
 	ASSERT_TRUE(a.subscribe(kalshi::ws::Channel::Trade));
 	b = std::move(a);
 	EXPECT_EQ(b.subscriptions().size(), 1U);
@@ -269,6 +275,20 @@ TEST(WsLifecycle, CallbackMayReplaceItselfWithoutDeadlocking) {
 	});
 	callback.invoke(42);
 	EXPECT_EQ(observed, 42);
+}
+
+TEST(WsLifecycle, ClosingCallbackRejectsReregistrationDuringRelease) {
+	using Slot = kalshi::detail::CallbackSlot<void()>;
+	struct RegisterOnRelease {
+		Slot* slot;
+		~RegisterOnRelease() {
+			slot->set([] { FAIL() << "callback registered during teardown"; });
+		}
+	};
+	Slot callback;
+	callback.set([release = std::make_shared<RegisterOnRelease>(&callback)] {});
+	callback.close();
+	callback.invoke();
 }
 
 TEST(WsEndpoint, RejectsControlBytesAndWhitespaceAnywhereInTheUrl) {
