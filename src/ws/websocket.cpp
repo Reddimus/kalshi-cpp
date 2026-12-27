@@ -727,15 +727,29 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 	}
 
-	/// Joins a stopped service thread and any prior callback-retired workers.
+	/// Joins a stopped service thread, sweeping callback-retired workers
+	/// non-blockingly unless `join_retired` is requested during teardown.
 	/// Never called on those threads.
-	void reap() {
+	void reap(bool join_retired = false) {
 		detail::WorkerThread worker;
 		std::vector<detail::WorkerThread> retired;
 		{
 			const std::lock_guard lock(mutex);
 			worker = std::move(thread);
-			retired.swap(retired_workers);
+			if (join_retired) {
+				retired.swap(retired_workers);
+			} else {
+				std::size_t kept = 0;
+				for (std::size_t i = 0; i < retired_workers.size(); ++i) {
+					if (!retired_workers[i].try_reap()) {
+						if (kept != i) {
+							retired_workers[kept] = std::move(retired_workers[i]);
+						}
+						++kept;
+					}
+				}
+				retired_workers.resize(kept);
+			}
 			thread_run_done.reset();
 		}
 		if (worker.joinable()) {
@@ -856,7 +870,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 		const std::lock_guard lifecycle_lock(lifecycle);
 		// Join only this client. An unrelated orphan may be waiting for this caller.
-		reap();
+		reap(true);
 	}
 
 	void run() {

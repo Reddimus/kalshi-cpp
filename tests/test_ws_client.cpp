@@ -1396,11 +1396,15 @@ TEST_F(WsClient, DisconnectInsideUnsolicitedDisconnectedCallbackClearsSubscripti
 	ws.disconnect();
 }
 
+#ifndef _WIN32
+// Windows runs dynamic thread_local destructors under LdrpLoaderLock, which
+// blocks a replacement worker thread from starting while ~TlsGuard() waits.
 TEST_F(WsClient, OldWorkerThreadLocalDestructorDisconnectPreservesCallbackReplacement) {
 	struct TlsState {
 		kalshi::WebSocketClient* client{nullptr};
 		std::atomic<bool> canceled{false};
 		std::atomic<bool> signaled{false};
+		std::atomic<bool> disconnected{false};
 		std::promise<void> replacement_ready;
 		std::shared_future<void> replacement_future{replacement_ready.get_future().share()};
 		std::promise<void> dtor_done;
@@ -1412,6 +1416,7 @@ TEST_F(WsClient, OldWorkerThreadLocalDestructorDisconnectPreservesCallbackReplac
 				if (state->replacement_future.wait_for(5s) == std::future_status::ready &&
 					!state->canceled.load(std::memory_order_acquire)) {
 					state->client->disconnect();
+					state->disconnected.store(true, std::memory_order_release);
 				}
 				state->dtor_done.set_value();
 			}
@@ -1494,11 +1499,13 @@ TEST_F(WsClient, OldWorkerThreadLocalDestructorDisconnectPreservesCallbackReplac
 		state->replacement_ready.set_value();
 	}
 	ASSERT_EQ(dtor_future.wait_for(5s), std::future_status::ready);
+	EXPECT_TRUE(state->disconnected.load(std::memory_order_acquire));
 	EXPECT_TRUE(b.is_connected());
 	EXPECT_EQ(b.subscriptions().size(), 1U);
 	a.disconnect();
 	b.disconnect();
 }
+#endif
 
 namespace {
 struct HookGuard {
@@ -1675,17 +1682,30 @@ TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconne
 }
 
 TEST_F(WsClient, DisconnectInsideGaveUpDisconnectedCallbackStopsTrailingError) {
+	struct WorkerExitGuard {
+		std::shared_ptr<std::promise<void>> done;
+		~WorkerExitGuard() {
+			if (done) {
+				done->set_value();
+			}
+		}
+		static void install(std::shared_ptr<std::promise<void>> signal) {
+			thread_local WorkerExitGuard guard;
+			guard.done = std::move(signal);
+		}
+	};
+
 	kalshi::WsConfig config = local(server);
 	config.max_reconnect_attempts = 1;
 	kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
-	std::promise<void> disconnected;
-	std::future<void> disconnected_future = disconnected.get_future();
+	const std::shared_ptr<std::promise<void>> worker_done = std::make_shared<std::promise<void>>();
+	std::future<void> worker_done_future = worker_done->get_future();
 	std::atomic<bool> once{false};
 	std::atomic<bool> saw_gave_up{false};
 	ws.on_state_change([&](kalshi::WsState state) {
 		if (state == kalshi::WsState::Disconnected && !once.exchange(true)) {
+			WorkerExitGuard::install(worker_done);
 			ws.disconnect();
-			disconnected.set_value();
 		}
 	});
 	ws.on_error([&](const kalshi::WsError& error) {
@@ -1700,12 +1720,12 @@ TEST_F(WsClient, DisconnectInsideGaveUpDisconnectedCallbackStopsTrailingError) {
 
 	server.drop_on_connect(true);
 	server.drop();
-	ASSERT_EQ(disconnected_future.wait_for(5s), std::future_status::ready);
-	// Calling disconnect() synchronously guarantees the worker has returned and
-	// would have emitted any trailing "Gave up" error if stopping remained false.
-	ws.disconnect();
+	// Wait for the worker thread itself to exit run() so any trailing error or
+	// stale subscription state would already be observable before external disconnect.
+	ASSERT_EQ(worker_done_future.wait_for(5s), std::future_status::ready);
 	EXPECT_TRUE(ws.subscriptions().empty());
 	EXPECT_FALSE(saw_gave_up.load());
+	ws.disconnect();
 }
 
 TEST_F(WsClient, OldWorkerThreadLocalDestructorRepeatDisconnectPreservesQueuedSubscriptions) {
@@ -1713,6 +1733,7 @@ TEST_F(WsClient, OldWorkerThreadLocalDestructorRepeatDisconnectPreservesQueuedSu
 		kalshi::WebSocketClient* client{nullptr};
 		std::atomic<bool> canceled{false};
 		std::atomic<bool> signaled{false};
+		std::atomic<bool> disconnected{false};
 		std::promise<void> release;
 		std::shared_future<void> release_future{release.get_future().share()};
 		std::promise<void> dtor_done;
@@ -1724,6 +1745,7 @@ TEST_F(WsClient, OldWorkerThreadLocalDestructorRepeatDisconnectPreservesQueuedSu
 				if (state->release_future.wait_for(5s) == std::future_status::ready &&
 					!state->canceled.load(std::memory_order_acquire)) {
 					state->client->disconnect();
+					state->disconnected.store(true, std::memory_order_release);
 				}
 				state->dtor_done.set_value();
 			}
@@ -1780,6 +1802,7 @@ TEST_F(WsClient, OldWorkerThreadLocalDestructorRepeatDisconnectPreservesQueuedSu
 		state->release.set_value();
 	}
 	ASSERT_EQ(dtor_future.wait_for(5s), std::future_status::ready);
+	EXPECT_TRUE(state->disconnected.load(std::memory_order_acquire));
 	EXPECT_EQ(b.subscriptions().size(), 1U);
 	b.disconnect();
 }
