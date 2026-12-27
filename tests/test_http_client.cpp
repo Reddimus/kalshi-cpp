@@ -67,6 +67,31 @@ TEST(HttpClientLoopback, UnsignedGetSendsIdentityAndNoCredentials) {
 	EXPECT_FALSE(request.headers.contains("content-type"));
 }
 
+TEST(HttpClientLoopback, GetsReuseTheConnectionButWritesStartAFreshOne) {
+	for (const kalshi::HttpMethod method :
+		 {kalshi::HttpMethod::POST, kalshi::HttpMethod::PUT, kalshi::HttpMethod::DEL}) {
+		SCOPED_TRACE(kalshi::to_string(method));
+		const LoopbackServer server(
+			"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}");
+		const kalshi::HttpClient client(config_for(server));
+
+		ASSERT_TRUE(client.get("/markets").has_value());
+		EXPECT_EQ(server.last().target, "/trade-api/v2/markets");
+		EXPECT_EQ(server.last().connection_id, 1U);
+		ASSERT_TRUE(client.get("/markets/KXTEST").has_value());
+		EXPECT_EQ(server.last().target, "/trade-api/v2/markets/KXTEST");
+		EXPECT_EQ(server.last().connection_id, 1U);
+
+		// A reused socket would let libcurl replay a write after a lost response.
+		const kalshi::Result<kalshi::HttpResponse> result =
+			client.request(method, "/portfolio/orders", "{}");
+		ASSERT_TRUE(result.has_value()) << result.error().message;
+		const RecordedRequest write = server.last();
+		EXPECT_EQ(write.method, kalshi::to_string(method));
+		EXPECT_EQ(write.connection_id, 2U);
+	}
+}
+
 TEST(HttpClientLoopback, SignedEmptyPostSendsAnExplicitEmptyBody) {
 	const LoopbackServer server(http_response(201, R"({"subaccount_number":2})"));
 	const kalshi::HttpClient client(kalshi::test::make_signer("key-id"), config_for(server));

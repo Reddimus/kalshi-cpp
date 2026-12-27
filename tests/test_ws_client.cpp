@@ -2137,20 +2137,16 @@ struct AfterWorkerDoneGateGuard {
 TEST_F(WsClient, CallbackReplacementRejectsWhenRetiredWorkerCapacityExhausted) {
 	WsTestServer trigger_server;
 	ASSERT_TRUE(trigger_server.running());
-	WsTestServer target_server;
-	ASSERT_TRUE(target_server.running());
 	std::mutex state_mutex;
 	std::condition_variable state_cv;
 	std::vector<kalshi::Result<void>> results;
 	bool b_disconnected = false;
 
-	kalshi::WsConfig config_a = local(trigger_server);
-	config_a.auto_reconnect = true;
-	kalshi::WsConfig config_b = local(target_server);
+	kalshi::WsConfig config_b = local(server);
 	config_b.auto_reconnect = false;
-	config_b.connect_timeout = 5s;
-	kalshi::WebSocketClient a(kalshi::test::make_signer(), config_a);
+	// The callback on a uses b, so destroy a first even if an assertion returns early.
 	kalshi::WebSocketClient b(kalshi::test::make_signer(), config_b);
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), local(trigger_server));
 	const AfterWorkerDoneGateGuard gate_guard;
 
 	b.on_state_change([&](kalshi::WsState state) {
@@ -2170,7 +2166,7 @@ TEST_F(WsClient, CallbackReplacementRejectsWhenRetiredWorkerCapacityExhausted) {
 	ASSERT_TRUE(a.connect().has_value());
 	ASSERT_TRUE(trigger_server.wait_for_connections(1));
 	ASSERT_TRUE(b.connect().has_value());
-	ASSERT_TRUE(target_server.wait_for_connections(1));
+	ASSERT_TRUE(server.wait_for_connections(1));
 
 	AfterWorkerDoneGate::arm();
 	kalshi::detail::set_after_worker_done_hook(&AfterWorkerDoneGate::hook);
@@ -2180,7 +2176,7 @@ TEST_F(WsClient, CallbackReplacementRejectsWhenRetiredWorkerCapacityExhausted) {
 			const std::lock_guard lock(state_mutex);
 			b_disconnected = false;
 		}
-		target_server.drop();
+		server.drop();
 		{
 			std::unique_lock lock(state_mutex);
 			ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return b_disconnected; }))
@@ -2196,8 +2192,7 @@ TEST_F(WsClient, CallbackReplacementRejectsWhenRetiredWorkerCapacityExhausted) {
 				<< "iter=" << iter << " err=" << results.back().error().message;
 		}
 		EXPECT_TRUE(b.is_connected()) << "iter=" << iter;
-		ASSERT_TRUE(target_server.wait_for_connections(static_cast<int>(iter + 1)))
-			<< "iter=" << iter;
+		ASSERT_TRUE(server.wait_for_connections(static_cast<int>(iter + 1))) << "iter=" << iter;
 		EXPECT_EQ(kalshi::detail::last_retired_worker_count.load(std::memory_order_acquire) +
 					  kalshi::detail::last_retired_joiner_pending.load(std::memory_order_acquire),
 				  iter);
@@ -2208,7 +2203,7 @@ TEST_F(WsClient, CallbackReplacementRejectsWhenRetiredWorkerCapacityExhausted) {
 		const std::lock_guard lock(state_mutex);
 		b_disconnected = false;
 	}
-	target_server.drop();
+	server.drop();
 	{
 		std::unique_lock lock(state_mutex);
 		ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return b_disconnected; }));
@@ -2251,8 +2246,8 @@ TEST_F(WsClient, CallbackReplacementRejectsWhenRetiredWorkerCapacityExhausted) {
 	}
 	ASSERT_TRUE(recovered);
 	EXPECT_TRUE(b.is_connected());
-	ASSERT_TRUE(target_server.wait_for_connections(
-		static_cast<int>(kalshi::detail::kMaxRetiredWorkers + 2)));
+	ASSERT_TRUE(
+		server.wait_for_connections(static_cast<int>(kalshi::detail::kMaxRetiredWorkers + 2)));
 	ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Trade).has_value());
 	EXPECT_EQ(b.subscriptions().size(), 1U);
 	a.disconnect();

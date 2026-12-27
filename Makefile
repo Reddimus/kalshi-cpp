@@ -4,6 +4,9 @@ BUILD_DIR ?= build
 BUILD_TYPE ?= Release
 CMAKE_ARGS ?=
 JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+CTEST_FLAGS := --output-on-failure --no-tests=error
+# Keep the loopback and sanitizer suites bounded even on large machines.
+TEST_JOBS := $(or $(filter 1 2 3,$(JOBS)),4)
 PYTHON ?= python3
 # Homebrew's llvm@18 is keg-only, so it is not on PATH.
 CLANG_FORMAT ?= $(firstword $(shell command -v clang-format-18 2>/dev/null) \
@@ -16,7 +19,7 @@ CPP_SOURCES = git ls-files -z --cached --others --exclude-standard \
 	'*.cpp' '*.hpp' '*.h' '*.ipp' '*.inl' '*.cc' '*.cxx' '*.hh' '*.hxx' | \
 	xargs -0 sh -c 'for f; do [ -e "$$f" ] && printf "%s\0" "$$f" || true; done' _
 
-.PHONY: all configure build debug test sanitize tsan tidy bench consumers codegen docs lint lint-docs \
+.PHONY: all configure build debug test sanitize tsan configure-tidy tidy bench consumers codegen docs lint lint-docs \
 	format pre-commit install-hooks coverage clean help check-clang-format
 
 .DEFAULT_GOAL := all
@@ -33,7 +36,8 @@ debug:
 	$(MAKE) build BUILD_DIR=build-debug BUILD_TYPE=Debug
 
 test: build
-	ctest --test-dir $(BUILD_DIR) --output-on-failure --parallel $(JOBS)
+	ctest --test-dir $(BUILD_DIR) $(CTEST_FLAGS) --parallel $(TEST_JOBS) -E '^kalshi_parse_benchmark$$'
+	ctest --test-dir $(BUILD_DIR) $(CTEST_FLAGS) --parallel 1 -R '^kalshi_parse_benchmark$$'
 
 sanitize:
 	$(MAKE) test BUILD_DIR=build-asan BUILD_TYPE=Debug \
@@ -43,9 +47,12 @@ tsan:
 	$(MAKE) test BUILD_DIR=build-tsan BUILD_TYPE=Debug \
 		CMAKE_ARGS="-DKALSHI_ENABLE_THREAD_SANITIZER=ON -DKALSHI_BUILD_EXAMPLES=OFF $(CMAKE_ARGS)"
 
-tidy:
-	$(MAKE) build BUILD_DIR=build-tidy BUILD_TYPE=Debug \
+configure-tidy:
+	$(MAKE) configure BUILD_DIR=build-tidy BUILD_TYPE=Debug \
 		CMAKE_ARGS="-DKALSHI_ENABLE_CLANG_TIDY=ON -DKALSHI_BUILD_TESTS=OFF -DKALSHI_BUILD_EXAMPLES=OFF $(CMAKE_ARGS)"
+
+tidy: configure-tidy
+	cmake --build build-tidy --parallel $(JOBS)
 
 bench:
 	$(MAKE) build BUILD_DIR=build-bench BUILD_TYPE=Release \
