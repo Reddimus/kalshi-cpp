@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <climits>
 #include <cstddef>
 #include <exception>
 #include <functional>
@@ -240,11 +241,35 @@ private:
 		return created;
 	}
 
+	struct ExitSlot {
+		std::shared_ptr<std::atomic<bool>> exited;
+		int remaining_passes{0};
+	};
+
+#ifdef PTHREAD_DESTRUCTOR_ITERATIONS
+	static constexpr int kExtraExitPasses = PTHREAD_DESTRUCTOR_ITERATIONS > 2
+												? 2
+												: (PTHREAD_DESTRUCTOR_ITERATIONS > 1 ? 1 : 0);
+#else
+	static constexpr int kExtraExitPasses = 2;
+#endif
+
 	static void on_thread_exit(void* arg) noexcept {
-		const std::unique_ptr<std::shared_ptr<std::atomic<bool>>> slot(
-			static_cast<std::shared_ptr<std::atomic<bool>>*>(arg));
-		if (slot && *slot) {
-			(*slot)->store(true, std::memory_order_release);
+		std::unique_ptr<ExitSlot> slot(static_cast<ExitSlot*>(arg));
+		if (!slot) {
+			return;
+		}
+		if (slot->remaining_passes > 0) {
+			--slot->remaining_passes;
+			const ExitKey key = exit_key();
+			if (key.valid && pthread_setspecific(key.key, slot.get()) == 0) {
+				const ExitSlot* const transferred = slot.release();
+				(void)transferred;
+				return;
+			}
+		}
+		if (slot->exited) {
+			slot->exited->store(true, std::memory_order_release);
 		}
 	}
 
@@ -254,10 +279,9 @@ private:
 		bool key_registered = false;
 		const ExitKey key = exit_key();
 		if (key.valid && exited) {
-			std::unique_ptr<std::shared_ptr<std::atomic<bool>>> slot(
-				new (std::nothrow) std::shared_ptr<std::atomic<bool>>(exited));
+			std::unique_ptr<ExitSlot> slot(new (std::nothrow) ExitSlot{exited, kExtraExitPasses});
 			if (slot && pthread_setspecific(key.key, slot.get()) == 0) {
-				const std::shared_ptr<std::atomic<bool>>* const transferred = slot.release();
+				const ExitSlot* const transferred = slot.release();
 				(void)transferred;
 				key_registered = true;
 			}

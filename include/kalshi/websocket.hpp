@@ -110,9 +110,9 @@ struct WsConfig {
 /// worker to finish. From a network callback, destruction cannot wait for this
 /// or another client's worker. A callback already in flight must keep its own
 /// captures alive until it returns and must not access a destroyed wrapper.
-/// Callbacks may destroy their client or call its methods except `connect()`.
-/// They can connect an idle backup client, but cannot wait for another active
-/// worker to finish. Keep callbacks short. Methods are thread-safe. Coordinate
+/// Callbacks may destroy their client or call its methods, except `connect()` on
+/// the same client. They can connect an idle backup client, but cannot wait for
+/// another active worker to finish. Keep callbacks short. Methods are thread-safe. Coordinate
 /// moves and destruction with users of the client object and its references.
 class WebSocketClient {
 public:

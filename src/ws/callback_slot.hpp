@@ -28,15 +28,18 @@ public:
 		} // Release the previous callable after unlocking; captures can reenter.
 	}
 
-	/// Teardown is permanent. A released capture may try to register another callback.
-	void close() {
+	[[nodiscard]] std::shared_ptr<const std::function<Return(Args...)>> close_and_take() {
 		std::shared_ptr<const std::function<Return(Args...)>> previous;
 		{
 			const std::lock_guard lock(mutex_);
 			closed_ = true;
 			callback_.swap(previous);
 		}
+		return previous;
 	}
+
+	/// Teardown is permanent. A released capture may try to register another callback.
+	void close() { (void)close_and_take(); }
 
 	void invoke(Args... args) const noexcept {
 		std::shared_ptr<const std::function<Return(Args...)>> callback;

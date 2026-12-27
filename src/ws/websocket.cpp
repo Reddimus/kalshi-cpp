@@ -275,7 +275,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	/// delivers Disconnected after the callback in progress returns.
 	std::uint64_t deferred_end{0};
 	bool connect_active{false};
-	std::int64_t session_end_watermark{0};
+	mutable std::int64_t session_end_watermark{0};
 	bool destroyed{false}; // teardown is permanent, even across a pending connect()
 	std::atomic<bool> stopping{false};
 	bool disconnect_requested{false};	// only an explicit disconnect cancels a replacement
@@ -364,6 +364,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				return;
 			}
 			live_session = sessions;
+			session_end_watermark = 0;
 		}
 		state_callback.invoke(next);
 	}
@@ -425,6 +426,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				}
 				if (state == WsState::Connected) {
 					live_session = sessions;
+					session_end_watermark = 0;
 					return {};
 				}
 				if (on_any_service_thread() && thread.joinable()) {
@@ -456,6 +458,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			}
 			if (result && state != WsState::Disconnected) {
 				live_session = sessions; // the caller now knows it is up
+				session_end_watermark = 0;
 			}
 		}
 		// A normal caller joined the worker and can report its end. When a
@@ -546,7 +549,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			context = created;
 			++sessions;
 			deferred_end = 0;
-			session_end_watermark = 0;
+			if (live_session == 0) {
+				session_end_watermark = 0;
+			}
 			stopping = false;
 			state = WsState::Connecting;
 			established = false;
@@ -651,7 +656,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				session_end_watermark = 0;
 			} else {
 				(void)registry.on_disconnected(); // stop() calls no user code
-				if (was_up) {
+				if (was_up && live_session == sessions) {
 					session_end_watermark = registry.watermark();
 				}
 			}
@@ -719,9 +724,8 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			// An old worker whose run() already finished (e.g. in a thread_local or
 			// pthread_key_t destructor) must never cancel or clear a replacement session.
 			const std::lock_guard lock(mutex);
-			if (!destroyed && sessions == service_session && !connect_active &&
-				session_end_watermark > 0) {
-				registry.clear_through(session_end_watermark);
+			if (!destroyed && sessions == service_session && !connect_active) {
+				registry.clear();
 				session_end_watermark = 0;
 			}
 			return;
@@ -755,9 +759,17 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	void teardown() {
 		// Publish the closed state before a released capture can call back in.
 		stop(StopReason::Destroy);
-		state_callback.close();
-		message_callback.close();
-		error_callback.close();
+		{
+			const std::shared_ptr<const std::function<void(WsState)>> old_state =
+				state_callback.close_and_take();
+			const std::shared_ptr<const std::function<void(const WsMessage&)>> old_message =
+				message_callback.close_and_take();
+			const std::shared_ptr<const std::function<void(const WsError&)>> old_error =
+				error_callback.close_and_take();
+			(void)old_state;
+			(void)old_message;
+			(void)old_error;
+		}
 		if (on_any_service_thread() || attempting_client == serial) {
 			// A network thread cannot join itself or another client's network thread.
 			// The thread holds its own reference and finishes once stopped.
@@ -893,7 +905,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 					return;
 				}
 				state = WsState::Disconnected;
-				session_end_watermark = registry.watermark();
+				if (live_session == sessions) {
+					session_end_watermark = registry.watermark();
+				}
 			}
 			changed.notify_all();
 			report(WsState::Disconnected);
@@ -1114,7 +1128,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			}
 			next = reconnect ? WsState::Reconnecting : WsState::Disconnected;
 			state = next;
-			if (next == WsState::Disconnected) {
+			if (next == WsState::Disconnected && live_session == sessions) {
 				session_end_watermark = registry.watermark();
 			}
 		}
