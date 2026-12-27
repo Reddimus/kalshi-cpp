@@ -1,3 +1,18 @@
+include(GoogleTest)
+function(kalshi_configure_tests target)
+    target_link_libraries(${target} PRIVATE
+        GTest::gtest_main OpenSSL::Crypto ${KALSHI_WEBSOCKETS_TARGET})
+    if(WIN32)
+        # The WebSocket test server includes <libwebsockets.h>, which pulls in <windows.h>.
+        target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(${target} PRIVATE ws2_32)
+    endif()
+    kalshi_configure_target(${target})
+    # Instrumented binaries can take several seconds to list tests on macOS runners.
+    gtest_discover_tests(${target} DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
+        PROPERTIES TIMEOUT 30)
+endfunction()
+
 add_executable(kalshi_tests
     test_api_support.cpp
     test_examples.cpp
@@ -27,39 +42,27 @@ target_include_directories(kalshi_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/src/ws)
 target_compile_definitions(kalshi_tests PRIVATE
     KALSHI_FUZZ_SEEDS_DIR="${PROJECT_SOURCE_DIR}/fuzz/seeds")
-target_link_libraries(kalshi_tests PRIVATE
-    kalshi::kalshi glaze::glaze OpenSSL::Crypto ${KALSHI_WEBSOCKETS_TARGET} GTest::gtest_main)
-kalshi_configure_target(kalshi_tests)
-if(WIN32)
-    # The WebSocket test server includes <libwebsockets.h>, which pulls in <windows.h>.
-    target_compile_definitions(kalshi_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(kalshi_tests PRIVATE ws2_32)
-endif()
+target_link_libraries(kalshi_tests PRIVATE kalshi::kalshi glaze::glaze)
+kalshi_configure_tests(kalshi_tests)
 # The generated route tests also cover operations Kalshi marks deprecated.
 set_source_files_properties(test_operation_routes.cpp PROPERTIES COMPILE_OPTIONS
     "$<IF:$<CXX_COMPILER_ID:MSVC>,/wd4996,-Wno-deprecated-declarations>")
 
-include(GoogleTest)
-# Instrumented binaries can take several seconds to list tests on macOS runners.
-gtest_discover_tests(kalshi_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
-    PROPERTIES TIMEOUT 30)
+# The OpenSSL allocator must be installed before the first allocation. On Ubuntu,
+# linking the HTTP layer pulls in libssh through libcurl, which uses OpenSSL at startup.
+add_executable(kalshi_ws_signing_tests test_ws_signing_failure.cpp)
+target_link_libraries(kalshi_ws_signing_tests PRIVATE kalshi::kalshi_ws)
+kalshi_configure_tests(kalshi_ws_signing_tests)
 
 # Its own binary, because it replaces operator new for the whole process.
 if(TARGET kalshi_allocation_counter)
     add_executable(kalshi_allocation_tests test_allocation_counter.cpp
         test_allocation_budgets.cpp test_signer_key_file_memory.cpp
-        test_ws_allocation_failure.cpp test_ws_signing_failure.cpp)
-    target_link_libraries(kalshi_allocation_tests PRIVATE kalshi_allocation_counter kalshi::kalshi
-        GTest::gtest_main OpenSSL::Crypto ${KALSHI_WEBSOCKETS_TARGET})
+        test_ws_allocation_failure.cpp)
+    target_link_libraries(kalshi_allocation_tests PRIVATE kalshi_allocation_counter kalshi::kalshi)
     target_include_directories(kalshi_allocation_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
         ${PROJECT_SOURCE_DIR}/src/ws)
-    if(WIN32)
-        target_compile_definitions(kalshi_allocation_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-        target_link_libraries(kalshi_allocation_tests PRIVATE ws2_32)
-    endif()
-    kalshi_configure_target(kalshi_allocation_tests)
-    gtest_discover_tests(kalshi_allocation_tests DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30
-        PROPERTIES TIMEOUT 30)
+    kalshi_configure_tests(kalshi_allocation_tests)
 endif()
 
 # Coarse throughput guard: fails only on order-of-magnitude regressions.

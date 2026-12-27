@@ -41,13 +41,9 @@ const bool allocator_installed =
 	CRYPTO_set_mem_functions(openssl_malloc, openssl_realloc, openssl_free) == 1;
 
 TEST(WsSigningFailure, AReconnectThatCannotSignIsReportedAndRetried) {
-	if (!allocator_installed) {
-		GTEST_SKIP() << "OpenSSL had already allocated memory, so it kept its own allocator";
-	}
+	ASSERT_TRUE(allocator_installed) << "OpenSSL allocated memory before the test hook ran";
 	kalshi::test::WsTestServer server;
-	if (!server.running()) {
-		GTEST_SKIP() << "could not start a local WebSocket server";
-	}
+	ASSERT_TRUE(server.running());
 	kalshi::WsConfig config;
 	config.url = server.url();
 	config.connect_timeout = 5s;

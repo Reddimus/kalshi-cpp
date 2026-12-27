@@ -7,7 +7,7 @@ memory.
 
 | File | Covers |
 | --- | --- |
-| `test_operation_routes.cpp` | Every REST operation: route or invalid-default rejection (generated) |
+| `test_operation_routes.cpp` | HTTP method and full target for every REST operation, plus invalid-default rejections (generated) |
 | `test_operations.cpp` | Request bodies and response parsing for common operations |
 | `test_api_support.cpp` | Encoding, error mapping, null handling, validation |
 | `test_http_client.cpp` | The libcurl transport on POSIX and Windows |
@@ -23,7 +23,7 @@ memory.
 | `parse_benchmark.cpp` | A coarse throughput guard, run as its own test |
 | `test_allocation_counter.cpp` | The `operator new` counter in `support/`, in the allocation binary |
 | `test_ws_allocation_failure.cpp` | Sustained allocation failure during disconnect and client reuse, in the allocation binary |
-| `test_ws_signing_failure.cpp` | A reconnect whose handshake cannot be signed, in the allocation binary |
+| `test_ws_signing_failure.cpp` | Reconnects after signing failure, in a WebSocket-only binary with its own OpenSSL allocator |
 | `test_allocation_budgets.cpp` | Hot paths whose allocations must not grow with item size, in the allocation binary |
 | `test_ws_messages.cpp` | Every example frame in the AsyncAPI spec (generated) |
 | `test_ws_frames.cpp` | Control frames, discriminated types, nulls, unknown values |

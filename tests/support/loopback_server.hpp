@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -29,6 +30,7 @@ namespace kalshi::test {
 
 #ifdef _WIN32
 using Socket = SOCKET;
+using PollDescriptor = WSAPOLLFD;
 using AddressLength = int;
 constexpr Socket kInvalidSocket = INVALID_SOCKET;
 inline void close_socket(Socket socket) {
@@ -48,6 +50,7 @@ inline void initialize_sockets() {
 }
 #else
 using Socket = int;
+using PollDescriptor = pollfd;
 using AddressLength = socklen_t;
 constexpr Socket kInvalidSocket = -1;
 inline void close_socket(Socket socket) {
@@ -58,6 +61,7 @@ inline void initialize_sockets() {}
 using SocketIoResult = decltype(::recv(Socket{}, nullptr, 0, 0));
 
 struct RecordedRequest {
+	std::size_t connection_id{0}; // accept sequence, independent of socket descriptor reuse
 	std::string method;
 	std::string target;
 	std::map<std::string, std::string> headers; // lower-case names
@@ -117,33 +121,46 @@ public:
 
 private:
 	void serve() {
-		if (listener_ == kInvalidSocket) {
-			return;
-		}
+		Socket connection = kInvalidSocket;
+		std::size_t connection_id = 0;
 		while (!stopping_) {
+			// These clients send one request at a time. While a keep-alive socket is
+			// idle, the next request can arrive on it or on a new connection.
+			PollDescriptor waiting[]{{listener_, POLLIN, 0}, {connection, POLLIN, 0}};
+			const unsigned int count = connection == kInvalidSocket ? 1U : 2U;
 			// poll(), not select(): FD_SET aborts on descriptors above FD_SETSIZE.
 #ifdef _WIN32
-			WSAPOLLFD waiting{listener_, POLLIN, 0};
-			const int ready = ::WSAPoll(&waiting, 1, 20);
+			const int ready = ::WSAPoll(waiting, count, 20);
 #else
-			pollfd waiting{listener_, POLLIN, 0};
-			const int ready = ::poll(&waiting, 1, 20);
+			const int ready = ::poll(waiting, count, 20);
 #endif
 			if (ready <= 0) {
 				continue;
 			}
-			const Socket connection = ::accept(listener_, nullptr, nullptr);
-			if (connection == kInvalidSocket) {
+			if (waiting[0].revents & POLLIN) {
+				const Socket next = ::accept(listener_, nullptr, nullptr);
+				if (next == kInvalidSocket) {
+					continue;
+				}
+				if (connection != kInvalidSocket) {
+					close_socket(connection);
+				}
+				connection = next;
+				++connection_id;
 				continue;
 			}
-			handle(connection);
+			if (waiting[1].revents != 0 && !handle(connection, connection_id)) {
+				close_socket(connection);
+				connection = kInvalidSocket;
+			}
+		}
+		if (connection != kInvalidSocket) {
 			close_socket(connection);
 		}
-		close_socket(listener_);
-		listener_ = kInvalidSocket;
 	}
 
-	void handle(Socket connection) {
+	// Return true to keep the socket available for another request.
+	bool handle(Socket connection, std::size_t connection_id) {
 		std::string data;
 		std::array<char, 4096> buffer{};
 		std::size_t header_end = std::string::npos;
@@ -151,12 +168,13 @@ private:
 			const SocketIoResult received =
 				::recv(connection, buffer.data(), static_cast<int>(buffer.size()), 0);
 			if (received <= 0) {
-				return;
+				return false;
 			}
 			data.append(buffer.data(), static_cast<std::size_t>(received));
 		}
 
 		RecordedRequest request;
+		request.connection_id = connection_id;
 		const std::string head = data.substr(0, header_end);
 		const std::size_t line_end = head.find("\r\n");
 		const std::string request_line =
@@ -206,7 +224,7 @@ private:
 			while (!stopping_) {
 				std::this_thread::sleep_for(std::chrono::milliseconds{10});
 			}
-			return;
+			return false;
 		}
 #ifdef SO_NOSIGPIPE
 		const int no_sigpipe = 1;
@@ -224,10 +242,11 @@ private:
 			const SocketIoResult written =
 				::send(connection, response_.data() + sent, chunk, kSendFlags);
 			if (written <= 0) {
-				return;
+				return false;
 			}
 			sent += static_cast<std::size_t>(written);
 		}
+		return response_.find("\r\nConnection: keep-alive\r\n") != std::string::npos;
 	}
 
 	std::string response_;
