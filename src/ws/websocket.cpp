@@ -512,16 +512,17 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			try {
 				result = connect_session(worker_started);
 			} catch (const std::bad_alloc&) {
-				// Always stop with non-allocating Failure even if worker_started is false,
-				// in case stop(PreserveSubscriptions) threw while stopping an old worker.
-				stop(StopReason::Failure);
+				// Stop any running worker without allocating or erasing subscriptions
+				// that stop() already preserved (if registry.on_disconnected() threw,
+				// stop() already cleared them).
+				halt_service();
 				if (!on_any_service_thread()) {
 					reap();
 				}
 				// <= 10 chars so it fits small-string storage even on 32-bit libc++.
 				result = std::unexpected(Error::network("No memory"));
 			} catch (...) {
-				stop(StopReason::Failure);
+				halt_service();
 				if (!on_any_service_thread()) {
 					reap();
 				}

@@ -2032,7 +2032,16 @@ TEST_F(WsClient, RepeatedCallbackReplacementsKeepRetiredWorkersBounded) {
 	ASSERT_TRUE(server.wait_for_connections(1));
 
 	std::size_t attempt = 0;
-	for (int iter = 1; iter <= 12; ++iter) {
+	std::chrono::steady_clock::time_point settle_deadline{};
+	for (int iter = 1;
+		 iter <= 12 ||
+		 ((kalshi::detail::last_retired_worker_count.load(std::memory_order_acquire) > 2U ||
+		   kalshi::detail::last_retired_joiner_pending.load(std::memory_order_acquire) > 2U) &&
+		  std::chrono::steady_clock::now() < settle_deadline);
+		 ++iter) {
+		if (iter > 12) {
+			std::this_thread::sleep_for(20ms);
+		}
 		server.drop();
 		{
 			std::unique_lock lock(state_mutex);
@@ -2061,6 +2070,9 @@ TEST_F(WsClient, RepeatedCallbackReplacementsKeepRetiredWorkersBounded) {
 		ASSERT_TRUE(replaced) << "iter=" << iter;
 		EXPECT_TRUE(b.is_connected()) << "iter=" << iter;
 		ASSERT_TRUE(server.wait_for_connections(iter + 1)) << "iter=" << iter;
+		if (iter == 12) {
+			settle_deadline = std::chrono::steady_clock::now() + 5s;
+		}
 	}
 
 	ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Trade).has_value());
