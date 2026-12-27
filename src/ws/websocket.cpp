@@ -274,7 +274,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	/// A network callback stopped this session. Its own thread
 	/// delivers Disconnected after the callback in progress returns.
 	std::uint64_t deferred_end{0};
-	bool connect_active{false};
+	bool connect_starting{false};
 	mutable std::int64_t session_end_watermark{0};
 	bool destroyed{false}; // teardown is permanent, even across a pending connect()
 	std::atomic<bool> stopping{false};
@@ -414,7 +414,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				~ConnectScope() {
 					if (active) {
 						const std::lock_guard lock(owner->mutex);
-						owner->connect_active = false;
+						owner->connect_starting = false;
 					}
 				}
 			} connect_scope{this};
@@ -441,10 +441,10 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				// A disconnect during reap() must cancel this attempt, even when
 				// called from another network thread that cannot take lifecycle.
 				disconnect_requested = false;
-				connect_active = true;
+				connect_starting = true;
 				connect_scope.active = true;
 			}
-			if (retiring_worker.joinable() && !retiring_worker.try_reap()) {
+			if (retiring_worker.joinable() && !retiring_worker.try_join()) {
 				detail::WorkerThread fallback;
 				{
 					const std::lock_guard lock(mutex);
@@ -453,7 +453,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 						try {
 							std::size_t kept = 0;
 							for (std::size_t i = 0; i < retired_workers.size(); ++i) {
-								if (!retired_workers[i].try_reap()) {
+								if (!retired_workers[i].try_join()) {
 									if (kept != i) {
 										retired_workers[kept] = std::move(retired_workers[i]);
 									}
@@ -581,6 +581,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			endpoint = std::move(*parsed);
 			context = created;
 			++sessions;
+			connect_starting = false;
 			deferred_end = 0;
 			if (live_session == 0) {
 				session_end_watermark = 0;
@@ -741,7 +742,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			} else {
 				std::size_t kept = 0;
 				for (std::size_t i = 0; i < retired_workers.size(); ++i) {
-					if (!retired_workers[i].try_reap()) {
+					if (!retired_workers[i].try_join()) {
 						if (kept != i) {
 							retired_workers[kept] = std::move(retired_workers[i]);
 						}
@@ -770,7 +771,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 	void disconnect() {
 		if (const ReportingFrame* frame = find_reporting(serial); frame != nullptr) {
 			const std::lock_guard lock(mutex);
-			if (!destroyed && sessions == frame->session && !connect_active) {
+			if (!destroyed && sessions == frame->session && !connect_starting) {
 				stopping = true;
 				disconnect_requested = true;
 				if (frame->watermark > 0) {
@@ -783,7 +784,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		if (service_client == serial && service_run_finished) {
 			const std::lock_guard lock(mutex);
 			if (!destroyed && !disconnect_requested && sessions == service_session &&
-				!connect_active) {
+				!connect_starting) {
 				registry.clear();
 				session_end_watermark = 0;
 				disconnect_requested = true;

@@ -1806,3 +1806,32 @@ TEST_F(WsClient, OldWorkerThreadLocalDestructorRepeatDisconnectPreservesQueuedSu
 	EXPECT_EQ(b.subscriptions().size(), 1U);
 	b.disconnect();
 }
+
+TEST_F(WsClient, DisconnectInsideImmediateCloseDisconnectedCallbackClearsSubscriptions) {
+	kalshi::WsConfig config = local(server);
+	config.auto_reconnect = false;
+	for (int iter = 0; iter < 10; ++iter) {
+		kalshi::WebSocketClient ws(kalshi::test::make_signer(), config);
+		std::promise<void> disconnected;
+		std::future<void> disconnected_future = disconnected.get_future();
+		std::atomic<bool> once{false};
+		ws.on_state_change([&](kalshi::WsState state) {
+			if (state == kalshi::WsState::Disconnected && !once.exchange(true)) {
+				ws.disconnect();
+				disconnected.set_value();
+			}
+		});
+		ASSERT_TRUE(
+			ws.subscribe(kalshi::ws::Channel::Ticker, {.market_ticker = "KXA"}).has_value());
+		server.drop_on_connect(true);
+		const kalshi::Result<void> first = ws.connect();
+		(void)first;
+		ASSERT_EQ(disconnected_future.wait_for(5s), std::future_status::ready) << "iter=" << iter;
+		EXPECT_TRUE(ws.subscriptions().empty()) << "iter=" << iter;
+
+		server.drop_on_connect(false);
+		ASSERT_TRUE(ws.connect().has_value()) << "iter=" << iter;
+		expect_no_command(ws, server);
+		ws.disconnect();
+	}
+}

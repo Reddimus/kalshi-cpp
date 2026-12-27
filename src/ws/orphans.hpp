@@ -117,7 +117,7 @@ public:
 #endif
 	}
 
-	[[nodiscard]] bool try_reap() noexcept {
+	[[nodiscard]] bool try_join() noexcept {
 		if (!joinable()) {
 			return true;
 		}
@@ -130,12 +130,6 @@ public:
 			joinable_ = false;
 			handle_ = pthread_t{};
 			return true;
-		}
-		return false;
-#elif KALSHI_USE_PTHREAD_EXIT_KEY
-		if (exited_ && exited_->load(std::memory_order_acquire)) {
-			detach();
-			return !joinable_;
 		}
 		return false;
 #elif defined(_WIN32)
@@ -151,6 +145,24 @@ public:
 		}
 #else
 		return false;
+#endif
+	}
+
+	[[nodiscard]] bool try_reap() noexcept {
+#if KALSHI_USE_PTHREAD_EXIT_KEY
+		if (!joinable()) {
+			return true;
+		}
+		if (is_current_thread()) {
+			return false;
+		}
+		if (exited_ && exited_->load(std::memory_order_acquire)) {
+			detach();
+			return !joinable_;
+		}
+		return false;
+#else
+		return try_join();
 #endif
 	}
 
@@ -247,11 +259,11 @@ private:
 	};
 
 #ifdef PTHREAD_DESTRUCTOR_ITERATIONS
-	static constexpr int kExtraExitPasses = PTHREAD_DESTRUCTOR_ITERATIONS > 2
-												? 2
-												: (PTHREAD_DESTRUCTOR_ITERATIONS > 1 ? 1 : 0);
+	static constexpr int kExtraExitPasses = PTHREAD_DESTRUCTOR_ITERATIONS > 1
+												? (PTHREAD_DESTRUCTOR_ITERATIONS - 1)
+												: 0;
 #else
-	static constexpr int kExtraExitPasses = 2;
+	static constexpr int kExtraExitPasses = 3;
 #endif
 
 	static void on_thread_exit(void* arg) noexcept {
