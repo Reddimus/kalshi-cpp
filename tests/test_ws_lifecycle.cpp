@@ -638,7 +638,7 @@ TEST(WsOrphans, ReapExitingDetachesCurrentThreadAndLaterAdoptDetachesCleanly) {
 TEST(WsRetiredJoiner, JoinsEnqueuedWorkersAndWaitsUntilIdle) {
 	const std::shared_ptr<std::atomic<int>> completed = std::make_shared<std::atomic<int>>(0);
 	std::shared_ptr<kalshi::detail::RetiredJoiner> joiner =
-		std::make_shared<kalshi::detail::RetiredJoiner>();
+		std::make_shared<kalshi::detail::RetiredJoiner>(16U);
 	for (int i = 0; i < 16; ++i) {
 		kalshi::detail::WorkerThread worker(
 			[completed] { completed->fetch_add(1, std::memory_order_release); });
@@ -676,8 +676,14 @@ TEST(WsRetiredJoiner, JoinsEnqueuedWorkersAndWaitsUntilIdle) {
 		exit_state->exited.set_value();
 	});
 	ASSERT_TRUE(exit_joiner->enqueue(exit_worker));
-	exit_state->pool->adopt_joiner(std::move(exit_joiner));
-	std::this_thread::sleep_for(std::chrono::milliseconds{20});
+	exit_state->pool->adopt_joiner(exit_joiner);
+	const std::chrono::steady_clock::time_point join_deadline =
+		std::chrono::steady_clock::now() + std::chrono::seconds{5};
+	while (!exit_joiner->is_joining() && std::chrono::steady_clock::now() < join_deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds{1});
+	}
+	ASSERT_TRUE(exit_joiner->is_joining());
+	exit_joiner.reset();
 	exit_state->adopted.set_value();
 	ASSERT_EQ(exited_future.wait_for(std::chrono::seconds{5}), std::future_status::ready);
 	EXPECT_EQ(exit_state->pool->size(), 0U);
@@ -696,4 +702,51 @@ TEST(WsRetiredJoiner, JoinsEnqueuedWorkersAndWaitsUntilIdle) {
 	ASSERT_TRUE(rejected.joinable());
 	rejected.join();
 	EXPECT_EQ(completed->load(std::memory_order_acquire), 19);
+}
+
+TEST(WsRetiredJoiner, RejectsWorkersOnceCapacityIsExhaustedAndReclaimsAfterRelease) {
+	std::shared_ptr<kalshi::detail::RetiredJoiner> joiner =
+		std::make_shared<kalshi::detail::RetiredJoiner>(2U);
+	std::promise<void> release;
+	std::shared_future<void> release_future = release.get_future().share();
+	const std::shared_ptr<std::atomic<int>> completed = std::make_shared<std::atomic<int>>(0);
+
+	kalshi::detail::WorkerThread blocked([release_future, completed] {
+		release_future.wait();
+		completed->fetch_add(1, std::memory_order_release);
+	});
+	ASSERT_TRUE(joiner->enqueue(blocked));
+	const std::chrono::steady_clock::time_point join_deadline =
+		std::chrono::steady_clock::now() + std::chrono::seconds{5};
+	while (!joiner->is_joining() && std::chrono::steady_clock::now() < join_deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds{1});
+	}
+	ASSERT_TRUE(joiner->is_joining());
+
+	kalshi::detail::WorkerThread queued(
+		[completed] { completed->fetch_add(1, std::memory_order_release); });
+	ASSERT_TRUE(joiner->enqueue(queued));
+	EXPECT_EQ(joiner->pending(), 2U);
+
+	std::promise<void> overflow_release;
+	std::shared_future<void> overflow_future = overflow_release.get_future().share();
+	kalshi::detail::WorkerThread overflow([overflow_future, completed] {
+		overflow_future.wait();
+		completed->fetch_add(1, std::memory_order_release);
+	});
+	EXPECT_FALSE(joiner->enqueue(overflow));
+	ASSERT_TRUE(overflow.joinable());
+	EXPECT_EQ(joiner->pending(), 2U);
+
+	release.set_value();
+	joiner->wait_idle();
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 2);
+	EXPECT_EQ(joiner->pending(), 0U);
+
+	overflow_release.set_value();
+	ASSERT_TRUE(joiner->enqueue(overflow));
+	EXPECT_FALSE(overflow.joinable());
+	joiner->wait_idle();
+	EXPECT_EQ(completed->load(std::memory_order_acquire), 3);
+	joiner->shutdown_and_join();
 }

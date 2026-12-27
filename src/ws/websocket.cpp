@@ -20,6 +20,7 @@
 #include <openssl/x509_vfy.h>
 #include <random>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -348,26 +349,45 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 		}
 	}
 
-	[[nodiscard]] bool retire_worker_locked(detail::WorkerThread& incoming) noexcept {
+	enum class RetireStatus { Ok, NoMemory, CapacityExhausted };
+
+	[[nodiscard]] static Result<void> network_error_or_oom(std::string_view message) {
+		try {
+			return std::unexpected(Error::network(std::string(message)));
+		} catch (const std::bad_alloc&) {
+			// <= 10 chars so it fits small-string storage even on 32-bit libc++.
+			return std::unexpected(Error::network("No memory"));
+		}
+	}
+
+	[[nodiscard]] RetireStatus retire_worker_locked(detail::WorkerThread& incoming) noexcept {
 		try {
 			sweep_retired_workers_locked();
 			bool reclaimed = incoming.try_join();
+			std::size_t joiner_pending = retired_joiner ? retired_joiner->pending() : 0U;
+			if (!reclaimed) {
+				if (retired_workers.size() + joiner_pending >= detail::kMaxRetiredWorkers) {
+					detail::last_retired_worker_count.store(retired_workers.size(),
+															std::memory_order_release);
+					detail::last_retired_joiner_pending.store(joiner_pending,
+															  std::memory_order_release);
+					return RetireStatus::CapacityExhausted;
+				}
 #if KALSHI_USE_PTHREAD_EXIT_KEY
-			if (!reclaimed) {
 				reclaimed = enqueue_exited_worker_locked(incoming);
-			}
 #endif
-			if (!reclaimed) {
-				retired_workers.reserve(retired_workers.size() + 1);
-				retired_workers.push_back(std::move(incoming));
+				if (!reclaimed) {
+					retired_workers.reserve(retired_workers.size() + 1);
+					retired_workers.push_back(std::move(incoming));
+				}
 			}
+			joiner_pending = retired_joiner ? retired_joiner->pending() : 0U;
 			detail::last_retired_worker_count.store(retired_workers.size(),
 													std::memory_order_release);
-			detail::last_retired_joiner_pending.store(
-				retired_joiner ? retired_joiner->pending() : 0U, std::memory_order_release);
-			return true;
+			detail::last_retired_joiner_pending.store(joiner_pending, std::memory_order_release);
+			return RetireStatus::Ok;
 		} catch (...) { // NOLINT(bugprone-empty-catch): caller retains incoming worker on OOM
-			return false;
+			return RetireStatus::NoMemory;
 		}
 	}
 
@@ -456,8 +476,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 
 	Result<void> connect() {
 		if (in_callback()) {
-			return std::unexpected(
-				Error::network("connect() cannot run inside a WebSocket callback"));
+			return network_error_or_oom("connect() cannot run inside a WebSocket callback");
 		}
 		Result<void> result;
 		std::uint64_t ended = 0;
@@ -468,7 +487,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				// A callback can start an idle backup, but must never wait for a
 				// worker or lifecycle operation that could be waiting for it.
 				if (!lifecycle_lock.try_lock()) {
-					return std::unexpected(Error::network("WebSocket client is busy"));
+					return network_error_or_oom("WebSocket client is busy");
 				}
 			} else {
 				lifecycle_lock.lock();
@@ -486,7 +505,7 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			{
 				const std::lock_guard lock(mutex);
 				if (destroyed) {
-					return std::unexpected(Error::network("WebSocket client is shutting down"));
+					return network_error_or_oom("WebSocket client is shutting down");
 				}
 				if (state == WsState::Connected) {
 					live_session = sessions;
@@ -495,11 +514,13 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				}
 				if (on_any_service_thread() && thread.joinable()) {
 					if (!thread_run_done || !thread_run_done->load(std::memory_order_acquire)) {
-						return std::unexpected(Error::network("WebSocket worker is still active"));
+						return network_error_or_oom("WebSocket worker is still active");
 					}
-					if (!retire_worker_locked(thread)) {
+					const RetireStatus retired = retire_worker_locked(thread);
+					if (retired != RetireStatus::Ok) {
 						// <= 10 chars so it fits small-string storage even on 32-bit libc++.
-						return std::unexpected(Error::network("No memory"));
+						return std::unexpected(Error::network(
+							retired == RetireStatus::CapacityExhausted ? "Too busy" : "No memory"));
 					}
 					thread_run_done.reset();
 				}
@@ -677,6 +698,11 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 						service_run_finished = true;
 						self.reset();
 						done->store(true, std::memory_order_release);
+						if (void (*const hook)() =
+								detail::after_worker_done_hook.load(std::memory_order_acquire);
+							hook != nullptr) {
+							hook();
+						}
 					});
 				thread_run_done = std::move(run_done);
 				thread = std::move(launched);

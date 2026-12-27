@@ -57,6 +57,14 @@ inline void set_before_connect_stop_hook(void (*hook)()) noexcept {
 inline std::atomic<std::size_t> last_retired_worker_count{0};
 inline std::atomic<std::size_t> last_retired_joiner_pending{0};
 
+inline std::atomic<void (*)()> after_worker_done_hook{nullptr};
+
+inline void set_after_worker_done_hook(void (*hook)()) noexcept {
+	after_worker_done_hook.store(hook, std::memory_order_release);
+}
+
+inline constexpr std::size_t kMaxRetiredWorkers = 8;
+
 /// Move-only worker thread handle with a strictly non-blocking try_reap()
 /// that reclaims exited workers without blocking the caller or spawning a
 /// background thread.
@@ -75,9 +83,16 @@ public:
 		(void)transferred;
 		joinable_ = true;
 #elif KALSHI_USE_PTHREAD_EXIT_KEY
+		const ExitKey key = exit_key();
+		if (!key.valid) {
+			throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again),
+									"pthread_key_create failed");
+		}
 		exited_ = std::make_shared<std::atomic<bool>>(false);
+		std::unique_ptr<ExitSlot> exit_slot =
+			std::make_unique<ExitSlot>(ExitSlot{exited_, key.key, kExtraExitPasses});
 		std::unique_ptr<StartData> data =
-			std::make_unique<StartData>(StartData{std::move(task), exited_});
+			std::make_unique<StartData>(StartData{std::move(task), std::move(exit_slot)});
 		const int rc = pthread_create(&handle_, nullptr, &WorkerThread::start_routine, data.get());
 		if (rc != 0) {
 			exited_.reset();
@@ -274,9 +289,15 @@ private:
 	pthread_t handle_{};
 	bool joinable_{false};
 #elif KALSHI_USE_PTHREAD_EXIT_KEY
+	struct ExitSlot {
+		std::shared_ptr<std::atomic<bool>> exited;
+		pthread_key_t key{};
+		int remaining_passes{0};
+	};
+
 	struct StartData {
 		std::function<void()> fn;
-		std::shared_ptr<std::atomic<bool>> exited;
+		std::unique_ptr<ExitSlot> exit_slot;
 	};
 
 	struct ExitKey {
@@ -285,18 +306,30 @@ private:
 	};
 
 	static ExitKey exit_key() noexcept {
-		static const ExitKey created = []() noexcept {
-			ExitKey result{};
-			result.valid = pthread_key_create(&result.key, &WorkerThread::on_thread_exit) == 0;
-			return result;
-		}();
-		return created;
+		static std::atomic<int> state{0}; // 0 = unset, 1 = creating, 2 = ready
+		static pthread_key_t key{};
+		if (state.load(std::memory_order_acquire) == 2) {
+			return ExitKey{key, true};
+		}
+		for (;;) {
+			int expected = 0;
+			if (state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel,
+											  std::memory_order_acquire)) {
+				pthread_key_t created{};
+				if (pthread_key_create(&created, &WorkerThread::on_thread_exit) == 0) {
+					key = created;
+					state.store(2, std::memory_order_release);
+					return ExitKey{created, true};
+				}
+				state.store(0, std::memory_order_release);
+				return ExitKey{};
+			}
+			if (expected == 2) {
+				return ExitKey{key, true};
+			}
+			std::this_thread::yield();
+		}
 	}
-
-	struct ExitSlot {
-		std::shared_ptr<std::atomic<bool>> exited;
-		int remaining_passes{0};
-	};
 
 #ifdef PTHREAD_DESTRUCTOR_ITERATIONS
 	static constexpr int kExtraExitPasses = PTHREAD_DESTRUCTOR_ITERATIONS > 1
@@ -313,8 +346,7 @@ private:
 		}
 		if (slot->remaining_passes > 0) {
 			--slot->remaining_passes;
-			const ExitKey key = exit_key();
-			if (key.valid && pthread_setspecific(key.key, slot.get()) == 0) {
+			if (pthread_setspecific(slot->key, slot.get()) == 0) {
 				const ExitSlot* const transferred = slot.release();
 				(void)transferred;
 				return;
@@ -327,14 +359,10 @@ private:
 
 	static void* start_routine(void* arg) noexcept {
 		std::unique_ptr<StartData> data(static_cast<StartData*>(arg));
-		std::shared_ptr<std::atomic<bool>> exited = std::move(data->exited);
-		const ExitKey key = exit_key();
-		if (key.valid && exited) {
-			std::unique_ptr<ExitSlot> slot(new (std::nothrow) ExitSlot{exited, kExtraExitPasses});
-			if (slot && pthread_setspecific(key.key, slot.get()) == 0) {
-				const ExitSlot* const transferred = slot.release();
-				(void)transferred;
-			}
+		std::unique_ptr<ExitSlot> slot = std::move(data->exit_slot);
+		if (slot && pthread_setspecific(slot->key, slot.get()) == 0) {
+			const ExitSlot* const transferred = slot.release();
+			(void)transferred;
 		}
 		std::function<void()> fn = std::move(data->fn);
 		data.reset();
@@ -389,7 +417,8 @@ private:
 /// callback-driven replacements stay bounded while preserving exact joins.
 class RetiredJoiner : public std::enable_shared_from_this<RetiredJoiner> {
 public:
-	RetiredJoiner() = default;
+	explicit RetiredJoiner(std::size_t max_pending = kMaxRetiredWorkers) noexcept
+		: max_pending_(max_pending) {}
 	RetiredJoiner(const RetiredJoiner&) = delete;
 	RetiredJoiner& operator=(const RetiredJoiner&) = delete;
 
@@ -402,6 +431,10 @@ public:
 		try {
 			const std::lock_guard lock(mutex_);
 			if (stop_) {
+				return false;
+			}
+			const std::size_t current_pending = queue_.size() + (joining_ ? 1U : 0U);
+			if (current_pending >= max_pending_) {
 				return false;
 			}
 			// Reserve before starting the joiner thread so OOM leaves worker untouched.
@@ -525,6 +558,11 @@ public:
 		return queue_.size() + (joining_ ? 1U : 0U);
 	}
 
+	[[nodiscard]] bool is_joining() const {
+		const std::lock_guard lock(mutex_);
+		return joining_;
+	}
+
 private:
 	void run() noexcept {
 		for (;;) {
@@ -569,6 +607,7 @@ private:
 	std::vector<WorkerThread> queue_;
 	WorkerThread thread_;
 	WorkerThread::NativeId joining_target_{};
+	std::size_t max_pending_{kMaxRetiredWorkers};
 	bool stop_{false};
 	bool joining_{false};
 };
@@ -744,20 +783,27 @@ public:
 				}
 			}
 			if (!self_threads.empty() || !self_joiners.empty()) {
-				const std::lock_guard lock(mutex_);
-				for (WorkerThread& self_worker : self_threads) {
-					if (exiting_) {
-						self_worker.detach();
-					} else {
-						orphans_.push_back(std::move(self_worker));
+				std::vector<std::shared_ptr<RetiredJoiner>> exiting_joiners;
+				exiting_joiners.reserve(self_joiners.size());
+				{
+					const std::lock_guard lock(mutex_);
+					for (WorkerThread& self_worker : self_threads) {
+						if (exiting_) {
+							self_worker.detach();
+						} else {
+							orphans_.push_back(std::move(self_worker));
+						}
+					}
+					for (std::shared_ptr<RetiredJoiner>& self_joiner : self_joiners) {
+						if (exiting_) {
+							exiting_joiners.push_back(std::move(self_joiner));
+						} else {
+							joiners_.push_back(std::move(self_joiner));
+						}
 					}
 				}
-				for (std::shared_ptr<RetiredJoiner>& self_joiner : self_joiners) {
-					if (exiting_) {
-						self_joiner->shutdown_for_exit();
-					} else {
-						joiners_.push_back(std::move(self_joiner));
-					}
+				for (std::shared_ptr<RetiredJoiner>& self_joiner : exiting_joiners) {
+					self_joiner->shutdown_for_exit();
 				}
 				if (!pass_joined) {
 					return joined_any;

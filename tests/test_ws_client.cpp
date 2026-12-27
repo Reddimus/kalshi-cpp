@@ -2082,3 +2082,179 @@ TEST_F(WsClient, RepeatedCallbackReplacementsKeepRetiredWorkersBounded) {
 	a.disconnect();
 	b.disconnect();
 }
+
+namespace {
+
+struct AfterWorkerDoneGate {
+	static inline std::mutex mutex;
+	static inline std::condition_variable cv;
+	static inline bool armed{false};
+	static inline bool released{false};
+	static inline std::size_t blocked{0};
+
+	static void arm() {
+		const std::lock_guard lock(mutex);
+		armed = true;
+		released = false;
+		blocked = 0;
+	}
+
+	static void release() {
+		{
+			const std::lock_guard lock(mutex);
+			armed = false;
+			released = true;
+		}
+		cv.notify_all();
+	}
+
+	static void hook() {
+		std::unique_lock lock(mutex);
+		if (!armed || released) {
+			return;
+		}
+		++blocked;
+		cv.notify_all();
+		cv.wait(lock, [] { return released; });
+	}
+
+	[[nodiscard]] static bool wait_for_blocked(std::size_t target,
+											   std::chrono::milliseconds timeout) {
+		std::unique_lock lock(mutex);
+		return cv.wait_for(lock, timeout, [target] { return blocked >= target; });
+	}
+};
+
+struct AfterWorkerDoneGateGuard {
+	~AfterWorkerDoneGateGuard() {
+		kalshi::detail::set_after_worker_done_hook(nullptr);
+		AfterWorkerDoneGate::release();
+	}
+};
+
+} // namespace
+
+TEST_F(WsClient, CallbackReplacementRejectsWhenRetiredWorkerCapacityExhausted) {
+	WsTestServer trigger_server;
+	ASSERT_TRUE(trigger_server.running());
+	WsTestServer target_server;
+	ASSERT_TRUE(target_server.running());
+	std::mutex state_mutex;
+	std::condition_variable state_cv;
+	std::vector<kalshi::Result<void>> results;
+	bool b_disconnected = false;
+
+	kalshi::WsConfig config_a = local(trigger_server);
+	config_a.auto_reconnect = true;
+	kalshi::WsConfig config_b = local(target_server);
+	config_b.auto_reconnect = false;
+	config_b.connect_timeout = 5s;
+	kalshi::WebSocketClient a(kalshi::test::make_signer(), config_a);
+	kalshi::WebSocketClient b(kalshi::test::make_signer(), config_b);
+	const AfterWorkerDoneGateGuard gate_guard;
+
+	b.on_state_change([&](kalshi::WsState state) {
+		if (state == kalshi::WsState::Disconnected) {
+			const std::lock_guard lock(state_mutex);
+			b_disconnected = true;
+			state_cv.notify_all();
+		}
+	});
+	a.on_error([&](const kalshi::WsError&) {
+		kalshi::Result<void> res = b.connect();
+		const std::lock_guard lock(state_mutex);
+		results.push_back(std::move(res));
+		state_cv.notify_all();
+	});
+
+	ASSERT_TRUE(a.connect().has_value());
+	ASSERT_TRUE(trigger_server.wait_for_connections(1));
+	ASSERT_TRUE(b.connect().has_value());
+	ASSERT_TRUE(target_server.wait_for_connections(1));
+
+	AfterWorkerDoneGate::arm();
+	kalshi::detail::set_after_worker_done_hook(&AfterWorkerDoneGate::hook);
+
+	for (std::size_t iter = 1; iter <= kalshi::detail::kMaxRetiredWorkers; ++iter) {
+		{
+			const std::lock_guard lock(state_mutex);
+			b_disconnected = false;
+		}
+		target_server.drop();
+		{
+			std::unique_lock lock(state_mutex);
+			ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return b_disconnected; }))
+				<< "iter=" << iter;
+		}
+		ASSERT_TRUE(AfterWorkerDoneGate::wait_for_blocked(iter, 5000ms)) << "iter=" << iter;
+		trigger_server.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"replace"}})");
+		{
+			std::unique_lock lock(state_mutex);
+			ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return results.size() >= iter; }))
+				<< "iter=" << iter;
+			ASSERT_TRUE(results.back().has_value())
+				<< "iter=" << iter << " err=" << results.back().error().message;
+		}
+		EXPECT_TRUE(b.is_connected()) << "iter=" << iter;
+		ASSERT_TRUE(target_server.wait_for_connections(static_cast<int>(iter + 1)))
+			<< "iter=" << iter;
+		EXPECT_EQ(kalshi::detail::last_retired_worker_count.load(std::memory_order_acquire) +
+					  kalshi::detail::last_retired_joiner_pending.load(std::memory_order_acquire),
+				  iter);
+	}
+
+	const std::size_t overflow_iter = kalshi::detail::kMaxRetiredWorkers + 1;
+	{
+		const std::lock_guard lock(state_mutex);
+		b_disconnected = false;
+	}
+	target_server.drop();
+	{
+		std::unique_lock lock(state_mutex);
+		ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return b_disconnected; }));
+	}
+	ASSERT_TRUE(AfterWorkerDoneGate::wait_for_blocked(overflow_iter, 5000ms));
+	trigger_server.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"overflow"}})");
+	{
+		std::unique_lock lock(state_mutex);
+		ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return results.size() >= overflow_iter; }));
+		ASSERT_FALSE(results.back().has_value());
+		EXPECT_EQ(results.back().error().code, kalshi::ErrorCode::NetworkError);
+		EXPECT_EQ(results.back().error().message, "Too busy");
+	}
+	EXPECT_EQ(kalshi::detail::last_retired_worker_count.load(std::memory_order_acquire) +
+				  kalshi::detail::last_retired_joiner_pending.load(std::memory_order_acquire),
+			  kalshi::detail::kMaxRetiredWorkers);
+	EXPECT_EQ(b.state(), kalshi::WsState::Disconnected);
+
+	kalshi::detail::set_after_worker_done_hook(nullptr);
+	AfterWorkerDoneGate::release();
+
+	bool recovered = false;
+	const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 5s;
+	while (!recovered && std::chrono::steady_clock::now() < deadline) {
+		std::size_t before = 0;
+		{
+			const std::lock_guard lock(state_mutex);
+			before = results.size();
+		}
+		trigger_server.send(R"({"type":"error","id":1,"msg":{"code":1,"msg":"recover"}})");
+		std::unique_lock lock(state_mutex);
+		ASSERT_TRUE(state_cv.wait_for(lock, 5s, [&] { return results.size() > before; }));
+		if (results.back().has_value()) {
+			recovered = true;
+		} else {
+			EXPECT_EQ(results.back().error().message, "Too busy");
+			lock.unlock();
+			std::this_thread::sleep_for(10ms);
+		}
+	}
+	ASSERT_TRUE(recovered);
+	EXPECT_TRUE(b.is_connected());
+	ASSERT_TRUE(target_server.wait_for_connections(
+		static_cast<int>(kalshi::detail::kMaxRetiredWorkers + 2)));
+	ASSERT_TRUE(b.subscribe(kalshi::ws::Channel::Trade).has_value());
+	EXPECT_EQ(b.subscriptions().size(), 1U);
+	a.disconnect();
+	b.disconnect();
+}

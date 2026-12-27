@@ -270,7 +270,11 @@ TEST(WsAllocationFailure, PreLaunchAllocationFailureReturnsErrorAndDeliversDisco
 	server.drop();
 	ASSERT_EQ(reconnecting_future.wait_for(5s), std::future_status::ready);
 
+	struct AllocationFailureGuard {
+		~AllocationFailureGuard() { kalshi::test::set_allocation_failure(false); }
+	};
 	const std::uint64_t failures_before = kalshi::test::allocation_failures();
+	const AllocationFailureGuard failure_guard;
 	kalshi::test::set_allocation_failure(true);
 	const kalshi::Result<void> replacement = ws.connect();
 	kalshi::test::set_allocation_failure(false);
