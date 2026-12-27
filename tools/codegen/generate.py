@@ -39,6 +39,7 @@ try:
 except ImportError:  # pragma: no cover - guidance for developers
     sys.exit("PyYAML is required: install python3-yaml, or pip install pyyaml in a virtual environment")
 
+import route_samples
 from common import (ROOT, UNKNOWN_VALUE, EnumType, Member, StructType, check_enums, check_identifier, check_schema,
                     clang_format, doc_lines, emit_enum, emit_enum_adapter, emit_enum_parser, emit_struct,
                     enumerator, load_contract_yaml, first_sentence, mark_deprecated, ordered_structs, pascal, ref_name,
@@ -1778,41 +1779,65 @@ class Generator:
         out.append("} // namespace glz\n")
         return "".join(out)
 
-    def routes_test(self) -> str:
-        out = [BANNER, "// Each operation checks its route or rejects an invalid default request body.\n"
-               "// A request body that fails validation never reaches the transport.\n\n",
-               '#include "kalshi/api.hpp"\n\n#include <gtest/gtest.h>\n#include <memory>\n#include <string>\n\n'
+    def routes_test(self, bodies: dict[str, str], queries: dict[str, tuple[str, str]]) -> str:
+        # Require a positive sample whenever a default would stop at validation.
+        # A removed constraint should also force us to revisit its negative test.
+        body_types = {op.body_type for op in self.operations
+                      if op.body_type and self.default_is_invalid(op.body_type)}
+        param_types = {op.params_struct.name for op in self.operations
+                       if op.params_struct and self.default_is_invalid(op.params_struct.name)}
+        for required, samples in ((body_types, bodies), (param_types, queries)):
+            if required != samples.keys():
+                raise SystemExit(f"Update tools/codegen/route_samples.py: missing {sorted(required - samples.keys())}, "
+                                 f"unused {sorted(samples.keys() - required)}")
+        for name, fields in bodies.items():
+            if not fields:
+                raise SystemExit(f"{name}: empty route body sample")
+        for name, (fields, query) in queries.items():
+            if not fields or not query:
+                raise SystemExit(f"{name}: empty route query sample")
+
+        out = [BANNER, "// Every operation reaches the transport. Invalid defaults are tested separately.\n\n",
+               '#include "kalshi/api.hpp"\n\n#include <gtest/gtest.h>\n#include <memory>\n#include <string_view>\n\n'
                '#include "support/recording_transport.hpp"\n\n',
                "using namespace kalshi; // the tests name many model types\n\n"
                "namespace {\n\nclass OperationRoutes : public ::testing::Test {\nprotected:\n"
-               "\t/// The target the transport received, without its query string.\n"
-               "\t[[nodiscard]] std::string route() const {\n"
-               "\t\treturn transport->target.substr(0, transport->target.find('?'));\n\t}\n\n"
+               "\tvoid expect_route(HttpMethod method, std::string_view target) const {\n"
+               "\t\tASSERT_EQ(transport->calls, 1);\n"
+               "\t\tEXPECT_EQ(transport->method, method);\n"
+               "\t\tEXPECT_EQ(transport->target, target);\n\t}\n\n"
                "\tconst std::shared_ptr<kalshi::test::RecordingTransport> transport =\n"
                "\t\tstd::make_shared<kalshi::test::RecordingTransport>();\n"
-               "\tkalshi::KalshiClient client{transport};\n};\n\n} // namespace\n\n"]
+               "\tkalshi::KalshiClient client{transport};\n};\n\n"
+               "using InvalidOperationDefaults = OperationRoutes;\n\n} // namespace\n\n"]
         for op in self.operations:
             args = [f'"p{i}"' for i, _ in enumerate(op.path_params)]
-            if op.body_type:
-                args.append(f"{op.body_type}{{}}")
-            if op.params_struct:
-                args.append(f"{op.params_struct.name}{{}}")
-            path = op.path
+            defaults = args.copy()
+            target = op.path
             for i, name in enumerate(op.path_params):
-                path = path.replace("{" + name + "}", f"p{i}")
-            method = "DEL" if op.http_method == "DELETE" else op.http_method
-            out.append(f"TEST_F(OperationRoutes, {op.operation_id}) {{\n"
-                       f"\tconst {self.result_type(op)} result =\n"
-                       f"\t\tclient.{op.method_name}({', '.join(args)});\n")
-            if (op.body_type and self.default_is_invalid(op.body_type)) or (
-                    op.params_struct and self.default_is_invalid(op.params_struct.name)):
-                out.append("\tASSERT_FALSE(result.has_value());\n"
+                target = target.replace("{" + name + "}", f"p{i}")
+            if op.body_type:
+                defaults.append(f"{op.body_type}{{}}")
+                args.append(f"{op.body_type}{{{bodies.get(op.body_type, '')}}}")
+            if op.params_struct:
+                name = op.params_struct.name
+                fields, query = queries.get(name, ("", ""))
+                defaults.append(f"{name}{{}}")
+                args.append(f"{name}{{{fields}}}")
+                if query:
+                    target += "?" + query
+            if defaults != args:
+                out.append(f"TEST_F(InvalidOperationDefaults, {op.operation_id}) {{\n"
+                           f"\tconst {self.result_type(op)} result =\n"
+                           f"\t\tclient.{op.method_name}({', '.join(defaults)});\n"
+                           "\tASSERT_FALSE(result.has_value());\n"
                            "\tEXPECT_EQ(result.error().code, kalshi::ErrorCode::InvalidRequest);\n"
                            "\tEXPECT_EQ(transport->calls, 0);\n}\n\n")
-            else:
-                out.append("\tEXPECT_TRUE(result.has_value());\n"
-                           f"\tEXPECT_EQ(transport->method, kalshi::HttpMethod::{method});\n"
-                           f'\tEXPECT_EQ(route(), "{path}");\n}}\n\n')
+            out.append(f"TEST_F(OperationRoutes, {op.operation_id}) {{\n"
+                       f"\tconst {self.result_type(op)} result =\n"
+                       f"\t\tclient.{op.method_name}({', '.join(args)});\n"
+                       "\tASSERT_TRUE(result.has_value()) << result.error().message;\n"
+                       f'\texpect_route(HttpMethod::{CPP_HTTP_METHODS[op.http_method]}, "{target}");\n}}\n\n')
         return "".join(out)
 
     def operations_doc(self) -> str:
@@ -1846,7 +1871,6 @@ def outputs(gen: Generator, ws: WsGenerator) -> dict[Path, str]:
         ROOT / "src" / "models" / "json_meta.hpp": gen.json_meta_header(),
         ROOT / "src" / "api" / "validate.hpp": gen.validate_header(),
         ROOT / "src" / "http" / "endpoint_costs.cpp": gen.endpoint_costs_source(),
-        ROOT / "tests" / "test_operation_routes.cpp": gen.routes_test(),
         ROOT / "docs" / "operations.md": gen.operations_doc(),
         ROOT / "include" / "kalshi" / "ws_models.hpp": ws.models_header(),
         ROOT / "src" / "ws" / "wire.hpp": ws.wire_header(),
@@ -1860,6 +1884,7 @@ def outputs(gen: Generator, ws: WsGenerator) -> dict[Path, str]:
         if out_path in files:
             raise SystemExit(f"tag {tag!r} collides with another tag for {out_path.name}")
         files[out_path] = gen.operations_source(tag, ops)
+    files[ROOT / "tests" / "test_operation_routes.cpp"] = gen.routes_test(route_samples.BODIES, route_samples.QUERIES)
     return files
 
 

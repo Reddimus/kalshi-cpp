@@ -100,6 +100,35 @@ class SupportedSpec(unittest.TestCase):
         self.assertTrue(ops["reset_thing"].empty_body)
         self.assertIsNone(ops["reset_thing"].response_type)
 
+    def test_invalid_defaults_keep_their_own_tests_and_still_exercise_the_route(self) -> None:
+        spec = copy.deepcopy(BASE)
+        spec["paths"]["/things/{id}"]["get"]["parameters"].append(
+            {"name": "q", "in": "query", "required": True, "schema": {"type": "string"}})
+        gen = generate(spec)
+        tests = gen.routes_test({"Thing": '.name = "example"'}, {"GetThingParams": ('.q = "a b"', "q=a%20b")})
+        self.assertEqual(tests.count("TEST_F(OperationRoutes, "), len(gen.operations))
+        self.assertEqual(tests.count("EXPECT_EQ(transport->calls, 0)"), 2)
+        self.assertIn("client.create_thing(Thing{})", tests)
+        self.assertIn('client.create_thing(Thing{.name = "example"})', tests)
+        self.assertIn('client.get_thing("p0", GetThingParams{.q = "a b"})', tests)
+        self.assertIn('expect_route(HttpMethod::POST, "/things")', tests)
+        self.assertIn('expect_route(HttpMethod::GET, "/things/p0?q=a%20b")', tests)
+        self.assertIn('expect_route(HttpMethod::PUT, "/things/p0")', tests)
+
+    def test_route_samples_must_match_the_invalid_defaults(self) -> None:
+        gen = generate(copy.deepcopy(BASE))
+        with self.assertRaisesRegex(SystemExit, "Thing"):
+            gen.routes_test({}, {})
+        with self.assertRaisesRegex(SystemExit, "empty route body"):
+            gen.routes_test({"Thing": ""}, {})
+        with self.assertRaisesRegex(SystemExit, "GetThingParams"):
+            gen.routes_test({"Thing": '.name = "example"'}, {"GetThingParams": (".limit = 1", "limit=1")})
+        spec = copy.deepcopy(BASE)
+        spec["paths"]["/things/{id}"]["get"]["parameters"][0].update(
+            required=True, schema={"type": "integer", "minimum": 1})
+        with self.assertRaisesRegex(SystemExit, "empty route query"):
+            generate(spec).routes_test({"Thing": '.name = "example"'}, {"GetThingParams": (".limit = 1", "")})
+
     def test_pinned_enum_name_does_not_move_when_a_schema_comes_first(self) -> None:
         spec = copy.deepcopy(BASE)
         first = {"AThing": {"type": "object", "properties": {"size": {"type": "string", "enum": ["s", "m"]}}}}
