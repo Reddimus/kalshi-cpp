@@ -1586,12 +1586,34 @@ TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconne
 		std::promise<void> b_release_disconnected;
 		std::shared_future<void> b_release_disconnected_future =
 			b_release_disconnected.get_future().share();
+		std::atomic<bool> hook_released{false};
+		std::atomic<bool> b_released{false};
 		std::atomic<int> disconnects{0};
 		std::atomic<bool> a_once{false};
 		std::atomic<bool> c_once{false};
 		kalshi::WebSocketClient b(kalshi::test::make_signer(), local(sb));
 		kalshi::WebSocketClient a(kalshi::test::make_signer(), local(sa));
 		kalshi::WebSocketClient c(kalshi::test::make_signer(), local(sc));
+		struct CleanupGuard {
+			std::promise<void>* hook_release;
+			std::atomic<bool>* hook_released;
+			std::promise<void>* b_release;
+			std::atomic<bool>* b_released;
+			kalshi::WebSocketClient* c;
+			kalshi::WebSocketClient* a;
+			kalshi::WebSocketClient* b;
+			~CleanupGuard() {
+				if (!hook_released->exchange(true)) {
+					hook_release->set_value();
+				}
+				if (!b_released->exchange(true)) {
+					b_release->set_value();
+				}
+				c->disconnect();
+				a->disconnect();
+				b->disconnect();
+			}
+		} cleanup{&hook_release, &hook_released, &b_release_disconnected, &b_released, &c, &a, &b};
 		b.on_state_change([&](kalshi::WsState state) {
 			if (state == kalshi::WsState::Disconnected && disconnects.fetch_add(1) == 0) {
 				b_in_disconnected.set_value();
@@ -1607,7 +1629,9 @@ TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconne
 		c.on_error([&](const kalshi::WsError&) {
 			if (!c_once.exchange(true)) {
 				b.disconnect();
-				hook_release.set_value();
+				if (!hook_released.exchange(true)) {
+					hook_release.set_value();
+				}
 			}
 		});
 		ASSERT_TRUE(a.connect().has_value());
@@ -1625,7 +1649,9 @@ TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconne
 		std::future<kalshi::Result<void>> replacement =
 			std::async(std::launch::async, [&] { return b.connect(); });
 		std::this_thread::sleep_for(50ms);
-		b_release_disconnected.set_value();
+		if (!b_released.exchange(true)) {
+			b_release_disconnected.set_value();
+		}
 
 		ASSERT_EQ(connect_future.wait_for(5s), std::future_status::ready);
 		EXPECT_FALSE(connect_future.get());
@@ -1661,12 +1687,34 @@ TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconne
 		std::future<void> a_entered_future = a_entered.get_future();
 		std::promise<void> a_go;
 		std::shared_future<void> a_go_future = a_go.get_future().share();
+		std::atomic<bool> hook_released{false};
+		std::atomic<bool> a_go_sent{false};
 		std::atomic<bool> a_once{false};
 		std::atomic<bool> b_once{false};
 		std::atomic<bool> c_once{false};
 		kalshi::WebSocketClient b(kalshi::test::make_signer(), local(sb));
 		kalshi::WebSocketClient a(kalshi::test::make_signer(), a_cfg);
 		kalshi::WebSocketClient c(kalshi::test::make_signer(), local(sc));
+		struct CleanupGuard {
+			std::promise<void>* hook_release;
+			std::atomic<bool>* hook_released;
+			std::promise<void>* a_go;
+			std::atomic<bool>* a_go_sent;
+			kalshi::WebSocketClient* c;
+			kalshi::WebSocketClient* a;
+			kalshi::WebSocketClient* b;
+			~CleanupGuard() {
+				if (!hook_released->exchange(true)) {
+					hook_release->set_value();
+				}
+				if (!a_go_sent->exchange(true)) {
+					a_go->set_value();
+				}
+				c->disconnect();
+				a->disconnect();
+				b->disconnect();
+			}
+		} cleanup{&hook_release, &hook_released, &a_go, &a_go_sent, &c, &a, &b};
 		b.on_state_change([&](kalshi::WsState state) {
 			if (state == kalshi::WsState::Disconnected && !b_once.exchange(true)) {
 				a.disconnect(); // Nested inside A's Disconnected report: must be ignored for A.
@@ -1682,7 +1730,9 @@ TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconne
 		c.on_error([&](const kalshi::WsError&) {
 			if (!c_once.exchange(true)) {
 				b.disconnect();
-				hook_release.set_value();
+				if (!hook_released.exchange(true)) {
+					hook_release.set_value();
+				}
 			}
 		});
 		ASSERT_TRUE(a.connect().has_value());
@@ -1697,7 +1747,9 @@ TEST_F(WsClient, NetworkCallbackConnectCancelledBeforeWorkerStartReportsDisconne
 			std::async(std::launch::async, [&] { return a.connect(); });
 		std::this_thread::sleep_for(50ms);
 		PreWorkerGate::armed.store(true);
-		a_go.set_value();
+		if (!a_go_sent.exchange(true)) {
+			a_go.set_value();
+		}
 		ASSERT_EQ(hook_hit_future.wait_for(5s), std::future_status::ready);
 		sc.send(R"({"type":"error","id":3,"msg":{"code":1,"msg":"cancel-b"}})");
 

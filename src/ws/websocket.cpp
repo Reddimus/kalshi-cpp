@@ -21,6 +21,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -584,6 +585,12 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 			stop();
 			return std::unexpected(reason ? std::move(*reason) : std::move(started.error()));
 		}
+		// Pre-build launch errors before worker startup so returning them on
+		// OOM uses only noexcept moves even without small-string storage.
+		static_assert(std::is_nothrow_move_constructible_v<Result<void>>);
+		static_assert(std::is_nothrow_move_assignable_v<Result<void>>);
+		Result<void> oom_result = std::unexpected(Error::network("Out of memory"));
+		Result<void> launch_result = std::unexpected(Error::network("Worker failed"));
 		if (void (*const hook)() = detail::before_worker_start_hook.load(std::memory_order_acquire);
 			hook != nullptr) {
 			hook();
@@ -611,10 +618,9 @@ struct WebSocketClient::Impl : std::enable_shared_from_this<Impl> {
 				thread_run_done = std::move(run_done);
 				thread = std::move(launched);
 			} catch (const std::bad_alloc&) {
-				// Keep the message within small-string storage so OOM cannot throw.
-				return std::unexpected(Error::network("Out of memory"));
+				return oom_result;
 			} catch (...) {
-				return std::unexpected(Error::network("Worker failed"));
+				return launch_result;
 			}
 			worker_started = true;
 			(void)created_guard.release();

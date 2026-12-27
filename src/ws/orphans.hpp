@@ -10,6 +10,7 @@
 #include <new>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -139,14 +140,19 @@ public:
 		}
 		return false;
 #elif defined(_WIN32)
-		const DWORD wait_rc = WaitForSingleObject(static_cast<HANDLE>(thread_.native_handle()), 0);
-		if (wait_rc != WAIT_OBJECT_0) {
-			return false;
-		}
-		try {
-			thread_.join();
-			return true;
-		} catch (...) { // NOLINT(bugprone-empty-catch): treat failed join as not yet reaped
+		if constexpr (std::is_convertible_v<std::thread::native_handle_type, HANDLE>) {
+			const DWORD wait_rc =
+				WaitForSingleObject(static_cast<HANDLE>(thread_.native_handle()), 0);
+			if (wait_rc != WAIT_OBJECT_0) {
+				return false;
+			}
+			try {
+				thread_.join();
+				return true;
+			} catch (...) { // NOLINT(bugprone-empty-catch): treat failed join as not yet reaped
+				return false;
+			}
+		} else {
 			return false;
 		}
 #else
