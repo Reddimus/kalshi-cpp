@@ -213,7 +213,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [ws, 1, 2, 3]
+    # The forwarding-reference check in 18 takes minutes per WebSocket file.
+    # Run that library on 19 and keep the project's 18 checks everywhere else.
+    env:
+      LLVM: ${{ matrix.shard == 'ws' && '19' || '18' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -222,24 +226,28 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential ninja-build \
-            clang-19 clang-tidy-19 libc++-19-dev libc++abi-19-dev pkg-config jq \
+            "clang-$LLVM" "clang-tidy-$LLVM" "libc++-$LLVM-dev" "libc++abi-$LLVM-dev" pkg-config jq \
             libcurl4-openssl-dev libssl-dev libwebsockets-dev
       - name: Configure the library compilation database
-        # clang-tidy 18 spends most of the run matching forwarding references
-        # in the WebSocket translation units. Keep that check enabled with 19.
+        # libc++ provides std::expected to clang 18; libstdc++ 13 hides it.
         run: >-
-          make configure-tidy CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER=clang++-19
-          -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DKALSHI_CLANG_TIDY_EXECUTABLE=/usr/bin/clang-tidy-19"
+          make configure-tidy CMAKE_ARGS="-G Ninja -DCMAKE_CXX_COMPILER=clang++-$LLVM
+          -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DKALSHI_CLANG_TIDY_EXECUTABLE=/usr/bin/clang-tidy-$LLVM"
       - name: Run clang-tidy on library translation units
         shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+          WORKERS: ${{ strategy.job-total }}
         run: |
-          # Distribute the largest files first. Use CMake's complete list, including generated operations.
-          jq --raw-output0 '.[].file' build-tidy/compile_commands.json |
-            xargs -0 -r stat --printf='%s %n\0' |
-            sort -zrn | cut -z -d ' ' -f 2- |
-            split -t '\0' -n r/${{ matrix.shard }}/${{ strategy.job-total }} > build-tidy/shard
-          test -s build-tidy/shard
-          xargs -0 -n 1 -P 4 -t clang-tidy-19 -p build-tidy --warnings-as-errors='*' < build-tidy/shard
+          # One worker takes WebSockets. Round-robin the rest, including generated operations.
+          jq -e --raw-output0 --arg shard "$SHARD" --argjson workers "$WORKERS" '
+            [.[].file] | sort |
+            if $shard == "ws" then .[] | select(contains("/src/ws/"))
+            else
+              map(select(contains("/src/ws/") | not)) |
+              .[range(($shard | tonumber) - 1; length; $workers - 1)]
+            end' build-tidy/compile_commands.json |
+            xargs -0 -r -n 1 -P 4 -t "clang-tidy-$LLVM" -p build-tidy --warnings-as-errors='*'
 
   # Keep the required check name stable and fail it if any worker fails or is skipped.
   clang-tidy:
